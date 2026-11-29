@@ -187,36 +187,3 @@ test("verifyDocument: chấp nhận property/enum có thật trong mã nguồn (
   assert.ok(failResult.hallucinatedSymbols.includes("AuthService.fakeMethod"));
   assert.ok(failResult.hallucinatedSymbols.includes("fakeHelperFn"));
 });
-
-test("LLMClient: đọc đúng cấu hình LLM_ALLOW_FALLBACK và LLM_MAX_RETRIES từ env và options", () => {
-  const prevFallback = process.env.LLM_ALLOW_FALLBACK;
-  const prevRetries = process.env.LLM_MAX_RETRIES;
-  try {
-    process.env.LLM_ALLOW_FALLBACK = "false";
-    process.env.LLM_MAX_RETRIES = "4";
-
-    const fromEnv = new LLMClient({ provider: "gemini", model: "gemini-4-hydrogen" });
-    assert.equal(fromEnv.getProviderInfo().allowFallback, false);
-    assert.equal(fromEnv.getProviderInfo().maxRetries, 4);
-
-    const overridden = new LLMClient({
-      provider: "gemini",
-      model: "gemini-4-hydrogen",
-      allowFallback: true,
-      maxRetries: 1,
-    });
-    assert.equal(overridden.getProviderInfo().allowFallback, true);
-    assert.equal(overridden.getProviderInfo().maxRetries, 1);
-
-    process.env.LLM_ALLOW_FALLBACK = "";
-    process.env.LLM_MAX_RETRIES = "invalid";
-    const defaults = new LLMClient({ provider: "gemini", model: "gemini-4-hydrogen" });
-    assert.equal(defaults.getProviderInfo().allowFallback, true);
-    assert.equal(defaults.getProviderInfo().maxRetries, 3);
-  } finally {
-    if (prevFallback === undefined) delete process.env.LLM_ALLOW_FALLBACK;
-    else process.env.LLM_ALLOW_FALLBACK = prevFallback;
-    if (prevRetries === undefined) delete process.env.LLM_MAX_RETRIES;
-    else process.env.LLM_MAX_RETRIES = prevRetries;
-  }
-});

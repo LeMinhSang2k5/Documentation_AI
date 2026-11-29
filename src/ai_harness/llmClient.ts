@@ -26,8 +26,6 @@ export interface LLMClientConfig {
   model?: string;
   apiKey?: string;
   baseUrl?: string;
-  allowFallback?: boolean;
-  maxRetries?: number;
   metrics?: MetricsTracker;
 }
 
@@ -36,8 +34,6 @@ export class LLMClient {
   private activeModel: string;
   private readonly apiKey: string;
   private readonly baseUrl?: string;
-  private readonly allowFallback: boolean;
-  private readonly maxRetries: number;
   private readonly metrics?: MetricsTracker;
 
   constructor(config: LLMClientConfig = {}) {
@@ -45,10 +41,6 @@ export class LLMClient {
     this.provider = config.provider ?? envProvider;
     this.apiKey = config.apiKey ?? process.env.LLM_API_KEY ?? "";
     this.baseUrl = config.baseUrl ?? (process.env.LLM_BASE_URL || undefined);
-    this.allowFallback =
-      config.allowFallback ?? parseEnvBoolean(process.env.LLM_ALLOW_FALLBACK, true);
-    this.maxRetries =
-      config.maxRetries ?? parseEnvNonNegativeInt(process.env.LLM_MAX_RETRIES, 3);
     this.metrics = config.metrics;
 
     const defaultModel =
@@ -61,18 +53,8 @@ export class LLMClient {
     return Boolean(this.apiKey && this.apiKey !== "your-llm-api-key");
   }
 
-  getProviderInfo(): {
-    provider: LLMProviderName;
-    model: string;
-    allowFallback: boolean;
-    maxRetries: number;
-  } {
-    return {
-      provider: this.provider,
-      model: this.activeModel,
-      allowFallback: this.allowFallback,
-      maxRetries: this.maxRetries,
-    };
+  getProviderInfo(): { provider: LLMProviderName; model: string } {
+    return { provider: this.provider, model: this.activeModel };
   }
 
   async generate(request: LLMGenerateRequest): Promise<LLMGenerateResponse> {
@@ -110,30 +92,22 @@ export class LLMClient {
     const ai = new GoogleGenAI({ apiKey: this.apiKey });
     const candidateModels: string[] = [this.activeModel];
     let discoveredFallbacks = false;
-    let primaryModelNotFound = false;
     let lastError: unknown;
 
     for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
       const targetModel = candidateModels[mIdx];
       if (!targetModel) continue;
-      const maxAttempts = mIdx === 0 ? this.maxRetries + 1 : 2;
+      const maxAttempts = 2;
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
           const result = await this.runGeminiConversation(ai, targetModel, request, startTime);
           if (targetModel !== this.activeModel) {
-            if (primaryModelNotFound) {
-              logger.info("Switched active Gemini model because primary model was not found", {
-                previous_model: this.activeModel,
-                active_model: targetModel,
-              });
-              this.activeModel = targetModel;
-            } else {
-              logger.info("Used fallback Gemini model for this request (primary model kept)", {
-                primary_model: this.activeModel,
-                used_model: targetModel,
-              });
-            }
+            logger.info("Switched active Gemini model due to overload/availability", {
+              previous_model: this.activeModel,
+              active_model: targetModel,
+            });
+            this.activeModel = targetModel;
           }
           return result;
         } catch (err) {
@@ -146,26 +120,17 @@ export class LLMClient {
           const isModelNotFound =
             /"code":\s*404|NOT_FOUND|no longer available/i.test(errText);
 
-          if (mIdx === 0 && isModelNotFound) {
-            primaryModelNotFound = true;
-          }
-
           if (isOverloadedOrRateLimited && attempt < maxAttempts) {
-            const delayMs = Math.min(30_000, 3000 * 2 ** (attempt - 1));
+            const delayMs = attempt * 3000;
             logger.warn("Gemini server busy (503/429), retrying automatically", {
               model: targetModel,
-              attempt: `${attempt}/${maxAttempts - 1}`,
               retry_in_seconds: delayMs / 1000,
             });
             await sleep(delayMs);
             continue;
           }
 
-          if (
-            this.allowFallback &&
-            (isOverloadedOrRateLimited || isModelNotFound) &&
-            !discoveredFallbacks
-          ) {
+          if ((isOverloadedOrRateLimited || isModelNotFound) && !discoveredFallbacks) {
             discoveredFallbacks = true;
             const fallbacks = await discoverAvailableGeminiFlashModels(
               this.apiKey,
@@ -725,25 +690,6 @@ function estimateTokens(text: string): number {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function parseEnvBoolean(raw: string | undefined, defaultValue: boolean): boolean {
-  if (raw === undefined || raw.trim() === "") return defaultValue;
-  const normalized = raw.trim().toLowerCase();
-  if (normalized === "false" || normalized === "0" || normalized === "no" || normalized === "off") {
-    return false;
-  }
-  if (normalized === "true" || normalized === "1" || normalized === "yes" || normalized === "on") {
-    return true;
-  }
-  return defaultValue;
-}
-
-function parseEnvNonNegativeInt(raw: string | undefined, defaultValue: number): number {
-  if (raw === undefined || raw.trim() === "") return defaultValue;
-  const parsed = Number(raw.trim());
-  if (!Number.isInteger(parsed) || parsed < 0) return defaultValue;
-  return parsed;
 }
 
 async function discoverAvailableGeminiFlashModels(

@@ -88,11 +88,17 @@ export async function scanRepositoryFiles(repoRoot: string): Promise<string[]> {
   return results;
 }
 
+function isPathInsideRoot(rootDir: string, candidatePath: string): boolean {
+  const rel = path.relative(rootDir, candidatePath);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
 export async function filterExistingSourceFiles(
   repoRoot: string,
   filePaths: string[]
 ): Promise<string[]> {
   const resolvedRoot = path.resolve(repoRoot);
+  const realRoot = await fs.realpath(resolvedRoot).catch(() => resolvedRoot);
   const matched: string[] = [];
 
   for (const rawPath of filePaths) {
@@ -100,15 +106,23 @@ export async function filterExistingSourceFiles(
     if (!isScannableSourceFile(normalized)) continue;
 
     const absPath = path.resolve(resolvedRoot, normalized);
-    if (!absPath.startsWith(resolvedRoot + path.sep) && absPath !== resolvedRoot) {
+    if (!isPathInsideRoot(resolvedRoot, absPath)) {
       continue;
     }
 
     try {
-      const stat = await fs.stat(absPath);
-      if (stat.isFile()) {
-        matched.push(normalizeRelativePath(resolvedRoot, absPath));
+      // Dùng lstat để từ chối symlink, kết hợp realpath chống thoát khỏi repoRoot qua thư mục symlink
+      const stat = await fs.lstat(absPath);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        continue;
       }
+
+      const realPath = await fs.realpath(absPath);
+      if (!isPathInsideRoot(realRoot, realPath)) {
+        continue;
+      }
+
+      matched.push(normalizeRelativePath(resolvedRoot, absPath));
     } catch {
       // File may have been deleted in the commit
     }

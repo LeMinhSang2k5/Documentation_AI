@@ -71,7 +71,7 @@ export function isSupportedSourceFile(filePath: string): boolean {
 }
 
 let initPromise: Promise<void> | null = null;
-const languageCache = new Map<SupportedGrammar, Language>();
+const languageCache = new Map<SupportedGrammar, Promise<Language>>();
 
 function resolveCoreWasmPath(): string {
   return require.resolve("web-tree-sitter/tree-sitter.wasm");
@@ -123,9 +123,12 @@ export async function loadLanguage(grammar: SupportedGrammar): Promise<Language>
   }
 
   const wasmPath = resolveGrammarWasmPath(grammar);
-  const language = await Language.load(wasmPath);
-  languageCache.set(grammar, language);
-  return language;
+  const loadPromise = Language.load(wasmPath).catch((err: unknown) => {
+    languageCache.delete(grammar);
+    throw err;
+  });
+  languageCache.set(grammar, loadPromise);
+  return loadPromise;
 }
 
 export async function loadLanguageForFile(filePath: string): Promise<Language> {

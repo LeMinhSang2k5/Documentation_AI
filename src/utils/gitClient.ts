@@ -54,9 +54,21 @@ export function parseSafeGithubRepoUrl(rawUrl: string): ParsedGithubRepo | null 
   };
 }
 
+function isRemoteBranchNotFoundError(err: unknown): boolean {
+  const details =
+    err && typeof err === "object"
+      ? `${"stderr" in err ? String((err as { stderr?: unknown }).stderr ?? "") : ""} ${
+          "message" in err ? String((err as { message?: unknown }).message ?? "") : ""
+        }`
+      : String(err);
+  return /remote branch .+ not found|could not find remote branch|not found in upstream/i.test(
+    details
+  );
+}
+
 /**
  * Clone nông (shallow clone) một repository GitHub công khai vào thư mục targetDir.
- * Sử dụng execFile("git", [...]) để tránh hoàn toàn shell injection.
+ * Sử dụng execFile("git", [...]) để tránh hoàn toàn shell injection và tắt core.symlinks để chặn symlink escape.
  * Nếu nhánh yêu cầu (vd "main") không tồn tại trên remote, tự động fallback sang nhánh mặc định của repo.
  */
 export async function cloneGithubRepository(
@@ -92,20 +104,35 @@ export async function cloneGithubRepository(
     try {
       await execFileAsync(
         "git",
-        ["clone", "--depth", "1", "--single-branch", "--branch", trimmedBranch, "--", cloneUrl, resolvedTarget],
+        [
+          "-c",
+          "core.symlinks=false",
+          "clone",
+          "--depth",
+          "1",
+          "--single-branch",
+          "--branch",
+          trimmedBranch,
+          "--",
+          cloneUrl,
+          resolvedTarget,
+        ],
         { env: gitEnv, timeout: 60_000 }
       );
       cloned = true;
-    } catch {
-      // Nhánh yêu cầu có thể không tồn tại (vd repo dùng "master" thay vì "main") -> fallback sang nhánh mặc định
+    } catch (err) {
       await fs.rm(resolvedTarget, { recursive: true, force: true });
+      // Chỉ fallback sang nhánh mặc định khi đúng là nhánh yêu cầu không tồn tại trên remote
+      if (!isRemoteBranchNotFoundError(err)) {
+        throw err;
+      }
     }
   }
 
   if (!cloned) {
     await execFileAsync(
       "git",
-      ["clone", "--depth", "1", "--", cloneUrl, resolvedTarget],
+      ["-c", "core.symlinks=false", "clone", "--depth", "1", "--", cloneUrl, resolvedTarget],
       { env: gitEnv, timeout: 60_000 }
     );
   }

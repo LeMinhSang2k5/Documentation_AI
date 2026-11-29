@@ -188,12 +188,56 @@ export function buildCodeMap(
 
   const fileMap = new Map(parsedFiles.map((file) => [file.file_path, file]));
 
+  // Cache phân giải đường dẫn import 1 lần cho mỗi file thay vì chạy lại cho từng lời gọi hàm
+  const resolvedImportsByFile = new Map<
+    string,
+    Array<{ imp: ParsedFile["imports"][number]; targetItems: IndexedFunction[] }>
+  >();
+
+  function getResolvedImports(filePath: string) {
+    const cached = resolvedImportsByFile.get(filePath);
+    if (cached) return cached;
+
+    const currentFile = fileMap.get(filePath);
+    if (!currentFile || currentFile.imports.length === 0) {
+      resolvedImportsByFile.set(filePath, []);
+      return [];
+    }
+
+    let adapter: ReturnType<typeof getAdapterForFile> | null = null;
+    try {
+      adapter = getAdapterForFile(filePath);
+    } catch {
+      adapter = null;
+    }
+
+    const resolved: Array<{ imp: ParsedFile["imports"][number]; targetItems: IndexedFunction[] }> =
+      [];
+    if (adapter?.resolveImportTarget) {
+      for (const imp of currentFile.imports) {
+        const targetFile = adapter.resolveImportTarget({
+          fromFilePath: filePath,
+          importSource: imp.source,
+          allFilePaths,
+          pathAliases: options.pathAliases,
+        });
+        if (!targetFile) continue;
+        const targetItems = byFile.get(targetFile) ?? [];
+        if (targetItems.length > 0) {
+          resolved.push({ imp, targetItems });
+        }
+      }
+    }
+
+    resolvedImportsByFile.set(filePath, resolved);
+    return resolved;
+  }
+
   function resolveSingleCall(
     caller: IndexedFunction,
     rawCall: string
   ): string | null {
     const sameFileItems = byFile.get(caller.filePath) ?? [];
-    const currentFile = fileMap.get(caller.filePath);
 
     // 1. Same-class method call: `this.methodName` (also normalized from Python `self.methodName`)
     if (rawCall.startsWith("this.") && caller.fn.class_name) {
@@ -208,44 +252,37 @@ export function buildCodeMap(
     }
 
     // 2. Direct function, nested function, or constructor call in same file
-    const normalizedCall = rawCall.startsWith("new ")
+    const isNewCall = rawCall.startsWith("new ");
+    const normalizedCall = isNewCall
       ? rawCall.slice("new ".length)
       : rawCall;
 
-    const sameFileHit = sameFileItems.find(
-      (item) =>
-        item.fn.name === normalizedCall ||
-        item.fn.class_name === normalizedCall ||
-        item.fn.name === `${caller.fn.name}.${normalizedCall}`
-    );
+    const sameFileHit =
+      sameFileItems.find(
+        (item) =>
+          item.fn.name === normalizedCall ||
+          item.fn.name === `${caller.fn.name}.${normalizedCall}`
+      ) ??
+      sameFileItems.find(
+        (item) =>
+          item.fn.class_name === normalizedCall &&
+          (item.fn.name.endsWith(".constructor") || item.fn.name.endsWith(".__init__"))
+      ) ??
+      (isNewCall
+        ? sameFileItems.find((item) => item.fn.class_name === normalizedCall)
+        : undefined);
     if (sameFileHit && sameFileHit.nodeId !== caller.nodeId) {
       return sameFileHit.nodeId;
     }
 
-    // 3. Cross-file resolution via language adapter import resolution
-    if (currentFile) {
+    // 3. Cross-file resolution via cached language adapter import resolution
+    const resolvedImports = getResolvedImports(caller.filePath);
+    if (resolvedImports.length > 0) {
       const callParts = normalizedCall.split(".");
       const rootIdentifier = callParts[0];
       const memberName = callParts[1];
-      let adapter: ReturnType<typeof getAdapterForFile> | null = null;
-      try {
-        adapter = getAdapterForFile(caller.filePath);
-      } catch {
-        adapter = null;
-      }
 
-      for (const imp of currentFile.imports) {
-        const targetFile = adapter?.resolveImportTarget?.({
-          fromFilePath: caller.filePath,
-          importSource: imp.source,
-          allFilePaths,
-          pathAliases: options.pathAliases,
-        });
-        if (!targetFile) continue;
-
-        const targetItems = byFile.get(targetFile) ?? [];
-        if (targetItems.length === 0) continue;
-
+      for (const { imp, targetItems } of resolvedImports) {
         // Named import match (with alias support): `import { foo as bar } from "./x"` -> `bar()`
         if (rootIdentifier && imp.imported_names.includes(rootIdentifier)) {
           const originalName = imp.aliases?.[rootIdentifier] ?? rootIdentifier;

@@ -139,6 +139,19 @@ export interface TreeSitterJobQueueOptions {
   maxModuleDocs?: number;
   maxNodesPerDoc?: number;
   interDocDelayMs?: number;
+  maxConcurrency?: number;
+}
+
+function parsePositiveInt(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number(raw.trim());
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number(raw.trim());
+  return Number.isInteger(n) && n >= 0 ? n : fallback;
 }
 
 interface ModuleGroup {
@@ -612,6 +625,13 @@ export class TreeSitterJobQueue implements JobQueue {
   private readonly maxModuleDocs: number;
   private readonly maxNodesPerDoc: number;
   private readonly interDocDelayMs: number;
+  private readonly maxConcurrency: number;
+  private readonly pendingQueue: Array<{
+    jobId: string;
+    payload: AnalyzeRequest;
+    startedAt: number;
+  }> = [];
+  private activeJobs = 0;
 
   constructor(
     private readonly jobStore: JobStore,
@@ -623,18 +643,49 @@ export class TreeSitterJobQueue implements JobQueue {
     this.keepClonedRepo = options.keepClonedRepo ?? false;
     this.llmProviderOverride = options.llmProvider;
     this.maxModuleDocs =
-      options.maxModuleDocs ?? Number(process.env.MAX_AI_MODULES ?? 8);
+      options.maxModuleDocs !== undefined &&
+      Number.isInteger(options.maxModuleDocs) &&
+      options.maxModuleDocs > 0
+        ? options.maxModuleDocs
+        : parsePositiveInt(process.env.MAX_AI_MODULES, 8);
     this.maxNodesPerDoc =
-      options.maxNodesPerDoc ?? Number(process.env.MAX_NODES_PER_DOC ?? DEFAULT_MAX_NODES_PER_DOC);
+      options.maxNodesPerDoc !== undefined &&
+      Number.isInteger(options.maxNodesPerDoc) &&
+      options.maxNodesPerDoc > 0
+        ? options.maxNodesPerDoc
+        : parsePositiveInt(process.env.MAX_NODES_PER_DOC, DEFAULT_MAX_NODES_PER_DOC);
     this.interDocDelayMs =
-      options.interDocDelayMs ?? Number(process.env.AI_INTER_DOC_DELAY_MS ?? 2500);
+      options.interDocDelayMs !== undefined &&
+      Number.isInteger(options.interDocDelayMs) &&
+      options.interDocDelayMs >= 0
+        ? options.interDocDelayMs
+        : parseNonNegativeInt(process.env.AI_INTER_DOC_DELAY_MS, 2500);
+    this.maxConcurrency =
+      options.maxConcurrency !== undefined &&
+      Number.isInteger(options.maxConcurrency) &&
+      options.maxConcurrency > 0
+        ? options.maxConcurrency
+        : parsePositiveInt(process.env.MAX_CONCURRENT_JOBS, 2);
   }
 
   enqueue(jobId: string, payload: AnalyzeRequest): void {
     const startedAt = Date.now();
+    this.pendingQueue.push({ jobId, payload, startedAt });
     setImmediate(() => {
-      void this.processRealJob(jobId, payload, startedAt);
+      this.drainQueue();
     });
+  }
+
+  private drainQueue(): void {
+    while (this.activeJobs < this.maxConcurrency && this.pendingQueue.length > 0) {
+      const next = this.pendingQueue.shift();
+      if (!next) break;
+      this.activeJobs += 1;
+      void this.processRealJob(next.jobId, next.payload, next.startedAt).finally(() => {
+        this.activeJobs = Math.max(0, this.activeJobs - 1);
+        this.drainQueue();
+      });
+    }
   }
 
   private createJobLLMClient(metrics: MetricsTracker): LLMClient {
@@ -676,7 +727,8 @@ export class TreeSitterJobQueue implements JobQueue {
       const { projectInfo, parsedFiles, codeMap, fullCodeMap } =
         await analyzeRepositoryToCodeMap(cloned.repoDir, payload.changed_files);
 
-      const resolvedCommitSha = payload.commit_sha ?? cloned.commitSha;
+      // Luôn ghi nhận đúng commit SHA thật đã checkout thay vì tin mù chuỗi client gửi lên
+      const resolvedCommitSha = cloned.commitSha;
       const metrics = new MetricsTracker();
       const llm = this.createJobLLMClient(metrics);
       const systemPrompt = await loadSystemPromptV3();

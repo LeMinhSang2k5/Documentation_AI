@@ -19,16 +19,16 @@ export async function parseSourceCode(
   relativeFilePath: string
 ): Promise<ParsedFile> {
   const normalizedPath = relativeFilePath.split("\\").join("/");
-  const parser = await createParserForFile(normalizedPath);
   const adapter = getAdapterForFile(normalizedPath);
-  const tree = parser.parse(sourceCode);
-
-  if (!tree) {
-    parser.delete();
-    throw new Error(`Tree-sitter returned null syntax tree for "${normalizedPath}"`);
-  }
+  const parser = await createParserForFile(normalizedPath);
+  let tree: ReturnType<typeof parser.parse> = null;
 
   try {
+    tree = parser.parse(sourceCode);
+    if (!tree) {
+      throw new Error(`Tree-sitter returned null syntax tree for "${normalizedPath}"`);
+    }
+
     const rootNode = tree.rootNode;
     const { imports, functions } = adapter.extract(rootNode);
 
@@ -40,7 +40,7 @@ export async function parseSourceCode(
       functions,
     };
   } finally {
-    tree.delete();
+    tree?.delete();
     parser.delete();
   }
 }

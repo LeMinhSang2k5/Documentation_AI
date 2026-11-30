@@ -4,16 +4,19 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  buildModuleDependencyEdges,
   DEFAULT_STRUCTURED_JSON_PROMPT,
+  doc_ma_nguon_ham,
   executeHarnessTool,
   generateDocumentWithSelfCheck,
+  generateOverviewDocumentWithSelfCheck,
   HARNESS_GEMINI_TOOL_DECLARATIONS,
   kiem_tra_cu_phap_so_do,
   LLMClient,
   verifyDocument,
   xem_ham_lien_quan,
 } from "../src/ai_harness/index.js";
-import type { CodeMapNode } from "../src/types/index.js";
+import type { CodeMapNode, DocItem } from "../src/types/index.js";
 
 const SAMPLE_CODE_MAP: CodeMapNode[] = [
   {
@@ -186,4 +189,144 @@ test("verifyDocument: chấp nhận property/enum có thật trong mã nguồn (
   assert.equal(failResult.passed, false);
   assert.ok(failResult.hallucinatedSymbols.includes("AuthService.fakeMethod"));
   assert.ok(failResult.hallucinatedSymbols.includes("fakeHelperFn"));
+});
+
+test("doc_ma_nguon_ham: chặn đường dẫn leo thư mục ngoài repoDir (Path Traversal)", async () => {
+  const traversalMap: CodeMapNode[] = [
+    {
+      node_id: "fn_traversal_test",
+      name: "evilRead",
+      file_path: "../../etc/passwd",
+      start_line: 1,
+      end_line: 5,
+      calls: [],
+    },
+  ];
+  const tmpRepo = await fs.mkdtemp(path.join(os.tmpdir(), "docgen-traversal-test-"));
+  try {
+    const out = await doc_ma_nguon_ham("fn_traversal_test", traversalMap, tmpRepo);
+    assert.equal(out.found, false);
+    assert.match(out.content, /Path Traversal/i);
+  } finally {
+    await fs.rm(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+test("buildModuleDependencyEdges: gom chính xác số lượt gọi chéo giữa 2 module và bỏ qua gọi nội bộ", () => {
+  const sampleDocs: DocItem[] = [
+    {
+      doc_id: "doc_auth",
+      title: "Auth Service",
+      path: "modules/authService.md",
+      markdown: "## Auth",
+      mermaid_diagram: null,
+      source_node_ids: [
+        "fn_src_services_auth_service_login",
+        "fn_src_services_auth_service_find_user",
+      ],
+    },
+    {
+      doc_id: "doc_jwt",
+      title: "JWT Helper",
+      path: "modules/jwtHelper.md",
+      markdown: "## JWT",
+      mermaid_diagram: null,
+      source_node_ids: ["fn_src_utils_jwt_sign"],
+    },
+  ];
+
+  const edges = buildModuleDependencyEdges(sampleDocs, SAMPLE_CODE_MAP);
+  assert.equal(edges.length, 1);
+  assert.deepEqual(edges[0], {
+    fromDocId: "doc_auth",
+    fromTitle: "Auth Service",
+    toDocId: "doc_jwt",
+    toTitle: "JWT Helper",
+    callCount: 1,
+  });
+});
+
+test("generateOverviewDocumentWithSelfCheck: tổng hợp overview.md từ moduleDocs với specs >= 5 và Mermaid hợp lệ", async () => {
+  const moduleDocs: DocItem[] = [
+    {
+      doc_id: "doc_auth",
+      title: "Auth Service",
+      path: "modules/authService.md",
+      specs: [{ key: "Mục đích & Vai trò", value: "Xử lý đăng nhập" }],
+      markdown: "## Auth Service",
+      mermaid_diagram: 'flowchart TD\n  A["Login"] --> B["JWT"]',
+      source_node_ids: [
+        "fn_src_services_auth_service_login",
+        "fn_src_services_auth_service_find_user",
+      ],
+    },
+    {
+      doc_id: "doc_jwt",
+      title: "JWT Helper",
+      path: "modules/jwtHelper.md",
+      specs: [{ key: "Mục đích & Vai trò", value: "Ký token JWT" }],
+      markdown: "## JWT Helper",
+      mermaid_diagram: 'flowchart TD\n  A["Sign"] --> B["Token"]',
+      source_node_ids: ["fn_src_utils_jwt_sign"],
+    },
+  ];
+
+  const llm = new LLMClient({ provider: "mock" });
+  const res = await generateOverviewDocumentWithSelfCheck({
+    llm,
+    repoUrl: "https://github.com/example/sample-app",
+    branch: "main",
+    commitSha: "abc1234",
+    moduleDocs,
+    fullCodeMap: SAMPLE_CODE_MAP,
+  });
+
+  assert.equal(res.usedFallback, false);
+  assert.equal(res.document.doc_id, "doc_overview");
+  assert.equal(res.document.path, "overview.md");
+  assert.equal(res.mermaidValid, true);
+  assert.equal(res.moduleEdges.length, 1);
+  assert.ok((res.document.specs?.length ?? 0) >= 5);
+  assert.ok(res.document.source_node_ids.length > 0);
+});
+
+test("generateOverviewDocumentWithSelfCheck: fallback về bản tĩnh an toàn khi LLM lỗi 429", async () => {
+  const moduleDocs: DocItem[] = [
+    {
+      doc_id: "doc_auth",
+      title: "Auth Service",
+      path: "modules/authService.md",
+      markdown: "## Auth Service",
+      mermaid_diagram: null,
+      source_node_ids: ["fn_src_services_auth_service_login"],
+    },
+    {
+      doc_id: "doc_jwt",
+      title: "JWT Helper",
+      path: "modules/jwtHelper.md",
+      markdown: "## JWT Helper",
+      mermaid_diagram: null,
+      source_node_ids: ["fn_src_utils_jwt_sign"],
+    },
+  ];
+
+  const failingLlm = new LLMClient({ provider: "mock" });
+  failingLlm.generate = async () => {
+    throw new Error("OpenAI HTTP 429: rate limit exceeded");
+  };
+
+  const res = await generateOverviewDocumentWithSelfCheck({
+    llm: failingLlm,
+    repoUrl: "https://github.com/example/sample-app",
+    branch: "main",
+    commitSha: "abc1234",
+    moduleDocs,
+    fullCodeMap: SAMPLE_CODE_MAP,
+  });
+
+  assert.equal(res.usedFallback, true);
+  assert.equal(res.document.doc_id, "doc_overview");
+  assert.equal(res.document.path, "overview.md");
+  assert.equal(res.mermaidValid, true);
+  assert.ok((res.document.specs?.length ?? 0) >= 5);
 });

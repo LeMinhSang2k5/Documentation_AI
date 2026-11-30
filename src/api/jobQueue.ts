@@ -824,28 +824,49 @@ export class TreeSitterJobQueue implements JobQueue {
       const metricsSummary = metrics.summarize();
       const providerInfo = llm.getProviderInfo();
 
+      // metadata gửi Supabase: giữ nguyên các field như cũ, chỉ tách ra thành biến
+      const metadata = {
+        pipeline_mode: "tree_sitter_ai_harness_v3",
+        llm_provider: providerInfo.provider,
+        llm_model: providerInfo.model,
+        resolved_branch: cloned.branch,
+        parsed_files_count: parsedFiles.length,
+        code_map_nodes_count: codeMap.length,
+        documents_count: documents.length,
+        total_tokens: metricsSummary.totalTokens,
+        tool_calls_count: totalToolCalls,
+        self_check_attempts: totalAttemptsUsed,
+        hallucination_rate_percent: metricsSummary.hallucinationRatePercent,
+        mermaid_valid_percent: metricsSummary.mermaidSuccessAfterPercent,
+        duration_ms: Date.now() - startedAt,
+        changed_files_count: payload.changed_files.length,
+      };
+
+      // metrics.json cho CLI preview = metadata + repo_url + 2 field (sơ đồ hợp lệ trước vòng tự sửa, số lượt gọi AI)
+      const jobMetrics = {
+        ...metadata,
+        repo_url: payload.repo_url, // CLI preview lấy tên dự án GitHub làm tiêu đề
+        mermaid_valid_before_percent: metricsSummary.mermaidSuccessBeforePercent,
+        llm_calls_count: metricsSummary.totalCalls,
+      };
+
+      try {
+        await this.fileStorage.saveJobMetrics(jobId, jobMetrics);
+      } catch (err) {
+        // không ghi được metrics.json thì job vẫn thành công
+        logger.warn("Could not write metrics.json", {
+          job_id: jobId,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      }
+
       await this.jobStore.update(jobId, {
         status: "done",
         commit_sha: resolvedCommitSha,
         result_path: resultPath,
         code_map: codeMap,
         documents,
-        metadata: {
-          pipeline_mode: "tree_sitter_ai_harness_v3",
-          llm_provider: providerInfo.provider,
-          llm_model: providerInfo.model,
-          resolved_branch: cloned.branch,
-          parsed_files_count: parsedFiles.length,
-          code_map_nodes_count: codeMap.length,
-          documents_count: documents.length,
-          total_tokens: metricsSummary.totalTokens,
-          tool_calls_count: totalToolCalls,
-          self_check_attempts: totalAttemptsUsed,
-          hallucination_rate_percent: metricsSummary.hallucinationRatePercent,
-          mermaid_valid_percent: metricsSummary.mermaidSuccessAfterPercent,
-          duration_ms: Date.now() - startedAt,
-          changed_files_count: payload.changed_files.length,
-        },
+        metadata,
         error: null,
       });
 

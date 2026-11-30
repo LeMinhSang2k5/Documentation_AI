@@ -39,6 +39,21 @@ export class LocalFileStorage {
   }
 
   /**
+   * Ghi số liệu thực nghiệm ra data/jobs/<job_id>/metrics.json (cạnh result.json), cho CLI preview đọc.
+   */
+  async saveJobMetrics(jobId: string, metrics: Record<string, unknown>): Promise<string> {
+    assertSafeJobId(jobId);
+
+    const targetPath = path.resolve(this.jobsBaseDir, jobId, "metrics.json");
+    if (!targetPath.startsWith(`${this.jobsBaseDir}${path.sep}`)) {
+      throw new Error("Path traversal detected while resolving job metrics path");
+    }
+
+    await writeJsonFile(targetPath, metrics);
+    return `data/jobs/${jobId}/metrics.json`;
+  }
+
+  /**
    * Đọc kết quả JSON từ đường dẫn tương đối result_path (trả về null nếu file không tồn tại).
    */
   async readJobResult(resultPath: string): Promise<LocalJobResult | null> {

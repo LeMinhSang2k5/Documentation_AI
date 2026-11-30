@@ -1,0 +1,358 @@
+/* ==========================================================================
+   Trang xem trước tài liệu: chỉ chế độ tối, theo style thiết kế của OpenCode
+   (getdesign.md/opencode.ai): toàn bộ chữ là font mono, phẳng (không bóng,
+   không gradient), chỉ có viền mảnh 1px, bo 4px cho phần tử bấm được và 0px
+   cho khung chứa, đơn sắc; màu ngữ nghĩa (xanh / đỏ / vàng) chỉ dùng cho trạng thái.
+   - Sidebar (trái, dính khi cuộn): tên dự án, danh sách tài liệu.
+   - Content (phải, full width): navbar số liệu (dính khi cuộn), bên dưới là tài liệu đang chọn.
+   ========================================================================== */
+
+/* ---------- màu, chữ (bảng màu tối của OpenCode) ---------- */
+:root {
+  color-scheme: dark;
+
+  --bg: #201d1d;            /* surface-dark: nền trang */
+  --bg-raised: #302c2c;     /* surface-dark-elevated: khối code, đầu bảng, file đang chọn */
+  --fg: #fdfcfc;            /* on-dark: chữ chính, tiêu đề, link */
+  --fg-body: #e2dede;       /* chữ đoạn văn, dịu hơn chữ chính một bậc */
+  --fg-muted: #9a9898;      /* ash: chữ phụ, nhãn */
+  --border: #fdfcfc1f;      /* hairline: đường kẻ mảnh 1px */
+  --border-strong: #646262; /* hairline-strong: viền đậm hơn */
+  --accent: #007aff;        /* chỉ cho focus (trạng thái), không dùng cho link */
+  --danger: #ff3b30;
+  --danger-bg: #ff3b301a;
+  --warning: #ff9f0a;
+  --success: #30d158;
+
+  /* Berkeley Mono là font trả phí: máy có thì dùng, không thì lùi về font mono có sẵn (không tải mạng) */
+  --mono: "Berkeley Mono", "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+
+  --radius: 4px;            /* rounded.sm: phần tử bấm được, khối code, nhãn */
+}
+
+/* ---------- nền tảng ---------- */
+* { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg-body);
+  font-family: var(--mono);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+/* link: màu chữ chính + gạch chân (OpenCode không dùng link xanh) */
+a { color: var(--fg); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+a:hover { text-decoration-color: var(--fg); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius); }
+
+code, pre, kbd, samp { font-family: var(--mono); }
+
+/* ---------- bố cục: sidebar | content ---------- */
+#root {
+  display: grid;
+  grid-template-columns: 18rem minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+/* ---------- sidebar ---------- */
+#sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+  padding: 24px 16px;
+  background: var(--bg);
+  border-right: 1px solid var(--border);
+}
+
+#sidebar h1 {
+  margin: 0 8px;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#sidebar h1 a { color: var(--fg); text-decoration: none; }
+#sidebar h1 a:hover { text-decoration: underline; }
+#sidebar h1 .owner { display: block; font-size: 14px; font-weight: 400; color: var(--fg-muted); } /* owner một dòng nhỏ phía trên tên repo */
+
+#sidebar .meta {
+  margin: 4px 8px 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg-muted);
+}
+#sidebar .meta code { color: var(--fg); }
+#sidebar .job-id { font-size: 12px; overflow-wrap: anywhere; }
+
+/* ---------- danh sách tài liệu (phẳng) ---------- */
+/* hàng trải hết bề ngang sidebar (bù lại padding 16px của sidebar) */
+#sidebar nav { margin: 16px -16px 0; padding-top: 12px; border-top: 1px solid var(--border); }
+
+.files { margin: 0; padding: 0; list-style: none; font-size: 14px; }
+
+.files a {
+  position: relative;
+  display: block;
+  height: 28px;
+  padding: 0 16px 0 32px;
+  line-height: 28px;
+  color: var(--fg-muted);
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis; /* tên dài: cắt bằng "…", rê chuột xem path đủ (title) */
+}
+.files a:hover { color: var(--fg); background: var(--bg-raised); }
+.files a:focus-visible { outline-offset: -2px; border-radius: 0; }
+
+/* file đang đọc (script đặt aria-current): chữ sáng, nền nổi một bậc, dấu ">" kiểu terminal
+   (không chỉ dựa vào màu) */
+.files a[aria-current] { color: var(--fg); font-weight: 500; background: var(--bg-raised); }
+.files a[aria-current]::before { content: ">"; position: absolute; left: 16px; color: var(--fg); }
+
+/* ---------- top của content: số liệu dạng navbar (dính khi cuộn) ----------
+   Ngay hàng thẳng lối: mọi nhóm dùng CHUNG một lưới
+     | tiêu đề (128px) | ô | ô | ô | ...   (mỗi ô ≥ 140px, cùng bề rộng ở mọi nhóm)
+   mỗi ô: nhãn nhỏ ở trên, giá trị ở dưới (font mono nên số vốn cùng bề rộng). */
+#top {
+  --title-w: 128px;         /* đủ cho "Thực nghiệm" + nhãn "mock" */
+  --cell-w: 140px;          /* đủ cho nhãn dài nhất ở cỡ 12px mono, vd "source_node_ids lỗi" */
+
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: grid;
+  gap: 12px;                /* khoảng cách giữa hai nhóm */
+  margin: 0 -48px;          /* trải hết bề ngang content (bù padding của #content) */
+  padding: 12px 48px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+/* một nhóm: cột tiêu đề cố định + lưới ô số liệu */
+.stats {
+  display: grid;
+  grid-template-columns: var(--title-w) minmax(0, 1fr);
+  column-gap: 16px;
+  align-items: start;
+}
+.stats h2 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 18px;        /* bằng dòng nhãn của ô, để tiêu đề thẳng hàng với nhãn */
+  color: var(--fg);
+  white-space: nowrap;
+}
+.badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--warning);
+  border: 1px solid var(--warning);
+  border-radius: var(--radius);
+  vertical-align: 1px;
+  cursor: help;
+}
+
+.stats dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--cell-w), 1fr));
+  gap: 8px 16px;
+  margin: 0;
+}
+.stat { display: flex; flex-direction: column; min-width: 0; }
+.stat dt {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stat dd {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 22px;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.stat.bad dd { color: var(--danger); }
+.stats .note { margin: 0; font-size: 12px; line-height: 18px; color: var(--fg-muted); }
+
+/* ---------- content: tài liệu đang chọn (full width) ---------- */
+#content { padding: 0 48px 96px; }
+
+.doc { padding: 32px 0; }
+
+.doc .path {
+  margin: 0 0 4px;
+  font-size: 13px;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+
+.doc .title {
+  margin: 0 0 24px;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--fg);
+}
+
+/* ---------- nội dung markdown ---------- */
+article { overflow-wrap: break-word; }
+article > :first-child { margin-top: 0; }
+article p, article ul, article ol, article blockquote, article table, article pre { margin: 0 0 16px; }
+
+/* tiêu đề: phân cấp chỉ bằng cỡ chữ + độ đậm trên cùng một font */
+article h1, article h2, article h3, article h4 {
+  margin: 32px 0 12px;
+  font-weight: 700;
+  line-height: 1.5;
+  color: var(--fg);
+}
+article h1 { font-size: 22px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+article h2 { font-size: 18px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+article h3, article h4 { font-size: 16px; }
+
+article strong { color: var(--fg); font-weight: 700; }
+
+/* bullet kiểu ASCII: [+] cấp 1, - cấp 2 */
+article ul, article ol { padding-left: 4ch; }
+article ul > li::marker { content: "[+] "; color: var(--fg-muted); }
+article ul ul > li::marker { content: "-  "; }
+article ol > li::marker { color: var(--fg-muted); }
+article li + li { margin-top: 4px; }
+
+article code {
+  padding: 1px 6px;
+  font-size: 90%;
+  color: var(--fg);
+  background: var(--bg-raised);
+  border-radius: var(--radius);
+}
+
+article pre {
+  padding: 12px 16px;
+  overflow: auto;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--fg);
+  background: var(--bg-raised);
+  border-radius: var(--radius);
+}
+article pre code { padding: 0; font-size: 100%; background: none; }
+
+article blockquote {
+  margin-left: 0;
+  padding: 0 16px;
+  color: var(--fg-muted);
+  border-left: 2px solid var(--border-strong);
+}
+
+article table, .sources table {
+  display: block;
+  max-width: 100%;
+  overflow: auto;
+  border-collapse: collapse;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+article th, article td, .sources th, .sources td {
+  padding: 8px 12px;
+  text-align: left;
+  border: 1px solid var(--border);
+}
+article th, .sources th { font-weight: 700; color: var(--fg); background: var(--bg-raised); }
+
+article hr { height: 1px; margin: 24px 0; padding: 0; background: var(--border); border: 0; }
+article img { max-width: 100%; }
+
+/* ---------- sơ đồ mermaid ---------- */
+figure.diagram { margin: 24px 0 0; }
+
+/* hàng công cụ trên sơ đồ: nút canh phải */
+.diagram-tools { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+
+/* nút phụ kiểu OpenCode: viền đậm, bo 4px, không nền */
+.button {
+  display: inline-block;
+  padding: 2px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 24px;
+  color: var(--fg);
+  text-decoration: none;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+}
+.button:hover { text-decoration: none; background: var(--bg-raised); }
+.button:active { background: var(--bg); }
+
+/* khung chứa: góc vuông, chỉ có viền mảnh */
+pre.mermaid {
+  margin: 0;
+  padding: 24px 16px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  text-align: center;
+  overflow-x: auto;
+}
+/* ẩn mã thô cho tới khi script vẽ xong (script luôn đặt data-ready, kể cả khi lỗi) */
+pre.mermaid:not([data-ready]) { visibility: hidden; }
+/* mermaid tự thêm bóng đổ cho khối; style OpenCode thì phẳng, không bóng */
+pre.mermaid svg * { filter: none !important; }
+
+/* sơ đồ lỗi: báo rõ + hiện mã gốc canh trái */
+pre.mermaid.failed { text-align: left; font-size: 13px; color: var(--fg-muted); border-color: var(--danger); }
+.diagram-error {
+  margin: 0 0 8px;           /* nằm giữa hàng nút và sơ đồ */
+  padding: 8px 12px;
+  font-size: 14px;
+  color: var(--danger);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+}
+.diagram-error::before { content: "[x] "; }
+
+/* ---------- bảng mã nguồn liên quan ---------- */
+.sources { margin-top: 24px; font-size: 14px; }
+/* nút mở/đóng dạng "+" / "−" như dòng FAQ của OpenCode, không dùng tam giác mặc định */
+.sources summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 8px 0;
+  color: var(--fg-muted);
+  border-bottom: 1px solid var(--border);
+}
+.sources summary::-webkit-details-marker { display: none; }
+.sources summary::before { content: "+ "; color: var(--fg); }
+.sources[open] summary::before { content: "− "; }
+.sources summary:hover { color: var(--fg); }
+.sources table { margin-top: 12px; }
+.sources td.file { font-size: 13px; color: var(--fg-muted); }
+.sources .num { text-align: right; white-space: nowrap; }
+.sources tr.missing td { color: var(--danger); background: var(--danger-bg); }
+
+/* ---------- màn hình nhỏ: sidebar lên trên, không dính ---------- */
+@media (max-width: 760px) {
+  #root { grid-template-columns: minmax(0, 1fr); }
+  #sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+  #content { padding: 0 16px 64px; }
+  #top { --title-w: 100%; position: static; margin: 0 -16px; padding: 12px 16px; } /* màn nhỏ: không dính, kẻo che gần hết màn hình */
+  .stats { grid-template-columns: minmax(0, 1fr); row-gap: 6px; } /* màn nhỏ: tiêu đề nằm trên lưới ô */
+  .doc .title { font-size: 22px; }
+}

@@ -20,7 +20,15 @@ export async function doc_ma_nguon_ham(
   }
 
   try {
-    const absPath = path.resolve(repoDir, node.file_path);
+    const resolvedRepoRoot = path.resolve(repoDir);
+    const absPath = path.resolve(resolvedRepoRoot, node.file_path);
+    const relToRoot = path.relative(resolvedRepoRoot, absPath).replace(/\\/g, "/");
+    if (relToRoot === ".." || relToRoot.startsWith("../") || path.isAbsolute(relToRoot)) {
+      return {
+        found: false,
+        content: `Từ chối đọc file ngoài thư mục dự án (Path Traversal): "${node.file_path}".`,
+      };
+    }
     const raw = await fs.readFile(absPath, "utf-8");
     const lines = raw.split(/\r?\n/);
     const startIdx = Math.max(0, node.start_line - 1);

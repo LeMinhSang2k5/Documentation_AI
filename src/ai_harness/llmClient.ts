@@ -350,13 +350,10 @@ export class LLMClient {
       const isLastRound = round === maxRounds - 1;
       const includeTools = Boolean(toolCtx) && !isLastRound;
 
-      const resp = await fetch(`${endpointBase}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${this.apiKey}`,
-        },
-        body: JSON.stringify({
+      const resp = await fetchOpenAIWithRetry(
+        `${endpointBase}/chat/completions`,
+        this.apiKey,
+        {
           model: this.activeModel,
           temperature: 0.2,
           messages,
@@ -364,13 +361,8 @@ export class LLMClient {
           ...(!includeTools && request.expectJsonSchema
             ? { response_format: { type: "json_object" } }
             : {}),
-        }),
-      });
-
-      if (!resp.ok) {
-        const errBody = await resp.text();
-        throw new Error(`OpenAI HTTP ${resp.status}: ${errBody}`);
-      }
+        }
+      );
 
       const completion = (await resp.json()) as {
         choices?: Array<{
@@ -437,28 +429,23 @@ export class LLMClient {
         content:
           "Hãy xuất kết quả cuối cùng đúng định dạng JSON gồm { title, specs, markdown, mermaid_diagram, source_node_ids }.",
       });
-      const finalResp = await fetch(`${endpointBase}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${this.apiKey}`,
-        },
-        body: JSON.stringify({
+      const finalResp = await fetchOpenAIWithRetry(
+        `${endpointBase}/chat/completions`,
+        this.apiKey,
+        {
           model: this.activeModel,
           temperature: 0.2,
           messages,
           response_format: { type: "json_object" },
-        }),
-      });
-      if (finalResp.ok) {
-        const finalJson = (await finalResp.json()) as {
-          choices?: Array<{ message?: { content?: string | null } }>;
-          usage?: { prompt_tokens?: number; completion_tokens?: number };
-        };
-        rawText = finalJson.choices?.[0]?.message?.content ?? rawText;
-        totalPromptTokens += finalJson.usage?.prompt_tokens ?? 0;
-        totalCompletionTokens += finalJson.usage?.completion_tokens ?? 0;
-      }
+        }
+      );
+      const finalJson = (await finalResp.json()) as {
+        choices?: Array<{ message?: { content?: string | null } }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
+      };
+      rawText = finalJson.choices?.[0]?.message?.content ?? rawText;
+      totalPromptTokens += finalJson.usage?.prompt_tokens ?? 0;
+      totalCompletionTokens += finalJson.usage?.completion_tokens ?? 0;
     }
 
     return {
@@ -686,6 +673,82 @@ function buildCleanMockMermaid(nodes: CodeMapNode[]): string {
 
 function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(text.length / 4));
+}
+
+async function fetchOpenAIWithRetry(
+  url: string,
+  apiKey: string,
+  bodyPayload: Record<string, unknown>,
+  maxAttempts = 3
+): Promise<Response> {
+  const retryableStatuses = new Set([429, 502, 503, 504]);
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(bodyPayload),
+        signal: AbortSignal.timeout(45_000),
+      });
+
+      if (resp.ok) {
+        return resp;
+      }
+
+      const errBody = await resp.text();
+      if (retryableStatuses.has(resp.status) && attempt < maxAttempts) {
+        const retryAfterHeader = resp.headers.get("retry-after")?.trim();
+        const parsedSeconds =
+          retryAfterHeader && /^\d+(\.\d+)?$/.test(retryAfterHeader)
+            ? Number(retryAfterHeader)
+            : NaN;
+        const delayMs = Number.isFinite(parsedSeconds)
+          ? Math.min(15_000, Math.max(500, Math.ceil(parsedSeconds * 1000)))
+          : attempt * 3000;
+
+        logger.warn("OpenAI/OpenRouter rate-limited or busy, retrying", {
+          status: resp.status,
+          retry_in_ms: delayMs,
+          attempt,
+          max_attempts: maxAttempts,
+        });
+        await sleep(delayMs);
+        continue;
+      }
+
+      throw new Error(`OpenAI HTTP ${resp.status}: ${errBody}`);
+    } catch (err) {
+      lastError = err;
+      const errText = err instanceof Error ? err.message : String(err);
+      const isHttpPermanent = /^OpenAI HTTP (?!429|502|503|504)\d{3}:/.test(errText);
+      const isRetryableNetwork =
+        !isHttpPermanent &&
+        (/abort|timed?\s*out|fetch failed|network|ECONNRESET|ETIMEDOUT|429|502|503|504/i.test(
+          errText
+        ) ||
+          (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")));
+
+      if (isRetryableNetwork && attempt < maxAttempts) {
+        const delayMs = attempt * 3000;
+        logger.warn("OpenAI/OpenRouter transient network error, retrying", {
+          reason: errText,
+          retry_in_ms: delayMs,
+          attempt,
+          max_attempts: maxAttempts,
+        });
+        await sleep(delayMs);
+        continue;
+      }
+      throw err instanceof Error ? err : new Error(errText);
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 function sleep(ms: number): Promise<void> {

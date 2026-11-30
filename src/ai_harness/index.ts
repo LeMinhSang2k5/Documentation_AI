@@ -35,4 +35,12 @@ export {
   generateDocumentWithSelfCheck,
   verifyDocument,
 } from "./verifier.js";
+export {
+  buildModuleDependencyEdges,
+  buildStaticFallbackOverviewDoc,
+  generateOverviewDocumentWithSelfCheck,
+  type ModuleDependencyEdge,
+  type OverviewGenerationParams,
+  type OverviewGenerationResult,
+} from "./overviewGenerator.js";
 export * from "./harnessTypes.js";

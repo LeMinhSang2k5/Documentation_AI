@@ -1,8 +1,80 @@
 // Các phần của trang preview (hàm thuần: nhận dữ liệu, trả về HTML).
-import type { CodeMapNode, LocalJobResult } from "../../../types/index.js";
+import { marked } from "marked";
+import type { CodeMapNode, DocSpecItem, LocalJobResult } from "../../../types/index.js";
 import type { JobMetrics } from "../types.js";
 import { escape, num, pct } from "../utils.js";
 import { HTML } from "./templates.js";
+
+const EXT_TO_LANG: Record<string, string> = {
+  ".ts": "typescript",
+  ".tsx": "typescript",
+  ".js": "javascript",
+  ".jsx": "javascript",
+  ".py": "python",
+  ".java": "java",
+  ".cs": "csharp",
+  ".go": "go",
+  ".rs": "rust",
+  ".php": "php",
+  ".rb": "ruby",
+  ".kt": "kotlin",
+  ".cpp": "cpp",
+  ".c": "c",
+};
+
+function inferLanguagesFromCodeMap(codeMap: CodeMapNode[]): Record<string, number> {
+  const uniqueFiles = new Set(codeMap.map((n) => n.file_path));
+  const counts: Record<string, number> = {};
+  for (const fp of uniqueFiles) {
+    const dot = fp.lastIndexOf(".");
+    const ext = dot >= 0 ? fp.slice(dot).toLowerCase() : "";
+    const lang = EXT_TO_LANG[ext];
+    if (lang) {
+      counts[lang] = (counts[lang] ?? 0) + 1;
+    }
+  }
+  return counts;
+}
+
+/** Nhóm "Công nghệ": hiển thị ngôn ngữ chính, phân bố ngôn ngữ và frameworks (có suy luận dự phòng từ code_map cho job cũ). */
+export function renderTechStack(m: JobMetrics | null, job: LocalJobResult): string {
+  const languages =
+    m?.languages && Object.keys(m.languages).length > 0
+      ? m.languages
+      : inferLanguagesFromCodeMap(job.code_map);
+  const sortedLangs = Object.entries(languages).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const primaryLang = m?.primary_language ?? sortedLangs[0]?.[0] ?? null;
+  const frameworks = m?.frameworks ?? [];
+
+  if (!primaryLang && sortedLangs.length === 0 && frameworks.length === 0) {
+    return "";
+  }
+
+  const tags: string[] = [];
+  if (primaryLang) {
+    tags.push(HTML.techTag(`Ngôn ngữ chính: ${escape(primaryLang)}`, "primary"));
+  }
+  for (const [lang, count] of sortedLangs) {
+    tags.push(HTML.techTag(`${escape(lang)} (${num(count)})`, "lang"));
+  }
+  for (const fw of frameworks) {
+    tags.push(HTML.techTag(escape(fw), "framework"));
+  }
+
+  return HTML.techRow("Công nghệ", tags.join(""));
+}
+
+/** Bảng đặc tả Key-Value (doc.specs) của từng tài liệu. */
+export function renderSpecs(specs?: DocSpecItem[]): string {
+  if (!specs || specs.length === 0) return "";
+  const rows = specs
+    .map((item) => {
+      const valueHtml = marked.parseInline(item.value, { async: false });
+      return HTML.specRow(escape(item.key), valueHtml);
+    })
+    .join("");
+  return HTML.specs(rows);
+}
 
 /** Nhóm "Kết quả job": số liệu đọc được từ result.json (số sơ đồ vẽ được do trình duyệt đếm sau khi vẽ). */
 export function renderJobStats(job: LocalJobResult, nodes: Map<string, CodeMapNode>): string {

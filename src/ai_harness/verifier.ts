@@ -270,8 +270,8 @@ export async function generateDocumentWithSelfCheck(params: {
         "",
         "=== HƯỚNG DẪN TRA CỨU TỪ CODE_MAP ===",
         "- Prompt này CHỈ cung cấp bản đồ `code_map` (chưa đính kèm toàn bộ file mã nguồn).",
-        "- Hãy chủ động gọi công cụ `doc_ma_nguon_ham(node_id)` cho các `node_id` ở trên để đọc nội dung code thật của từng hàm/route, kết hợp `xem_ham_lien_quan(node_id)` nếu cần xem liên kết gọi hàm chéo file.",
-        "- Sau khi nắm rõ logic từ công cụ, hãy kiểm tra sơ đồ bằng `kiem_tra_cu_phap_so_do(mermaid_code)` rồi xuất JSON tài liệu hoàn chỉnh.",
+        "- Hãy gom các hàm nghiệp vụ chính (dài > 4 dòng hoặc có `calls`) vào 1 lần gọi duy nhất `doc_ma_nguon_ham({ node_ids: [...] })`, không cần đọc lẻ các getter/setter ngắn 1–3 dòng.",
+        "- Chỉ gọi thêm `xem_ham_lien_quan(node_id)` khi cần kiểm chứng liên kết chéo file. Sau đó gọi `kiem_tra_cu_phap_so_do(mermaid_code)` rồi xuất JSON tài liệu hoàn chỉnh.",
       ].join("\n")
     : [
         `Hãy viết tài liệu kỹ thuật chi tiết (kèm mảng specs dạng [{ key, value }]) cho: ${params.targetFilePath}`,
@@ -288,6 +288,7 @@ export async function generateDocumentWithSelfCheck(params: {
   let totalToolCalls = 0;
   const allToolCallsLog: ToolCallLogEntry[] = [];
   let initialMermaidValid = false;
+  let initialVerification: VerificationResult | undefined;
   let lastDoc: DocItem | null = null;
   let lastVerification: VerificationResult | null = null;
 
@@ -370,6 +371,7 @@ export async function generateDocumentWithSelfCheck(params: {
     );
     if (attempt === 0) {
       initialMermaidValid = verification.mermaidCheck.valid;
+      initialVerification = verification;
     }
 
     lastDoc = candidateDoc;
@@ -380,6 +382,7 @@ export async function generateDocumentWithSelfCheck(params: {
         document: candidateDoc,
         attemptsUsed: attempt + 1,
         initialMermaidValid,
+        ...(initialVerification ? { initialVerification } : {}),
         finalVerification: verification,
         totalTokens,
         toolCallsCount: totalToolCalls,
@@ -413,6 +416,7 @@ export async function generateDocumentWithSelfCheck(params: {
     document: lastDoc,
     attemptsUsed: maxRetries + 1,
     initialMermaidValid,
+    ...(initialVerification ? { initialVerification } : {}),
     finalVerification: lastVerification,
     totalTokens,
     toolCallsCount: totalToolCalls,

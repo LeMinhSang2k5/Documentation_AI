@@ -32,6 +32,24 @@ export const HTML = {
     </section>`,
   // nhãn nhỏ cạnh tiêu đề nhóm, rê chuột xem giải thích
   badge: (text: string, hint: string) => ` <span class="badge" title="${hint}">${text}</span>`,
+  // nhóm badge công nghệ (ngôn ngữ chính, ngôn ngữ, frameworks) cùng hàng với các nhóm số liệu ở #top
+  techRow: (title: string, tags: string) => `
+    <section class="stats tech-stack">
+      <h2>${title}</h2>
+      <div class="tech-tags">${tags}</div>
+    </section>`,
+  techTag: (label: string, kind: "primary" | "lang" | "framework") =>
+    `<span class="tech-tag tech-tag--${kind}">${label}</span>`,
+  // bảng đặc tả Key-Value (doc.specs) của từng tài liệu
+  specs: (rows: string) => `
+    <section class="specs" aria-label="Đặc tả kỹ thuật">
+      <table class="specs-table">
+        <thead><tr><th>Đặc tả</th><th>Chi tiết</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </section>`,
+  specRow: (key: string, valueHtml: string) =>
+    `<tr><th scope="row">${key}</th><td>${valueHtml}</td></tr>`,
   // một ô số liệu; bad = tô đỏ khi có vấn đề; id để script cập nhật
   stat: (label: string, value: string, bad = false, id = "") => `
     <div class="stat${bad ? " bad" : ""}"${id ? ` id="${id}"` : ""}><dt title="${label}">${label}</dt><dd>${value}</dd></div>`,
@@ -40,10 +58,20 @@ export const HTML = {
 
   // hidden: chỉ tài liệu đang chọn được hiện (script đổi theo # trên URL).
   // dùng data-doc thay cho id: trình duyệt không tự nhảy tới #..., chỉ script xử lý
-  doc: (id: string, title: string, path: string, markdown: string, diagram: string, sources: string, hidden: boolean) => `
+  doc: (
+    id: string,
+    title: string,
+    path: string,
+    markdown: string,
+    diagram: string,
+    sources: string,
+    hidden: boolean,
+    specs = ""
+  ) => `
     <section class="doc" data-doc="${id}"${hidden ? " hidden" : ""}>
       <p class="path">${path}</p>
       <h2 class="title">${title}</h2>
+      ${specs}
       <article>${markdown}</article>
       ${diagram}
       ${sources}

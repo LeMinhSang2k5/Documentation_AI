@@ -6,7 +6,15 @@ import { TemplateSlotError } from "../errors.js";
 import type { JobMetrics, PageRenderer } from "../types.js";
 import { escape, mermaidLiveUrl } from "../utils.js";
 import { DocumentOrder } from "./order.js";
-import { renderExperiment, renderJobStats, renderMeta, renderSources, renderTitle } from "./sections.js";
+import {
+  renderExperiment,
+  renderJobStats,
+  renderMeta,
+  renderSources,
+  renderSpecs,
+  renderTechStack,
+  renderTitle,
+} from "./sections.js";
 import { HTML } from "./templates.js";
 
 /** Render một job (+ metrics.json nếu có) thành trang HTML, dựa trên file mẫu assets/index.html. */
@@ -33,11 +41,12 @@ export class PreviewRenderer implements PageRenderer {
           doc.mermaid_diagram ? HTML.diagram(escape(doc.mermaid_diagram), mermaidLiveUrl(doc.mermaid_diagram)) : "",
           renderSources(doc.source_node_ids, nodes),
           i > 0, // mặc định hiện tài liệu đầu tiên
+          renderSpecs(doc.specs),
         ),
       )
       .join("\n");
 
-    const top = HTML.top(renderJobStats(job, nodes) + renderExperiment(metrics));
+    const top = HTML.top(renderJobStats(job, nodes) + renderExperiment(metrics) + renderTechStack(metrics, job));
     const title = renderTitle(job, metrics);
     const meta = renderMeta(job, metrics, title !== escape(job.job_id));
 

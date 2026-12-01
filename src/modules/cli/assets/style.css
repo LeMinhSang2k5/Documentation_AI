@@ -347,6 +347,35 @@ pre.mermaid.failed { text-align: left; font-size: 13px; color: var(--fg-muted); 
 .sources .num { text-align: right; white-space: nowrap; }
 .sources tr.missing td { color: var(--danger); background: var(--danger-bg); }
 
+/* ---------- badge ngôn ngữ & frameworks (cùng ngôn ngữ thiết kế tối giản) ---------- */
+.tech-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.tech-tag {
+  display: inline-block;
+  padding: 1px 8px;
+  font-size: 12px;
+  line-height: 20px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  color: var(--fg-body);
+  background: var(--bg-raised);
+}
+.tech-tag--primary { color: var(--fg); border-color: var(--fg); font-weight: 600; }
+.tech-tag--framework { color: var(--success); border-color: var(--success); background: transparent; }
+
+/* ---------- bảng đặc tả Key-Value (doc.specs) ---------- */
+.specs { margin: 16px 0 24px; font-size: 14px; }
+.specs-table { width: 100%; border-collapse: collapse; border: 1px solid var(--border); }
+.specs-table th, .specs-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.specs-table thead th { background: var(--bg-raised); color: var(--fg); font-size: 12px; }
+.specs-table tbody th { width: 220px; color: var(--fg); font-weight: 600; background: var(--bg); }
+.specs-table tbody td { color: var(--fg-body); }
+.specs-table code { font-size: 13px; background: var(--bg-raised); padding: 1px 4px; border-radius: var(--radius); }
+
 /* ---------- màn hình nhỏ: sidebar lên trên, không dính ---------- */
 @media (max-width: 760px) {
   #root { grid-template-columns: minmax(0, 1fr); }

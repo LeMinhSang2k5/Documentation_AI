@@ -1,0 +1,308 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LocalFileStorage } from "../../../src/storage/fileStorage.js";
+import type { JobStore } from "../../../src/storage/jobStore.js";
+import type { JobPatch, JobRecord, NewJobRecord } from "../../../src/types/index.js";
+
+const mockCloneGithubRepository = vi.fn();
+
+vi.mock("../../../src/utils/gitClient.js", async () => {
+  const actual = await vi.importActual<typeof import("../../../src/utils/gitClient.js")>(
+    "../../../src/utils/gitClient.js"
+  );
+  return {
+    ...actual,
+    cloneGithubRepository: (...args: unknown[]) => mockCloneGithubRepository(...args),
+  };
+});
+
+import {
+  groupFilesForDocumentation,
+  MockJobQueue,
+  TreeSitterJobQueue,
+} from "../../../src/api/jobQueue.js";
+import { createApiKeyRateLimiter } from "../../../src/api/rateLimit.js";
+
+class InMemoryJobStore implements JobStore {
+  public readonly records = new Map<string, JobRecord>();
+
+  async create(job: NewJobRecord): Promise<JobRecord> {
+    const now = new Date().toISOString();
+    const rec: JobRecord = { ...job, created_at: now, updated_at: now };
+    this.records.set(job.job_id, rec);
+    return rec;
+  }
+
+  async get(jobId: string): Promise<JobRecord | null> {
+    return this.records.get(jobId) ?? null;
+  }
+
+  async update(jobId: string, patch: JobPatch): Promise<JobRecord> {
+    const prev = this.records.get(jobId);
+    if (!prev) throw new Error(`Missing job ${jobId}`);
+    const next: JobRecord = { ...prev, ...patch, updated_at: new Date().toISOString() };
+    this.records.set(jobId, next);
+    return next;
+  }
+}
+
+async function waitForJobTerminal(store: InMemoryJobStore, jobId: string): Promise<JobRecord> {
+  for (let i = 0; i < 100; i++) {
+    const rec = await store.get(jobId);
+    if (rec && rec.status !== "processing") return rec;
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  throw new Error(`Timed out waiting for job ${jobId}`);
+}
+
+describe("TreeSitterJobQueue & MockJobQueue End-to-End Pipeline (TC-AI-08, TC-SEC-06, TC-UAT-01, TC-UAT-06)", () => {
+  let tmpRoot: string;
+  let reposDir: string;
+  let fileStorage: LocalFileStorage;
+  let store: InMemoryJobStore;
+
+  beforeEach(async () => {
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "docgen-pipeline-"));
+    reposDir = path.join(tmpRoot, "repos");
+    fileStorage = new LocalFileStorage(tmpRoot);
+    store = new InMemoryJobStore();
+    mockCloneGithubRepository.mockReset();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it("TreeSitterJobQueue chạy đủ pipeline: Parse -> CodeMap -> AI Harness v3 -> Bottom-Up LLM Overview -> Save & Cleanup", async () => {
+    mockCloneGithubRepository.mockImplementation(async (_url: string, targetDir: string) => {
+      await fs.mkdir(path.join(targetDir, "src", "services"), { recursive: true });
+      await fs.mkdir(path.join(targetDir, "src", "utils"), { recursive: true });
+      await fs.writeFile(
+        path.join(targetDir, "src", "utils", "crypto.ts"),
+        "export function hashPass(raw: string) { return raw ? `h_${raw}` : ''; }\n",
+        "utf-8"
+      );
+      await fs.writeFile(
+        path.join(targetDir, "src", "services", "auth.ts"),
+        `import { hashPass } from "../utils/crypto";
+export function loginUser(email: string, pass: string) {
+  if (!email || !pass) return null;
+  return hashPass(pass);
+}\n`,
+        "utf-8"
+      );
+      return {
+        repoDir: targetDir,
+        branch: "main",
+        commitSha: "1122334455667788",
+      };
+    });
+
+    const jobId = "doc_job_real_pipeline_01";
+    await store.create({
+      job_id: jobId,
+      repo_url: "https://github.com/example/demo-ts",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+      status: "processing",
+      result_path: null,
+      code_map: null,
+      documents: null,
+      metadata: {},
+      error: null,
+    });
+
+    const queue = new TreeSitterJobQueue(store, fileStorage, {
+      reposBaseDir: reposDir,
+      llmProvider: "mock",
+      maxModuleDocs: 4,
+      maxNodesPerDoc: 60,
+      interDocDelayMs: 0,
+      maxConcurrency: 2,
+    });
+
+    queue.enqueue(jobId, {
+      repo_url: "https://github.com/example/demo-ts",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+    });
+
+    const finished = await waitForJobTerminal(store, jobId);
+    expect(finished.status).toBe("done");
+    expect(finished.commit_sha).toBe("1122334455667788");
+    expect(finished.code_map?.length).toBeGreaterThanOrEqual(2);
+    expect(finished.documents?.some((d) => d.path === "overview.md")).toBe(true);
+    expect(finished.metadata.overview_mode).toBe("llm_bottom_up");
+
+    // Kiểm tra result.json & metrics.json đã lưu xuống đĩa
+    const saved = await fileStorage.readJobResult(finished.result_path!);
+    expect(saved?.documents.length).toBe(finished.documents?.length);
+
+    // Kiểm tra thư mục clone tạm đã được xóa sạch trong khối `finally` ngay sau khi cập nhật JobStore (TC-SEC-06)
+    let cleanedUp = false;
+    for (let i = 0; i < 20; i++) {
+      try {
+        await fs.access(path.join(reposDir, jobId));
+        await new Promise((r) => setTimeout(r, 25));
+      } catch {
+        cleanedUp = true;
+        break;
+      }
+    }
+    expect(cleanedUp).toBe(true);
+  });
+
+  it("TreeSitterJobQueue xử lý lỗi clone an toàn -> status: failed và vẫn dọn dẹp thư mục tạm", async () => {
+    mockCloneGithubRepository.mockRejectedValue(new Error("Repository not found"));
+
+    const jobId = "doc_job_real_fail_01";
+    await store.create({
+      job_id: jobId,
+      repo_url: "https://github.com/example/missing-repo",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+      status: "processing",
+      result_path: null,
+      code_map: null,
+      documents: null,
+      metadata: {},
+      error: null,
+    });
+
+    const queue = new TreeSitterJobQueue(store, fileStorage, {
+      reposBaseDir: reposDir,
+      llmProvider: "mock",
+      interDocDelayMs: 0,
+    });
+
+    queue.enqueue(jobId, {
+      repo_url: "https://github.com/example/missing-repo",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+    });
+
+    const finished = await waitForJobTerminal(store, jobId);
+    expect(finished.status).toBe("failed");
+    expect(finished.error?.code).toBe("JOB_PROCESSING_FAILED");
+    expect(finished.error?.message).toContain("Repository not found");
+  });
+
+  it("MockJobQueue xử lý thành công với sample output cục bộ", async () => {
+    const samplePath = path.join(tmpRoot, "sample.json");
+    await fs.writeFile(
+      samplePath,
+      JSON.stringify({
+        commit_sha: "deadbeef1234",
+        code_map: [],
+        documents: [
+          {
+            doc_id: "doc_overview",
+            title: "Mock Overview",
+            path: "overview.md",
+            markdown: "## Mock",
+            mermaid_diagram: null,
+            source_node_ids: [],
+          },
+        ],
+      }),
+      "utf-8"
+    );
+
+    const jobId = "doc_job_mock_01";
+    await store.create({
+      job_id: jobId,
+      repo_url: "https://github.com/example/mock-repo",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+      status: "processing",
+      result_path: null,
+      code_map: null,
+      documents: null,
+      metadata: {},
+      error: null,
+    });
+
+    const mockQueue = new MockJobQueue(store, fileStorage, {
+      delayMs: 10,
+      sampleFilePath: samplePath,
+    });
+    mockQueue.enqueue(jobId, {
+      repo_url: "https://github.com/example/mock-repo",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+    });
+
+    const finished = await waitForJobTerminal(store, jobId);
+    expect(finished.status).toBe("done");
+    expect(finished.commit_sha).toBe("deadbeef1234");
+  });
+
+  it("Phủ nhánh DOC_GROUPING_MODE=folder (Java/Monorepo layout), changed_files & RateLimiter tắt (maxRequests=0)", async () => {
+    const prevMode = process.env.DOC_GROUPING_MODE;
+    process.env.DOC_GROUPING_MODE = "folder";
+    try {
+      const files = [
+        "backend/src/main/java/com/app/controllers/AuthController.java",
+        "backend/src/main/java/com/app/services/AuthService.java",
+        "frontend/src/components/Card.tsx",
+        "frontend/src/pages/Home.tsx",
+        "src/api/routes.ts",
+        "src/utils/logger.ts",
+        "scripts/seed.ts",
+        "index.ts",
+      ].map((fp) => ({
+        file_path: fp,
+        language: fp.endsWith(".java") ? "java" : "typescript",
+        has_syntax_error: false,
+        imports: [],
+        functions: [
+          {
+            name: "run",
+            kind: "function" as const,
+            start_line: 1,
+            end_line: 5,
+            params: [],
+            is_exported: true,
+            raw_calls: [],
+            cyclomatic_complexity: 2,
+          },
+        ],
+      }));
+
+      const codeMap = files.map((f, idx) => ({
+        node_id: `fn_folder_${idx}`,
+        name: "run",
+        file_path: f.file_path,
+        start_line: 1,
+        end_line: 5,
+        calls: [],
+      }));
+
+      const groups = groupFilesForDocumentation(files, codeMap, 6, 60);
+      expect(groups.length).toBeGreaterThanOrEqual(4);
+      expect(groups.some((g) => g.moduleKey === "backend/controllers")).toBe(true);
+    } finally {
+      if (prevMode === undefined) delete process.env.DOC_GROUPING_MODE;
+      else process.env.DOC_GROUPING_MODE = prevMode;
+    }
+
+    // Kiểm tra nhánh tắt Rate Limiter (maxRequests = 0 -> đi thẳng next())
+    const disabledLimiter = createApiKeyRateLimiter({ maxRequests: 0, windowMs: 60_000 });
+    const nextSpy = vi.fn();
+    disabledLimiter(
+      { header: () => "any-key", ip: "127.0.0.1" } as unknown as Parameters<typeof disabledLimiter>[0],
+      {} as Parameters<typeof disabledLimiter>[1],
+      nextSpy
+    );
+    expect(nextSpy).toHaveBeenCalledTimes(1);
+  });
+});

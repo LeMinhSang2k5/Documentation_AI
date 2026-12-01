@@ -7,6 +7,16 @@ import { filterExistingSourceFiles, scanRepositoryFiles } from "./scanner.js";
 export { parseSourceCode, parseSourceFile, normalizeRelativePath } from "./astReader.js";
 export { buildCodeMap, type BuildCodeMapOptions } from "./callGraph.js";
 export {
+  computeNodeCyclomaticComplexity,
+  enrichFunctionsWithComplexity,
+} from "./complexity.js";
+export {
+  computeCallGraphPageRank,
+  findFileConnectedComponents,
+  type PageRankOptions,
+  type ConnectedComponentsOptions,
+} from "./graphMetrics.js";
+export {
   initTreeSitter,
   loadLanguage,
   loadLanguageForFile,

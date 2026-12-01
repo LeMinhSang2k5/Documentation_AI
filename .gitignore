@@ -10,6 +10,7 @@ build/
 tests/*.local.json
 
 # Runtime job outputs & cloned repositories
+coverage/
 data/jobs/
 data/repos/
 experiments/repos/

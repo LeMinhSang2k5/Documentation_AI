@@ -15,6 +15,9 @@ export interface JobMetrics {
   mermaid_valid_before_percent?: number;
   mermaid_valid_percent?: number;
   changed_files_count?: number;
+  primary_language?: string | null;
+  languages?: Record<string, number>;
+  frameworks?: string[];
 }
 
 /** Một job đã đọc xong: result.json + metrics.json (nếu có). */

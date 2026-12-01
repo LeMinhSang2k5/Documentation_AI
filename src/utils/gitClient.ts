@@ -25,9 +25,12 @@ export interface ClonedRepositoryInfo {
  * (phục vụ validate API ở Tuần 1 và git clone ở Tuần 2).
  */
 export function parseSafeGithubRepoUrl(rawUrl: string): ParsedGithubRepo | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.includes("..")) return null;
+
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl.trim());
+    parsed = new URL(trimmed);
   } catch {
     return null;
   }

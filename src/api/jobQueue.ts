@@ -3,12 +3,14 @@ import path from "node:path";
 import {
   DEFAULT_STRUCTURED_JSON_PROMPT,
   generateDocumentWithSelfCheck,
+  generateOverviewDocumentWithSelfCheck,
   LLMClient,
   MetricsTracker,
   type LLMProviderName,
 } from "../ai_harness/index.js";
 import {
   analyzeRepositoryToCodeMap,
+  computeCallGraphPageRank,
   groupFilesByBusinessFeature,
 } from "../parser/index.js";
 import type { LocalFileStorage } from "../storage/fileStorage.js";
@@ -154,7 +156,7 @@ function parseNonNegativeInt(raw: string | undefined, fallback: number): number 
   return Number.isInteger(n) && n >= 0 ? n : fallback;
 }
 
-interface ModuleGroup {
+export interface ModuleGroup {
   moduleKey: string;
   baseSlug: string;
   docId: string;
@@ -222,7 +224,7 @@ function resolveModuleKey(filePath: string): string {
  * Chia nhỏ một module bucket thành các batch tối đa `maxNodesPerDoc` node
  * để không bao giờ nhồi hàng trăm/nghìn node code_map vào 1 prompt LLM duy nhất.
  */
-function splitBucketByMaxNodes(
+export function splitBucketByMaxNodes(
   moduleKey: string,
   groupFiles: ParsedFile[],
   codeMap: CodeMapNode[],
@@ -289,33 +291,87 @@ function splitBucketByMaxNodes(
   });
 }
 
-/**
- * Chấm điểm mức độ quan trọng của từng module dựa hoàn toàn trên cấu trúc Call Graph (`code_map`),
- * KHÔNG hard-code tên thư mục hay framework:
- * - Module chứa logic/luồng xử lý chính có nhiều cạnh `calls` (in + out) và nhiều hàm logic (>= 8 dòng).
- * - Module chỉ chứa DTO/Entity/Getter-Setter thường có `calls` ~ 0 và hàm rất ngắn (1–3 dòng).
- */
-function computeModuleImportanceScore(
-  moduleNodes: CodeMapNode[],
-  inDegreeMap: Map<string, number>
-): number {
-  let outCalls = 0;
-  let inCalls = 0;
-  let substantialFunctions = 0;
+function buildComplexityLookup(parsedFiles: ParsedFile[]): Map<string, number> {
+  const lookup = new Map<string, number>();
+  for (const file of parsedFiles) {
+    for (const fn of file.functions) {
+      const cc = fn.cyclomatic_complexity ?? 1;
+      lookup.set(`${file.file_path}:${fn.start_line}:${fn.end_line}:${fn.name}`, cc);
+      if (fn.class_name && !fn.name.startsWith(`${fn.class_name}.`)) {
+        lookup.set(`${file.file_path}:${fn.start_line}:${fn.end_line}:${fn.class_name}.${fn.name}`, cc);
+      }
+      lookup.set(`${file.file_path}:${fn.start_line}:${fn.end_line}`, cc);
+    }
+  }
+  return lookup;
+}
 
-  for (const node of moduleNodes) {
-    outCalls += node.calls.length;
-    inCalls += inDegreeMap.get(node.node_id) ?? 0;
-    const lineCount = node.end_line - node.start_line + 1;
-    if (lineCount >= 8) {
-      substantialFunctions += 1;
+/**
+ * Chấm điểm mức độ quan trọng của từng module dựa hoàn toàn trên đồ thị Call Graph (`code_map`)
+ * và độ phức tạp rẽ nhánh AST (**Cyclomatic Complexity**), KHÔNG hard-code tên thư mục hay ngưỡng LOC:
+ * - **PageRank:** Xếp hạng độ uy tín/trung tâm của các hàm trong đồ thị gọi hàm toàn repo.
+ * - **Cross-Module Calls:** Ưu tiên lời gọi đi vào / đi ra giữa các module khác nhau (không bị thổi phồng bởi lời gọi nội bộ).
+ * - **Cyclomatic Complexity:** Đo độ phức tạp nghiệp vụ thật qua số nhánh rẽ (`if/for/while/switch/&&/||/catch`),
+ *   giúp phân biệt hàm logic ngắn nhiều nhánh với hàm dài tuyến tính hoặc DTO/Getter-Setter (`CC = 1`).
+ */
+export function computeModuleImportanceScore(
+  moduleNodes: CodeMapNode[],
+  allCodeMap: CodeMapNode[],
+  pageRankMap: Map<string, number>,
+  complexityLookup: Map<string, number> = new Map()
+): number {
+  if (moduleNodes.length === 0) return 0;
+
+  const moduleNodeIds = new Set(moduleNodes.map((n) => n.node_id));
+  const totalNodes = Math.max(1, pageRankMap.size || allCodeMap.length);
+
+  // Đếm lời gọi chéo module đi vào từ các module khác
+  let externalInCalls = 0;
+  for (const node of allCodeMap) {
+    if (moduleNodeIds.has(node.node_id)) continue;
+    for (const targetId of node.calls) {
+      if (moduleNodeIds.has(targetId)) {
+        externalInCalls += 1;
+      }
     }
   }
 
-  return (outCalls + inCalls) * 3 + substantialFunctions;
+  let externalOutCalls = 0;
+  let normalizedPageRankSum = 0;
+  let extraBranchesSum = 0;
+  let branchingFunctions = 0;
+
+  for (const node of moduleNodes) {
+    for (const targetId of node.calls) {
+      if (!moduleNodeIds.has(targetId)) {
+        externalOutCalls += 1;
+      }
+    }
+
+    normalizedPageRankSum += (pageRankMap.get(node.node_id) ?? 1 / totalNodes) * totalNodes;
+
+    const cc =
+      complexityLookup.get(`${node.file_path}:${node.start_line}:${node.end_line}:${node.name}`) ??
+      complexityLookup.get(`${node.file_path}:${node.start_line}:${node.end_line}`) ??
+      1;
+    if (cc >= 2) {
+      branchingFunctions += 1;
+      extraBranchesSum += cc - 1;
+    }
+  }
+
+  return Number(
+    (
+      normalizedPageRankSum * 4 +
+      externalInCalls * 3 +
+      externalOutCalls * 1.5 +
+      extraBranchesSum * 2 +
+      branchingFunctions
+    ).toFixed(4)
+  );
 }
 
-function groupFilesForDocumentation(
+export function groupFilesForDocumentation(
   parsedFiles: ParsedFile[],
   codeMap: CodeMapNode[],
   maxModuleDocs: number,
@@ -351,15 +407,11 @@ function groupFilesForDocumentation(
     return fileGroups.slice(0, maxModuleDocs);
   }
 
-  // Tính in-degree trên toàn bộ code_map để đo mức độ trung tâm của từng module
-  const inDegreeMap = new Map<string, number>();
-  for (const node of codeMap) {
-    for (const targetId of node.calls) {
-      inDegreeMap.set(targetId, (inDegreeMap.get(targetId) ?? 0) + 1);
-    }
-  }
+  // Tính PageRank trên toàn bộ đồ thị code_map & ánh xạ Cyclomatic Complexity từ AST
+  const pageRankMap = computeCallGraphPageRank(codeMap);
+  const complexityLookup = buildComplexityLookup(parsedFiles);
 
-  // Gom file theo Chức năng nghiệp vụ (Feature-based qua Call Graph + Domain Stem, mặc định)
+  // Gom file theo Chức năng nghiệp vụ (Domain Stem + Call Graph + Connected Components, mặc định)
   // hoặc theo thư mục nếu đặt DOC_GROUPING_MODE=folder trong .env
   const groupingMode = (process.env.DOC_GROUPING_MODE ?? "feature").toLowerCase();
   const buckets =
@@ -376,12 +428,17 @@ function groupFilesForDocumentation(
         })()
       : groupFilesByBusinessFeature(parsedFiles, codeMap, resolveModuleKey);
 
-  // Sắp xếp module theo điểm Call Graph (ưu tiên logic nghiệp vụ lên trước DTO/getter-setter)
+  // Sắp xếp module theo điểm PageRank + Cyclomatic Complexity (ưu tiên logic nghiệp vụ lõi lên trước DTO/tiện ích)
   const scoredBuckets = [...buckets.entries()]
     .map(([moduleKey, groupFiles]) => {
       const fileSet = new Set(groupFiles.map((f) => f.file_path));
       const moduleNodes = codeMap.filter((n) => fileSet.has(n.file_path));
-      const score = computeModuleImportanceScore(moduleNodes, inDegreeMap);
+      const score = computeModuleImportanceScore(
+        moduleNodes,
+        codeMap,
+        pageRankMap,
+        complexityLookup
+      );
       const chunks = splitBucketByMaxNodes(moduleKey, groupFiles, codeMap, maxNodesPerDoc);
       return { moduleKey, fileCount: groupFiles.length, score, chunks };
     })
@@ -416,7 +473,7 @@ function groupFilesForDocumentation(
  * Gộp (Map-Reduce) các tài liệu nhiều phần (`part1`, `part2`...) thuộc cùng 1 module
  * thành 1 DocItem duy nhất để kết quả trả về cho Nhóm 2.2 (RAG) và preview.html rành mạch.
  */
-function mergeMultiPartModuleDocs(
+export function mergeMultiPartModuleDocs(
   entries: Array<{ group: ModuleGroup; doc: DocItem }>
 ): DocItem[] {
   const byModule = new Map<string, Array<{ group: ModuleGroup; doc: DocItem }>>();
@@ -800,15 +857,55 @@ export class TreeSitterJobQueue implements JobQueue {
 
       const moduleDocs = mergeMultiPartModuleDocs(generatedModuleEntries);
 
-      const overviewDoc = buildOverviewDocument({
-        repoUrl: payload.repo_url,
-        branch: cloned.branch,
-        commitSha: resolvedCommitSha,
-        projectInfo,
-        parsedFiles,
-        codeMap,
-        moduleDocs,
-      });
+      // Tổng hợp trang kiến trúc tổng quan `overview.md` bằng Bottom-Up LLM (KAN-6)
+      // Tự động fallback về bản tĩnh nếu LLM gặp lỗi 429/503 hoặc hết quota để không làm hỏng job.
+      if (isRealLlm && moduleGroups.length > 0 && this.interDocDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, this.interDocDelayMs));
+      }
+
+      let overviewDoc: DocItem;
+      let overviewUsedFallback = false;
+      let overviewModuleEdgesCount = 0;
+
+      try {
+        const overviewRes = await generateOverviewDocumentWithSelfCheck({
+          llm,
+          repoUrl: payload.repo_url,
+          branch: cloned.branch,
+          commitSha: resolvedCommitSha,
+          moduleDocs,
+          fullCodeMap,
+          projectInfo,
+          maxRetries: 3,
+        });
+        overviewDoc = overviewRes.document;
+        overviewUsedFallback = overviewRes.usedFallback;
+        overviewModuleEdgesCount = overviewRes.moduleEdges.length;
+        totalAttemptsUsed += overviewRes.attemptsUsed;
+
+        logger.info("Bottom-Up Overview document generated", {
+          job_id: jobId,
+          used_fallback: overviewRes.usedFallback,
+          attempts_used: overviewRes.attemptsUsed,
+          module_edges_count: overviewRes.moduleEdges.length,
+          mermaid_valid: overviewRes.mermaidValid,
+        });
+      } catch (overviewErr) {
+        overviewUsedFallback = true;
+        logger.warn("Unexpected error during LLM overview generation, falling back to static overview", {
+          job_id: jobId,
+          reason: overviewErr instanceof Error ? overviewErr.message : String(overviewErr),
+        });
+        overviewDoc = buildOverviewDocument({
+          repoUrl: payload.repo_url,
+          branch: cloned.branch,
+          commitSha: resolvedCommitSha,
+          projectInfo,
+          parsedFiles,
+          codeMap,
+          moduleDocs,
+        });
+      }
 
       const documents: DocItem[] = [...moduleDocs, overviewDoc];
 
@@ -840,6 +937,11 @@ export class TreeSitterJobQueue implements JobQueue {
         mermaid_valid_percent: metricsSummary.mermaidSuccessAfterPercent,
         duration_ms: Date.now() - startedAt,
         changed_files_count: payload.changed_files.length,
+        overview_mode: overviewUsedFallback ? "static_fallback" : "llm_bottom_up",
+        overview_module_edges_count: overviewModuleEdgesCount,
+        primary_language: projectInfo.primary_language,
+        languages: projectInfo.languages,
+        frameworks: projectInfo.frameworks,
       };
 
       // metrics.json cho CLI preview = metadata + repo_url + 2 field (sơ đồ hợp lệ trước vòng tự sửa, số lượt gọi AI)

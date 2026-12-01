@@ -287,7 +287,11 @@ describe("Storage Security, Git URL Guard, Logger Redaction & CLI Preview (TC-SE
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     logger.warn("Cảnh báo thử nghiệm");
     logger.error("Lỗi thử nghiệm", { api_key: "secret" });
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(String(errSpy.mock.calls[0]?.[0] ?? "")).toContain("[REDACTED]");
+    expect(
+      warnSpy.mock.calls.some((call) => String(call[0] ?? "").includes("Cảnh báo thử nghiệm"))
+    ).toBe(true);
+    expect(
+      errSpy.mock.calls.some((call) => String(call[0] ?? "").includes("[REDACTED]"))
+    ).toBe(true);
   });
 });

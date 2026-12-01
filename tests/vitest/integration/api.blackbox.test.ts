@@ -1,0 +1,513 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import request from "supertest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { JobQueue } from "../../../src/api/jobQueue.js";
+import { createApp } from "../../../src/index.js";
+import { LocalFileStorage } from "../../../src/storage/fileStorage.js";
+import { SupabaseJobStore } from "../../../src/storage/jobStore.js";
+import type { AnalyzeRequest, JobRecord, LocalJobResult } from "../../../src/types/index.js";
+
+function createInMemorySupabaseMock(): {
+  client: SupabaseClient;
+  rows: Map<string, JobRecord>;
+} {
+  const rows = new Map<string, JobRecord>();
+
+  const client = {
+    from(table: string) {
+      if (table !== "doc_jobs") throw new Error(`Unexpected table: ${table}`);
+      return {
+        insert(payload: Omit<JobRecord, "created_at" | "updated_at">) {
+          return {
+            select(_cols: string) {
+              return {
+                async single() {
+                  if (rows.has(payload.job_id)) {
+                    return { data: null, error: { message: "duplicate key value" } };
+                  }
+                  const now = new Date().toISOString();
+                  const record: JobRecord = {
+                    ...payload,
+                    created_at: now,
+                    updated_at: now,
+                  };
+                  rows.set(payload.job_id, structuredClone(record));
+                  return { data: structuredClone(record), error: null };
+                },
+              };
+            },
+          };
+        },
+        select(_cols: string) {
+          return {
+            eq(col: string, val: string) {
+              return {
+                async maybeSingle() {
+                  const found = col === "job_id" ? (rows.get(val) ?? null) : null;
+                  return { data: found ? structuredClone(found) : null, error: null };
+                },
+                order(_orderCol: string, _opts?: { ascending?: boolean }) {
+                  return {
+                    async limit(n: number) {
+                      const matched = [...rows.values()]
+                        .filter((r) => (r as unknown as Record<string, unknown>)[col] === val)
+                        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+                        .slice(0, n)
+                        .map((r) => structuredClone(r));
+                      return { data: matched, error: null };
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+        update(patch: Partial<JobRecord>) {
+          return {
+            eq(col: string, val: string) {
+              return {
+                select(_cols: string) {
+                  return {
+                    async single() {
+                      const existing = col === "job_id" ? rows.get(val) : undefined;
+                      if (!existing) {
+                        return { data: null, error: { message: "Row not found" } };
+                      }
+                      const updated: JobRecord = {
+                        ...existing,
+                        ...patch,
+                        updated_at: new Date().toISOString(),
+                      };
+                      rows.set(val, structuredClone(updated));
+                      return { data: structuredClone(updated), error: null };
+                    },
+                  };
+                },
+                lt(ltCol: string, cutoffIso: string) {
+                  return {
+                    async select(_cols: string) {
+                      const updatedRows: Array<{ job_id: string }> = [];
+                      for (const [id, rec] of rows.entries()) {
+                        const matchEq = (rec as unknown as Record<string, unknown>)[col] === val;
+                        const fieldVal = String((rec as unknown as Record<string, unknown>)[ltCol] ?? "");
+                        if (matchEq && fieldVal < cutoffIso) {
+                          rows.set(id, structuredClone({ ...rec, ...patch }));
+                          updatedRows.push({ job_id: id });
+                        }
+                      }
+                      return { data: updatedRows, error: null };
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  } as unknown as SupabaseClient;
+
+  return { client, rows };
+}
+
+class ControlledFifoQueue implements JobQueue {
+  public readonly enqueued: Array<{ jobId: string; payload: AnalyzeRequest }> = [];
+  public maxObservedConcurrency = 0;
+  public completionOrder: string[] = [];
+  private active = 0;
+  private pending: Array<{ jobId: string; payload: AnalyzeRequest }> = [];
+
+  constructor(
+    private readonly jobStore: SupabaseJobStore,
+    private readonly fileStorage: LocalFileStorage,
+    private readonly maxConcurrency: number = 2,
+    private readonly stepDelayMs: number = 25,
+    private readonly shouldFailPredicate?: (payload: AnalyzeRequest) => boolean
+  ) {}
+
+  enqueue(jobId: string, payload: AnalyzeRequest): void {
+    this.enqueued.push({ jobId, payload });
+    this.pending.push({ jobId, payload });
+    setImmediate(() => this.drain());
+  }
+
+  private drain(): void {
+    while (this.active < this.maxConcurrency && this.pending.length > 0) {
+      const next = this.pending.shift()!;
+      this.active += 1;
+      if (this.active > this.maxObservedConcurrency) {
+        this.maxObservedConcurrency = this.active;
+      }
+
+      void this.runItem(next.jobId, next.payload).finally(() => {
+        this.active -= 1;
+        this.drain();
+      });
+    }
+  }
+
+  private async runItem(jobId: string, payload: AnalyzeRequest): Promise<void> {
+    await new Promise((r) => setTimeout(r, this.stepDelayMs));
+
+    if (this.shouldFailPredicate?.(payload)) {
+      await this.jobStore.update(jobId, {
+        status: "failed",
+        error: { code: "JOB_PROCESSING_FAILED", message: "Simulated pipeline failure" },
+      });
+      this.completionOrder.push(jobId);
+      return;
+    }
+
+    const result: LocalJobResult = {
+      job_id: jobId,
+      status: "done",
+      commit_sha: payload.commit_sha ?? "abcdef1234567890",
+      code_map: [
+        {
+          node_id: "fn_src_app_main",
+          name: "main",
+          file_path: "src/app.ts",
+          start_line: 1,
+          end_line: 10,
+          calls: [],
+        },
+      ],
+      documents: [
+        {
+          doc_id: "doc_overview",
+          title: "System Overview",
+          path: "overview.md",
+          specs: [{ key: "Tổng quan", value: "Tài liệu mẫu kiểm thử API" }],
+          markdown: "## Overview",
+          mermaid_diagram: 'flowchart TD\n  A["Start"] --> B["End"]',
+          source_node_ids: ["fn_src_app_main"],
+        },
+      ],
+    };
+
+    const resultPath = await this.fileStorage.saveJobResult(jobId, result);
+    await this.fileStorage.saveJobMetrics(jobId, {
+      repo_url: payload.repo_url,
+      total_tokens: 100,
+    });
+
+    await this.jobStore.update(jobId, {
+      status: "done",
+      commit_sha: result.commit_sha,
+      result_path: resultPath,
+      code_map: result.code_map,
+      documents: result.documents,
+    });
+    this.completionOrder.push(jobId);
+  }
+}
+
+describe("HTTP API Blackbox, Security & Dual Storage (TC-API-01..08, TC-SEC-01..05, TC-UAT-01..02)", () => {
+  const VALID_API_KEY = "test-secret-api-key-team21";
+  let tmpRoot: string;
+  let fileStorage: LocalFileStorage;
+  let jobStore: SupabaseJobStore;
+  let queue: ControlledFifoQueue;
+  let app: ReturnType<typeof createApp>;
+  let rows: Map<string, JobRecord>;
+  const prevApiKey = process.env.API_KEY;
+
+  beforeEach(async () => {
+    process.env.API_KEY = VALID_API_KEY;
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "docgen-api-blackbox-"));
+    fileStorage = new LocalFileStorage(tmpRoot);
+    const mockDb = createInMemorySupabaseMock();
+    rows = mockDb.rows;
+    jobStore = new SupabaseJobStore(mockDb.client, fileStorage);
+    queue = new ControlledFifoQueue(jobStore, fileStorage, 2, 25, (p) =>
+      p.repo_url.endsWith("/fail-repo")
+    );
+    app = createApp(jobStore, queue);
+  });
+
+  afterEach(async () => {
+    process.env.API_KEY = prevApiKey;
+    vi.restoreAllMocks();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it("TC-API-01 & TC-API-02: từ chối 401 khi thiếu hoặc sai X-API-Key (kể cả khác độ dài)", async () => {
+    const missingRes = await request(app).get("/api/v1/docs/jobs/doc_job_1");
+    expect(missingRes.status).toBe(401);
+    expect(missingRes.body.error.code).toBe("UNAUTHORIZED");
+
+    const wrongLenRes = await request(app)
+      .get("/api/v1/docs/jobs/doc_job_1")
+      .set("X-API-Key", "short");
+    expect(wrongLenRes.status).toBe(401);
+    expect(wrongLenRes.body.error.code).toBe("UNAUTHORIZED");
+
+    const sameLenWrongRes = await request(app)
+      .get("/api/v1/docs/jobs/doc_job_1")
+      .set("X-API-Key", "x".repeat(VALID_API_KEY.length));
+    expect(sameLenWrongRes.status).toBe(401);
+    expect(sameLenWrongRes.body.error.code).toBe("UNAUTHORIZED");
+  });
+
+  it("TC-SEC-01 & TC-SEC-02 & TC-SEC-03 & TC-API-03: chặn SSRF, cờ Git injection, commit_sha sai, Path Traversal", async () => {
+    const invalidPayloads = [
+      { repo_url: "http://localhost:8080/secret", changed_files: [] },
+      { repo_url: "file:///etc/passwd", changed_files: [] },
+      { repo_url: "https://gitlab.com/org/repo", changed_files: [] },
+      { repo_url: "https://github.com/org/repo;rm -rf /", changed_files: [] },
+      { repo_url: "https://github.com/org/repo", branch: "--upload-pack=evil" },
+      { repo_url: "https://github.com/org/repo", branch: "../main" },
+      { repo_url: "https://github.com/org/repo", commit_sha: "not-a-hex-sha!" },
+      { repo_url: "https://github.com/org/repo", changed_files: ["../../.env"] },
+      { repo_url: "https://github.com/org/repo", changed_files: ["/etc/passwd"] },
+      { repo_url: "https://github.com/org/repo", changed_files: ["src\\windows\\path.ts"] },
+    ];
+
+    for (const payload of invalidPayloads) {
+      const res = await request(app)
+        .post("/api/v1/docs/analyze")
+        .set("X-API-Key", VALID_API_KEY)
+        .send(payload);
+      expect(res.status, `Payload should fail 400: ${JSON.stringify(payload)}`).toBe(400);
+      expect(res.body.error.code).toBe("INVALID_INPUT");
+    }
+
+    // Chuỗi rỗng ở commit_sha tự chuẩn hóa về null và trả 202
+    const normalizedRes = await request(app)
+      .post("/api/v1/docs/analyze")
+      .set("X-API-Key", VALID_API_KEY)
+      .send({ repo_url: "https://github.com/example/valid-repo", commit_sha: "" });
+    expect(normalizedRes.status).toBe(202);
+    expect(rows.get(normalizedRes.body.job_id)?.commit_sha).toBeNull();
+  });
+
+  it("TC-API-04 & TC-SEC-05: trả 400 cho JSON hỏng cú pháp và không lộ header X-Powered-By", async () => {
+    const res = await request(app)
+      .post("/api/v1/docs/analyze")
+      .set("X-API-Key", VALID_API_KEY)
+      .set("Content-Type", "application/json")
+      .send("{ broken json");
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe("INVALID_INPUT");
+    expect(res.headers["x-powered-by"]).toBeUndefined();
+  });
+
+  it("TC-API-05: trả 404 cho endpoint không tồn tại và job_id không tồn tại", async () => {
+    const unknownRoute = await request(app)
+      .get("/api/v1/does-not-exist")
+      .set("X-API-Key", VALID_API_KEY);
+    expect(unknownRoute.status).toBe(404);
+    expect(unknownRoute.body.error.code).toBe("NOT_FOUND");
+
+    const missingJob = await request(app)
+      .get("/api/v1/docs/jobs/doc_job_nonexistent_999")
+      .set("X-API-Key", VALID_API_KEY);
+    expect(missingJob.status).toBe(404);
+    expect(missingJob.body.error.code).toBe("JOB_NOT_FOUND");
+  });
+
+  it("TC-API-06 & TC-API-07 & TC-UAT-01: POST /analyze trả 202 ngay lập tức, GET polling processing -> done và failed", async () => {
+    const start = Date.now();
+    const createRes = await request(app)
+      .post("/api/v1/docs/analyze")
+      .set("X-API-Key", VALID_API_KEY)
+      .send({
+        repo_url: "https://github.com/example/sample-app",
+        branch: "main",
+        changed_files: [],
+      });
+    const elapsed = Date.now() - start;
+
+    expect(createRes.status).toBe(202);
+    expect(elapsed).toBeLessThan(500);
+    expect(createRes.body.status).toBe("processing");
+    const jobId = createRes.body.job_id as string;
+    expect(jobId).toMatch(/^doc_job_/);
+
+    // Poll ngay lập tức thấy trạng thái đang xử lý (processing)
+    const procRes = await request(app)
+      .get(`/api/v1/docs/jobs/${jobId}`)
+      .set("X-API-Key", VALID_API_KEY);
+    expect(procRes.status).toBe(200);
+    expect(procRes.body.status).toBe("processing");
+
+    // Chờ tác vụ hoàn tất
+    await new Promise((r) => setTimeout(r, 120));
+    const doneRes = await request(app)
+      .get(`/api/v1/docs/jobs/${jobId}`)
+      .set("X-API-Key", VALID_API_KEY);
+    expect(doneRes.status).toBe(200);
+    expect(doneRes.body.status).toBe("done");
+    expect(doneRes.body.commit_sha).toBe("abcdef1234567890");
+    expect(Array.isArray(doneRes.body.code_map)).toBe(true);
+    expect(doneRes.body.code_map.length).toBe(1);
+    expect(doneRes.body.documents[0].path).toBe("overview.md");
+
+    // Kiểm tra vòng đời tác vụ thất bại (failed)
+    const failCreate = await request(app)
+      .post("/api/v1/docs/analyze")
+      .set("X-API-Key", VALID_API_KEY)
+      .send({ repo_url: "https://github.com/example/fail-repo" });
+    expect(failCreate.status).toBe(202);
+    await new Promise((r) => setTimeout(r, 120));
+    const failRes = await request(app)
+      .get(`/api/v1/docs/jobs/${failCreate.body.job_id}`)
+      .set("X-API-Key", VALID_API_KEY);
+    expect(failRes.status).toBe(200);
+    expect(failRes.body.status).toBe("failed");
+    expect(failRes.body.error.code).toBe("JOB_PROCESSING_FAILED");
+  });
+
+  it("TC-UAT-02: Dual Storage Fallback tự phục hồi từ Cloud khi xóa file local result.json", async () => {
+    const createRes = await request(app)
+      .post("/api/v1/docs/analyze")
+      .set("X-API-Key", VALID_API_KEY)
+      .send({ repo_url: "https://github.com/example/fallback-app" });
+    const jobId = createRes.body.job_id as string;
+
+    await new Promise((r) => setTimeout(r, 120));
+
+    // Xóa file result.json cục bộ để mô phỏng mất ổ đĩa tạm / khởi động lại container
+    const localFile = path.join(tmpRoot, "data", "jobs", jobId, "result.json");
+    await fs.rm(localFile, { force: true });
+
+    const fallbackRes = await request(app)
+      .get(`/api/v1/docs/jobs/${jobId}`)
+      .set("X-API-Key", VALID_API_KEY);
+
+    expect(fallbackRes.status).toBe(200);
+    expect(fallbackRes.body.status).toBe("done");
+    expect(fallbackRes.body.code_map).toHaveLength(1);
+    expect(fallbackRes.body.documents).toHaveLength(1);
+  });
+
+  it("TC-API-08: Hàng đợi FIFO giới hạn maxConcurrency=2 xử lý 4 yêu cầu đồng thời tuần tự an toàn", async () => {
+    const responses = await Promise.all(
+      [1, 2, 3, 4].map((idx) =>
+        request(app)
+          .post("/api/v1/docs/analyze")
+          .set("X-API-Key", VALID_API_KEY)
+          .send({ repo_url: `https://github.com/example/repo-${idx}` })
+      )
+    );
+
+    const jobIds = responses.map((r) => {
+      expect(r.status).toBe(202);
+      return r.body.job_id as string;
+    });
+
+    await new Promise((r) => setTimeout(r, 250));
+
+    expect(queue.maxObservedConcurrency).toBeLessThanOrEqual(2);
+    expect(queue.completionOrder).toHaveLength(4);
+    for (const id of jobIds) {
+      const res = await request(app)
+        .get(`/api/v1/docs/jobs/${id}`)
+        .set("X-API-Key", VALID_API_KEY);
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe("done");
+    }
+  });
+
+  it("Idempotency & Stale Job Recovery: chống spam job trùng (deduplicated: true) và tự dọn job treo processing", async () => {
+    // 1. Gửi 2 request trùng hệt nhau khi job đầu đang processing -> tái sử dụng cùng job_id
+    const first = await request(app)
+      .post("/api/v1/docs/analyze")
+      .set("X-API-Key", VALID_API_KEY)
+      .send({
+        repo_url: "https://github.com/example/idempotent-repo",
+        branch: "main",
+        commit_sha: "abc1234",
+        changed_files: ["src/a.ts", "src/b.ts"],
+      });
+    expect(first.status).toBe(202);
+
+    const dupWhileProcessing = await request(app)
+      .post("/api/v1/docs/analyze")
+      .set("X-API-Key", VALID_API_KEY)
+      .send({
+        repo_url: "https://github.com/example/idempotent-repo",
+        branch: "main",
+        commit_sha: "abc1234",
+        changed_files: ["src/b.ts", "src/a.ts"], // khác thứ tự nhưng cùng tập file
+      });
+    expect(dupWhileProcessing.status).toBe(202);
+    expect(dupWhileProcessing.body.job_id).toBe(first.body.job_id);
+    expect(dupWhileProcessing.body.deduplicated).toBe(true);
+    expect(queue.enqueued).toHaveLength(1);
+
+    // Chờ xong -> gửi lại cùng pinned commit_sha vẫn tái sử dụng cache done
+    await new Promise((r) => setTimeout(r, 120));
+    const dupAfterDone = await request(app)
+      .post("/api/v1/docs/analyze")
+      .set("X-API-Key", VALID_API_KEY)
+      .send({
+        repo_url: "https://github.com/example/idempotent-repo",
+        branch: "main",
+        commit_sha: "abc1234",
+        changed_files: ["src/a.ts", "src/b.ts"],
+      });
+    expect(dupAfterDone.status).toBe(202);
+    expect(dupAfterDone.body.job_id).toBe(first.body.job_id);
+    expect(dupAfterDone.body.status).toBe("done");
+    expect(dupAfterDone.body.deduplicated).toBe(true);
+
+    // 2. Tự động thu hồi job bị treo ở trạng thái processing quá lâu
+    const staleDate = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+    rows.set("doc_job_stale_01", {
+      job_id: "doc_job_stale_01",
+      repo_url: "https://github.com/example/stale",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+      status: "processing",
+      result_path: null,
+      code_map: null,
+      documents: null,
+      metadata: {},
+      error: null,
+      created_at: staleDate,
+      updated_at: staleDate,
+    });
+
+    const recovered = await jobStore.markStaleProcessingJobsFailed(10 * 60 * 1000);
+    expect(recovered).toBe(1);
+    expect(rows.get("doc_job_stale_01")?.status).toBe("failed");
+    expect(rows.get("doc_job_stale_01")?.error?.code).toBe("JOB_STALE_TIMEOUT");
+  });
+
+  it("Rate Limiter theo X-API-Key: vượt ngưỡng trả 429 RATE_LIMITED kèm header Retry-After", async () => {
+    const prevMax = process.env.API_RATE_LIMIT_MAX;
+    const prevWin = process.env.API_RATE_LIMIT_WINDOW_MS;
+    process.env.API_RATE_LIMIT_MAX = "2";
+    process.env.API_RATE_LIMIT_WINDOW_MS = "60000";
+
+    try {
+      const limitedApp = createApp(jobStore, queue);
+      const r1 = await request(limitedApp)
+        .get("/api/v1/docs/jobs/missing_1")
+        .set("X-API-Key", VALID_API_KEY);
+      const r2 = await request(limitedApp)
+        .get("/api/v1/docs/jobs/missing_2")
+        .set("X-API-Key", VALID_API_KEY);
+      const r3 = await request(limitedApp)
+        .get("/api/v1/docs/jobs/missing_3")
+        .set("X-API-Key", VALID_API_KEY);
+
+      expect(r1.status).toBe(404);
+      expect(r2.status).toBe(404);
+      expect(r3.status).toBe(429);
+      expect(r3.body.error.code).toBe("RATE_LIMITED");
+      expect(Number(r3.headers["retry-after"])).toBeGreaterThanOrEqual(1);
+    } finally {
+      if (prevMax === undefined) delete process.env.API_RATE_LIMIT_MAX;
+      else process.env.API_RATE_LIMIT_MAX = prevMax;
+      if (prevWin === undefined) delete process.env.API_RATE_LIMIT_WINDOW_MS;
+      else process.env.API_RATE_LIMIT_WINDOW_MS = prevWin;
+    }
+  });
+});

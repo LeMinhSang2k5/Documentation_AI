@@ -9,13 +9,16 @@ import { SupabaseJobStore, type JobStore } from "./storage/jobStore.js";
 import { createSupabaseAdminClient } from "./storage/supabaseClient.js";
 import { logger } from "./utils/logger.js";
 
+
+
 export function createApp(jobStore: JobStore, jobQueue: JobQueue): Express {
   const app = express();
+//tắt header x-powered-by, gắn middleware đọc JSON tối đa 1mb, gắn router /api/v1/docs
   app.disable("x-powered-by");
   app.use(express.json({ limit: "1mb" }));
 
   app.use("/api/v1/docs", createDocsRouter(jobStore, jobQueue));
-
+  //Gắn bộ bắt lỗi 404 cho đường dẫn lạ và gắn errorHandler toàn cục ở cuối chuỗi.
   app.use((_req, res) => {
     res.status(404).json({
       error: {
@@ -25,6 +28,7 @@ export function createApp(jobStore: JobStore, jobQueue: JobQueue): Express {
     });
   });
 
+  // Nếu err là SyntaxError do client gửi JSON bị gãy cú pháp thì trả 400 INVALID_INPUT
   const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     if (err instanceof SyntaxError && "body" in err) {
       res.status(400).json({
@@ -40,6 +44,7 @@ export function createApp(jobStore: JobStore, jobQueue: JobQueue): Express {
       reason: err instanceof Error ? err.message : String(err),
     });
 
+    //Các lỗi bất ngờ khác được ghi log qua logger.error (chỉ ghi err.message) và trả 500 INTERNAL_ERROR
     res.status(500).json({
       error: {
         code: "INTERNAL_ERROR",
@@ -53,6 +58,8 @@ export function createApp(jobStore: JobStore, jobQueue: JobQueue): Express {
 }
 
 function startServer(): void {
+
+  // Đọc và kiểm tra tính hợp lệ của API_KEY và PORT từ process.env
   const apiKey = process.env.API_KEY?.trim();
   if (!apiKey) {
     throw new Error("Missing API_KEY in environment (.env)");
@@ -63,11 +70,13 @@ function startServer(): void {
     throw new Error(`Invalid PORT value: ${process.env.PORT}`);
   }
 
+  //khởi tạo SupabaseClient, LocalFileStorage, SupabaseJobStore, TreeSitterJobQueue,
   const supabaseClient = createSupabaseAdminClient();
   const fileStorage = new LocalFileStorage();
   const jobStore = new SupabaseJobStore(supabaseClient, fileStorage);
   const jobQueue = new TreeSitterJobQueue(jobStore, fileStorage);
 
+  //tạo app và gọi app.listen(port).
   const app = createApp(jobStore, jobQueue);
 
   // Tự động dọn các job bị treo `processing` từ lần chạy trước (nếu server restart giữa chừng)
@@ -82,6 +91,9 @@ function startServer(): void {
   });
 }
 
+
+//Chỉ tự gọi startServer() khi chạy trực tiếp file này;
+//nếu lỗi lúc khởi động thì ghi log và thoát với process.exit(1).
 const entryArg = process.argv[1];
 if (entryArg && import.meta.url === pathToFileURL(path.resolve(entryArg)).href) {
   try {

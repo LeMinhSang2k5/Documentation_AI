@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { parseSafeGithubRepoUrl } from "../utils/gitClient.js";
 
+/**
+ * Kiểm tra một phần tử đường dẫn file trong `changed_files` có an toàn hay không (chống Path Traversal):
+ * - Cấm chuỗi rỗng hoặc bắt đầu bằng `/` hoặc `\` (đường dẫn tuyệt đối).
+ * - Cấm dấu gạch chéo ngược `\` và ký tự null `\0`.
+ * - Mọi phân đoạn sau khi tách theo `/` không được rỗng (`//`), `.` hoặc `..`.
+ */
 function isSafeRelativeFilePath(filePath: string): boolean {
   if (!filePath || filePath.startsWith("/") || filePath.startsWith("\\")) {
     return false;
@@ -12,7 +18,12 @@ function isSafeRelativeFilePath(filePath: string): boolean {
   return segments.every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
 }
 
+/**
+ * Schema Zod xác thực và chuẩn hóa request body cho `POST /api/v1/docs/analyze`.
+ * Chặn triệt để SSRF (chỉ chấp nhận HTTPS GitHub), injection tham số Git và Path Traversal.
+ */
 export const analyzeRequestSchema = z.object({
+  // Bắt buộc là chuỗi URL GitHub HTTPS hợp lệ dạng https://github.com/<owner>/<repo>
   repo_url: z
     .string({
       error: (issue) =>
@@ -26,6 +37,7 @@ export const analyzeRequestSchema = z.object({
       message: "repo_url must be a valid HTTPS GitHub repository URL (https://github.com/<owner>/<repo>)",
     }),
 
+  // Tên nhánh Git tùy chọn (mặc định "main"); chặn ".." và ký tự "-" ở đầu để chống tiêm cờ lệnh git
   branch: z
     .string({ error: "branch must be a string" })
     .trim()
@@ -37,6 +49,7 @@ export const analyzeRequestSchema = z.object({
     .optional()
     .default("main"),
 
+  // Mã commit SHA tùy chọn (6-40 ký tự hex); tự chuẩn hóa chuỗi rỗng "" thành null
   commit_sha: z.preprocess(
     (val) => (val === "" ? null : val),
     z
@@ -51,6 +64,7 @@ export const analyzeRequestSchema = z.object({
       .default(null)
   ),
 
+  // Danh sách đường dẫn tương đối các file cần phân tích (mặc định [] = quét toàn bộ repo)
   changed_files: z
     .array(
       z
@@ -64,4 +78,5 @@ export const analyzeRequestSchema = z.object({
     .default([]),
 });
 
+/** Kiểu TypeScript suy diễn tự động từ `analyzeRequestSchema` sau khi đã validate & gán mặc định. */
 export type ValidatedAnalyzeRequest = z.infer<typeof analyzeRequestSchema>;

@@ -5,6 +5,11 @@ import { createDocsController } from "./controller.js";
 import type { JobQueue } from "./jobQueue.js";
 import { createApiKeyRateLimiter } from "./rateLimit.js";
 
+/**
+ * Tạo Express Router cho nhánh `/api/v1/docs` (được gắn tiền tố tại `src/index.ts`).
+ * - Chỉ phụ thuộc vào interface `JobStore` (CRUD trạng thái job) và `JobQueue` (hàng đợi chạy ngầm).
+ * - Gắn middleware `requireApiKey` ở cấp router để khóa bảo vệ toàn bộ endpoint bên dưới.
+ */
 export function createDocsRouter(jobStore: JobStore, jobQueue: JobQueue): Router {
   const router = Router();
   const controller = createDocsController(jobStore, jobQueue);
@@ -13,7 +18,10 @@ export function createDocsRouter(jobStore: JobStore, jobQueue: JobQueue): Router
   router.use(requireApiKey);
   router.use(createApiKeyRateLimiter());
 
+  // POST /api/v1/docs/analyze -> Tạo job phân tích bất đồng bộ và trả 202 Accepted ngay
   router.post("/analyze", controller.analyzeRepo);
+
+  // GET /api/v1/docs/jobs/:job_id -> Tra cứu trạng thái (processing | done | failed) và kết quả JSON
   router.get("/jobs/:job_id", controller.getJobStatus);
 
   return router;

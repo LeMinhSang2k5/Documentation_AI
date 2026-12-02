@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kiến trúc &amp; Luồng Xử lý HTTP API — Code Documentation Generator (Nhóm 2.1)</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --bg-elevated: #ffffff;
+      --bg-subtle: #f1f5f9;
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --primary: #2563eb;
+      --primary-soft: #eff6ff;
+      --primary-border: #bfdbfe;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --rose: #e11d48;
+      --rose-soft: #fff1f2;
+      --rose-border: #fecdd3;
+      --violet: #7c3aed;
+      --violet-soft: #f5f3ff;
+      --violet-border: #ddd6fe;
+      --cyan: #0891b2;
+      --cyan-soft: #ecfeff;
+      --cyan-border: #a5f3fc;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.06);
+      --inline-code-bg: #eef2ff;
+      --inline-code-fg: #3730a3;
+      --header-h: 64px;
+      --sidebar-w: 288px;
+    }
+
+    html[data-theme="dark"] {
+      --bg: #0b1120;
+      --bg-elevated: #111827;
+      --bg-subtle: #1e293b;
+      --text: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --border: #1e293b;
+      --border-strong: #334155;
+      --primary: #60a5fa;
+      --primary-soft: rgba(59, 130, 246, 0.14);
+      --primary-border: rgba(96, 165, 250, 0.35);
+      --emerald: #34d399;
+      --emerald-soft: rgba(16, 185, 129, 0.14);
+      --emerald-border: rgba(52, 211, 153, 0.35);
+      --amber: #fbbf24;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --amber-border: rgba(251, 191, 36, 0.35);
+      --rose: #fb7185;
+      --rose-soft: rgba(244, 63, 94, 0.14);
+      --rose-border: rgba(251, 113, 133, 0.35);
+      --violet: #a78bfa;
+      --violet-soft: rgba(139, 92, 246, 0.14);
+      --violet-border: rgba(167, 139, 250, 0.35);
+      --cyan: #22d3ee;
+      --cyan-soft: rgba(6, 182, 212, 0.14);
+      --cyan-border: rgba(34, 211, 238, 0.35);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+      --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.35);
+      --inline-code-bg: rgba(99, 102, 241, 0.2);
+      --inline-code-fg: #c7d2fe;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scroll-padding-top: calc(var(--header-h) + 24px); }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+      font-size: 15px;
+      line-height: 1.65;
+      background: var(--bg);
+      color: var(--text);
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    code, pre { font-family: "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas, monospace; }
+    code {
+      background: var(--inline-code-bg);
+      color: var(--inline-code-fg);
+      padding: 0.14em 0.42em;
+      border-radius: 5px;
+      font-size: 0.875em;
+      font-weight: 500;
+    }
+
+    a { color: var(--primary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .topbar {
+      position: sticky; top: 0; z-index: 50; height: var(--header-h);
+      background: var(--bg-elevated); border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 24px; gap: 16px; box-shadow: var(--shadow-sm);
+    }
+
+    .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .brand-badge {
+      background: linear-gradient(135deg, #2563eb, #7c3aed);
+      color: #fff; font-weight: 700; font-size: 12px; padding: 4px 10px;
+      border-radius: 999px; letter-spacing: 0.03em; white-space: nowrap;
+    }
+    .brand-title { font-weight: 700; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .topbar-actions { display: flex; align-items: center; gap: 10px; }
+    .search-box { position: relative; width: 300px; max-width: 42vw; }
+    .search-box input {
+      width: 100%; padding: 8px 12px 8px 34px; border-radius: 8px;
+      border: 1px solid var(--border-strong); background: var(--bg-subtle); color: var(--text);
+      font-size: 13.5px; outline: none;
+    }
+    .search-box input:focus { border-color: var(--primary); background: var(--bg-elevated); }
+    .search-icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--text-muted); font-size: 14px; pointer-events: none; }
+    .btn-icon {
+      display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 8px;
+      border: 1px solid var(--border-strong); background: var(--bg-elevated); color: var(--text);
+      font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap;
+    }
+    .btn-icon:hover { background: var(--bg-subtle); border-color: var(--primary); }
+
+    .layout { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); max-width: 1480px; margin: 0 auto; }
+    .sidebar {
+      position: sticky; top: var(--header-h); height: calc(100vh - var(--header-h));
+      overflow-y: auto; padding: 24px 18px 40px 24px; border-right: 1px solid var(--border); background: var(--bg);
+    }
+    .toc-group { margin-bottom: 20px; }
+    .toc-heading { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); margin: 0 0 8px 8px; }
+    .toc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+    .toc-link { display: block; padding: 6px 10px; border-radius: 7px; font-size: 13.5px; color: var(--text-secondary); border-left: 2px solid transparent; }
+    .toc-link:hover { background: var(--bg-subtle); color: var(--text); text-decoration: none; }
+    .toc-link.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; border-left-color: var(--primary); }
+
+    .content { padding: 32px 44px 80px; min-width: 0; }
+    .hero {
+      background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 16px;
+      padding: 28px 32px; box-shadow: var(--shadow-md); margin-bottom: 36px; position: relative; overflow: hidden;
+    }
+    .hero::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 4px; background: linear-gradient(90deg, #2563eb, #7c3aed, #059669); }
+    .hero h1 { margin: 8px 0 14px; font-size: 26px; line-height: 1.3; letter-spacing: -0.02em; }
+    .hero-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 18px; }
+    .meta-item { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; font-size: 13.5px; }
+    .meta-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin-bottom: 4px; }
+
+    .doc-section { margin-bottom: 48px; }
+    .section-header { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; padding-bottom: 12px; border-bottom: 2px solid var(--border); }
+    .section-num { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 9px; background: var(--primary); color: #fff; font-weight: 700; font-size: 15px; flex-shrink: 0; }
+    .section-header h2 { margin: 0; font-size: 22px; }
+    .subsection { margin-top: 28px; margin-bottom: 24px; }
+    .subsection h3 { font-size: 17.5px; margin: 0 0 12px; }
+
+    .card { background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 12px; padding: 20px 24px; box-shadow: var(--shadow-sm); margin-bottom: 18px; }
+    .callout { border-radius: 11px; padding: 15px 18px; margin: 16px 0; border: 1px solid; font-size: 14.5px; }
+    .callout-info { background: var(--primary-soft); border-color: var(--primary-border); }
+    .callout-emerald { background: var(--emerald-soft); border-color: var(--emerald-border); }
+    .callout-title { font-weight: 700; margin-bottom: 6px; }
+
+    .arch-diagram { display: flex; flex-direction: column; gap: 12px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 14px; padding: 24px; box-shadow: var(--shadow-sm); }
+    .arch-client { align-self: center; background: var(--bg-subtle); border: 2px solid var(--border-strong); border-radius: 999px; padding: 8px 24px; font-weight: 700; font-size: 14px; }
+    .arch-arrow { text-align: center; font-size: 12.5px; color: var(--text-muted); font-weight: 600; }
+    .arch-layer { border-radius: 12px; padding: 16px 18px; border: 1px solid; }
+    .layer-1 { background: var(--primary-soft); border-color: var(--primary-border); }
+    .layer-2 { background: var(--violet-soft); border-color: var(--violet-border); }
+    .layer-3 { background: var(--amber-soft); border-color: var(--amber-border); }
+    .layer-4 { background: var(--emerald-soft); border-color: var(--emerald-border); }
+    .arch-layer-title { font-weight: 700; font-size: 13.5px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .arch-nodes { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+    .arch-node { background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 8px; padding: 10px 12px; font-size: 13px; box-shadow: var(--shadow-sm); }
+    .arch-node strong { display: block; margin-bottom: 3px; color: var(--text); }
+    .arch-node span { color: var(--text-secondary); font-size: 12px; }
+
+    .seq-container { background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 14px; padding: 22px 24px; box-shadow: var(--shadow-sm); }
+    .seq-steps { display: flex; flex-direction: column; gap: 10px; }
+    .seq-step { display: grid; grid-template-columns: 32px minmax(180px, 240px) 1fr; gap: 12px; align-items: start; padding: 10px 14px; border-radius: 9px; background: var(--bg-subtle); border: 1px solid var(--border); font-size: 13.5px; }
+    .seq-step.branch-err { background: var(--rose-soft); border-color: var(--rose-border); }
+    .seq-step.branch-ok { background: var(--emerald-soft); border-color: var(--emerald-border); }
+    .seq-step.branch-info { background: var(--primary-soft); border-color: var(--primary-border); }
+    .seq-idx { width: 26px; height: 26px; border-radius: 50%; background: var(--primary); color: #fff; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+    .seq-step.branch-err .seq-idx { background: var(--rose); }
+    .seq-step.branch-ok .seq-idx { background: var(--emerald); }
+    .seq-route { font-weight: 700; font-size: 13px; }
+
+    .pipeline-list { display: flex; flex-direction: column; gap: 12px; }
+    .stage-card { display: grid; grid-template-columns: 128px 1fr; gap: 16px; background: var(--bg-elevated); border: 1px solid var(--border); border-left: 4px solid var(--primary); border-radius: 10px; padding: 16px 20px; box-shadow: var(--shadow-sm); }
+    .stage-card.stage-queue { border-left-color: var(--cyan); }
+    .stage-card.stage-loop { border-left-color: var(--violet); }
+    .stage-card.stage-save { border-left-color: var(--emerald); }
+    .stage-card.stage-catch { border-left-color: var(--rose); }
+    .stage-badge { font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--primary); }
+    .stage-card.stage-queue .stage-badge { color: var(--cyan); }
+    .stage-card.stage-loop .stage-badge { color: var(--violet); }
+    .stage-card.stage-save .stage-badge { color: var(--emerald); }
+    .stage-card.stage-catch .stage-badge { color: var(--rose); }
+    .stage-body h4 { margin: 0 0 6px; font-size: 15px; }
+    .stage-body ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-secondary); font-size: 14px; }
+
+    .shield-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+    .shield-card { background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 12px; padding: 18px; box-shadow: var(--shadow-sm); }
+    .shield-num { display: inline-block; font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: var(--cyan-soft); color: var(--cyan); border: 1px solid var(--cyan-border); margin-bottom: 8px; }
+    .shield-card h4 { margin: 0 0 8px; font-size: 15px; }
+    .shield-card p { margin: 0; font-size: 13.5px; color: var(--text-secondary); }
+
+    .table-wrap { overflow-x: auto; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-sm); margin: 14px 0 22px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13.8px; text-align: left; }
+    th { background: var(--bg-subtle); color: var(--text); font-weight: 700; font-size: 12.5px; text-transform: uppercase; padding: 12px 16px; border-bottom: 1px solid var(--border-strong); white-space: nowrap; }
+    td { padding: 12px 16px; border-bottom: 1px solid var(--border); vertical-align: top; color: var(--text-secondary); }
+    tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: var(--bg-subtle); }
+    td strong { color: var(--text); }
+
+    .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; border: 1px solid transparent; }
+    .badge-200 { background: var(--emerald-soft); color: var(--emerald); border-color: var(--emerald-border); }
+    .badge-202 { background: var(--primary-soft); color: var(--primary); border-color: var(--primary-border); }
+    .badge-400, .badge-401, .badge-404, .badge-429 { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
+    .badge-500 { background: var(--rose-soft); color: var(--rose); border-color: var(--rose-border); }
+    .badge-layer { background: var(--violet-soft); color: var(--violet); border-color: var(--violet-border); }
+    .badge-lines { background: var(--bg-subtle); color: var(--text-muted); border-color: var(--border-strong); font-family: monospace; }
+
+    .filter-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+    .filter-chip { padding: 6px 13px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--bg-elevated); color: var(--text-secondary); font-size: 13px; font-weight: 600; cursor: pointer; }
+    .filter-chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .file-block { background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 14px; padding: 20px 24px; margin-bottom: 22px; box-shadow: var(--shadow-sm); }
+    .file-block-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+    .file-block-header h3 { margin: 0; font-size: 16.5px; }
+    .hidden-by-filter { display: none !important; }
+    .empty-search { display: none; text-align: center; padding: 32px; color: var(--text-muted); background: var(--bg-elevated); border: 1px dashed var(--border-strong); border-radius: 12px; }
+
+    @media (max-width: 980px) {
+      .layout { grid-template-columns: 1fr; }
+      .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+      .content { padding: 24px 18px 60px; }
+      .seq-step { grid-template-columns: 28px 1fr; }
+      .stage-card { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-badge">NHÓM 2.1 · TRỤ CỘT 1</span>
+      <span class="brand-title">Kiến trúc, Quy trình &amp; Giải thích Mã nguồn HTTP API</span>
+    </div>
+    <div class="topbar-actions">
+      <div class="search-box">
+        <span class="search-icon">🔍</span>
+        <input id="searchInput" type="search" placeholder="Tìm nhanh hàm, file, mã lỗi (VD: rateLimit, 429)..." />
+      </div>
+      <button id="themeToggle" class="btn-icon" type="button">
+        <span id="themeIcon">🌙</span><span id="themeLabel"> Giao diện Tối</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="toc-group">
+        <div class="toc-heading">1. Tổng quan Kiến trúc</div>
+        <ul class="toc-list">
+          <li><a class="toc-link" href="#sec-1-1">1.1. Sơ đồ Kiến trúc 4 Lớp</a></li>
+          <li><a class="toc-link" href="#sec-1-2">1.2. Bản đồ 15 File nguồn</a></li>
+        </ul>
+      </div>
+      <div class="toc-group">
+        <div class="toc-heading">2. Quy trình &amp; Luồng xử lý</div>
+        <ul class="toc-list">
+          <li><a class="toc-link" href="#sec-2-1">2.1. Khởi động &amp; Stale Recovery</a></li>
+          <li><a class="toc-link" href="#sec-2-2">2.2. Luồng POST /analyze (Rate Limit + Idempotency)</a></li>
+          <li><a class="toc-link" href="#sec-2-3">2.3. Hàng đợi FIFO &amp; 7 Chặng Ngầm</a></li>
+          <li><a class="toc-link" href="#sec-2-4">2.4. 6 Lớp Phòng thủ Bảo mật</a></li>
+        </ul>
+      </div>
+      <div class="toc-group">
+        <div class="toc-heading">3. Từ điển Mã nguồn</div>
+        <ul class="toc-list">
+          <li><a class="toc-link" href="#file-index">3.1. src/index.ts</a></li>
+          <li><a class="toc-link" href="#file-auth-rl">3.2. auth.ts &amp; rateLimit.ts</a></li>
+          <li><a class="toc-link" href="#file-api-core">3.3. schemas, routes, controller</a></li>
+          <li><a class="toc-link" href="#file-jobqueue">3.4. src/api/jobQueue.ts</a></li>
+          <li><a class="toc-link" href="#file-storage">3.5. src/storage/*</a></li>
+          <li><a class="toc-link" href="#file-utils">3.6. src/utils/*</a></li>
+        </ul>
+      </div>
+      <div class="toc-group">
+        <div class="toc-heading">4. Tra cứu nhanh</div>
+        <ul class="toc-list">
+          <li><a class="toc-link" href="#sec-4">Bảng Mã HTTP (200–500 &amp; 429)</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="content">
+      <section class="hero">
+        <span class="badge badge-202">Cập nhật 02/12/2026 · Đồng bộ KAN-5 → KAN-18</span>
+        <h1>Kiến trúc, Quy trình Hoạt động &amp; Giải thích Chi tiết Mã nguồn HTTP API (Trụ cột 1)</h1>
+        <p style="margin:0;color:var(--text-secondary);">
+          Đồng bộ đầy đủ theo nhánh <code>main</code>: <strong>Sliding-Window Rate Limiter (429)</strong>, <strong>Idempotency (<code>deduplicated: true</code>)</strong>, <strong>Stale Job Recovery (<code>JOB_STALE_TIMEOUT</code>)</strong>, <strong>Hàng đợi FIFO</strong>, <strong>PageRank + AST Cyclomatic Complexity</strong>, <strong>Bottom-Up Overview AI sống trong <code>jobQueue.ts</code></strong> và bộ <strong>42+ test Vitest + CI</strong>.
+        </p>
+        <div class="hero-meta">
+          <div class="meta-item"><div class="meta-label">Dự án</div><div><strong>Code Documentation Generator</strong> (Nhóm 2.1)</div></div>
+          <div class="meta-item"><div class="meta-label">Phạm vi</div><div><code>src/index.ts</code>, <code>src/api/*</code> (6 file), <code>src/storage/*</code>, <code>src/utils/*</code></div></div>
+          <div class="meta-item"><div class="meta-label">Kiểm thử &amp; CI</div><div>Vitest 5 · Supertest · V8 Coverage · GitHub Actions (Node 22)</div></div>
+        </div>
+      </section>
+
+      <section class="doc-section" id="sec-1">
+        <div class="section-header"><span class="section-num">1</span><h2>Tổng quan Kiến trúc 4 Tầng</h2></div>
+        <div class="subsection" id="sec-1-1">
+          <h3>1.1. Sơ đồ Kiến trúc Phân tầng (4 Lớp)</h3>
+          <div class="arch-diagram">
+            <div class="arch-client">💻 Client (Nhóm 2.2 / Postman / Vitest Supertest)</div>
+            <div class="arch-arrow">⬇ HTTP Request + Header <code>X-API-Key</code></div>
+            <div class="arch-layer layer-1">
+              <div class="arch-layer-title"><span>LỚP 1: Entry Point, Xác thực &amp; Chống Spam</span><code>src/index.ts · auth.ts · rateLimit.ts</code></div>
+              <div class="arch-nodes">
+                <div class="arch-node"><strong>Express + Stale Recovery</strong><span><code>1mb</code> limit, tự dọn job treo > 15p lúc khởi động</span></div>
+                <div class="arch-node"><strong>requireApiKey</strong><span>So sánh hằng thời gian <code>crypto.timingSafeEqual</code></span></div>
+                <div class="arch-node"><strong>createApiKeyRateLimiter</strong><span>Sliding window <code>120 req / 60s</code> ➔ <code>429 RATE_LIMITED</code></span></div>
+              </div>
+            </div>
+            <div class="arch-arrow">⬇ Đã qua Auth + Rate Limit</div>
+            <div class="arch-layer layer-2">
+              <div class="arch-layer-title"><span>LỚP 2: Điều hướng, Validate &amp; Idempotency</span><code>routes.ts · schemas.ts · controller.ts</code></div>
+              <div class="arch-nodes">
+                <div class="arch-node"><strong>Docs Router</strong><span>Khóa toàn nhánh <code>/api/v1/docs/*</code></span></div>
+                <div class="arch-node"><strong>Zod analyzeRequestSchema</strong><span>Whitelist GitHub HTTPS, chặn SSRF &amp; <code>..</code></span></div>
+                <div class="arch-node"><strong>Docs Controller</strong><span><code>findReusableJob()</code> Idempotency + gọi <code>JobStore</code>/<code>JobQueue</code></span></div>
+              </div>
+            </div>
+            <div class="arch-arrow">⬇ <code>await jobStore.create()</code> &nbsp;|&nbsp; <code>jobQueue.enqueue()</code> vào FIFO (KHÔNG await)</div>
+            <div class="arch-layer layer-3">
+              <div class="arch-layer-title"><span>LỚP 3: Hàng đợi FIFO &amp; Pipeline Ngầm</span><code>src/api/jobQueue.ts · gitClient.ts</code></div>
+              <div class="arch-nodes">
+                <div class="arch-node"><strong>FIFO Queue (<code>drainQueue</code>)</strong><span><code>MAX_CONCURRENT_JOBS = 2</code> + delay chống 429</span></div>
+                <div class="arch-node"><strong>Tree-sitter + PageRank + CC</strong><span>Chấm điểm module bằng PageRank &amp; Cyclomatic Complexity</span></div>
+                <div class="arch-node"><strong>AI Harness v3 + Overview AI</strong><span>3 Tools (batch) + Self-Check + Map-Reduce + Bottom-Up Overview</span></div>
+              </div>
+            </div>
+            <div class="arch-arrow">⬇ Ghi <code>result.json</code> &amp; <code>metrics.json</code> (kèm Tech Stack) + Backup Supabase</div>
+            <div class="arch-layer layer-4">
+              <div class="arch-layer-title"><span>LỚP 4: Lưu trữ Lai &amp; Tự phục hồi</span><code>src/storage/* · supabase/schema.sql</code></div>
+              <div class="arch-nodes">
+                <div class="arch-node"><strong>SupabaseJobStore</strong><span>Auto-Fallback + Idempotency + Stale Timeout Recovery</span></div>
+                <div class="arch-node"><strong>LocalFileStorage</strong><span><code>result.json</code> + <code>metrics.json</code> (2 lớp chống Path Traversal)</span></div>
+                <div class="arch-node"><strong>Supabase PostgreSQL</strong><span>Bảng riêng <code>public.doc_jobs</code> bật Row Level Security</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="subsection" id="sec-1-2">
+          <h3>1.2. Bản đồ 15 File Nguồn Chính</h3>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Đường dẫn File</th><th>Lớp</th><th>Vai trò chính</th></tr></thead>
+              <tbody>
+                <tr><td><a href="../../src/index.ts"><code>src/index.ts</code></a></td><td><span class="badge badge-layer">Entry</span></td><td>Nạp <code>.env</code>, tiêm phụ thuộc, chạy <code>markStaleProcessingJobsFailed()</code> lúc khởi động và mở cổng HTTP.</td></tr>
+                <tr><td><a href="../../src/api/auth.ts"><code>src/api/auth.ts</code></a></td><td><span class="badge badge-layer">Security</span></td><td>Middleware <code>requireApiKey</code> so sánh <code>X-API-Key</code> bằng <code>crypto.timingSafeEqual</code>.</td></tr>
+                <tr><td><a href="../../src/api/rateLimit.ts"><code>src/api/rateLimit.ts</code></a></td><td><span class="badge badge-layer">Security</span></td><td>Sliding-window rate limiter theo <code>X-API-Key</code> (<code>120 req/60s</code> ➔ <code>429 RATE_LIMITED</code> + <code>Retry-After</code>).</td></tr>
+                <tr><td><a href="../../src/api/schemas.ts"><code>src/api/schemas.ts</code></a></td><td><span class="badge badge-layer">Validation</span></td><td>Zod schema lọc <code>repo_url</code>, <code>branch</code>, <code>commit_sha</code>, <code>changed_files</code>.</td></tr>
+                <tr><td><a href="../../src/api/routes.ts"><code>src/api/routes.ts</code></a></td><td><span class="badge badge-layer">Routing</span></td><td>Gắn <code>requireApiKey</code> + <code>createApiKeyRateLimiter()</code> cho <code>/api/v1/docs/*</code>.</td></tr>
+                <tr><td><a href="../../src/api/controller.ts"><code>src/api/controller.ts</code></a></td><td><span class="badge badge-layer">Controller</span></td><td>Validate Zod, Idempotency (<code>findReusableJob</code>), sinh <code>job_id</code>, trả <code>202</code>/<code>200</code>/<code>404</code>.</td></tr>
+                <tr><td><a href="../../src/api/jobQueue.ts"><code>src/api/jobQueue.ts</code></a></td><td><span class="badge badge-layer">Worker</span></td><td>FIFO Queue, PageRank+CC scoring, AI Harness <code>v3</code>, Map-Reduce, Bottom-Up Overview AI sống và <code>metrics.json</code>.</td></tr>
+                <tr><td><a href="../../src/storage/jobStore.ts"><code>src/storage/jobStore.ts</code></a></td><td><span class="badge badge-layer">Storage</span></td><td><code>SupabaseJobStore</code>: CRUD, Auto-Fallback, <code>findReusableJob</code>, <code>markStaleProcessingJobsFailed</code>.</td></tr>
+                <tr><td><a href="../../src/storage/fileStorage.ts"><code>src/storage/fileStorage.ts</code></a></td><td><span class="badge badge-layer">Storage</span></td><td><code>saveJobResult</code>, <code>saveJobMetrics</code>, <code>readJobResult</code> chống Path Traversal 2 lớp.</td></tr>
+                <tr><td><a href="../../src/storage/supabaseClient.ts"><code>src/storage/supabaseClient.ts</code></a></td><td><span class="badge badge-layer">Storage</span></td><td>Khởi tạo <code>SupabaseClient</code> quyền <code>service_role</code>.</td></tr>
+                <tr><td><a href="../../src/utils/gitClient.ts"><code>src/utils/gitClient.ts</code></a></td><td><span class="badge badge-layer">Utils</span></td><td>Chặn <code>..</code> trên raw URL trước <code>new URL()</code>, clone <code>--depth 1</code> + <code>-c core.symlinks=false</code>.</td></tr>
+                <tr><td><a href="../../src/utils/logger.ts"><code>src/utils/logger.ts</code></a> · <a href="../../src/utils/fileIO.ts"><code>fileIO.ts</code></a></td><td><span class="badge badge-layer">Utils</span></td><td>Log chuẩn ISO-8601 tự che bí mật (<code>[REDACTED]</code>) và đọc/ghi JSON.</td></tr>
+                <tr><td><a href="../../src/types/index.ts"><code>src/types/index.ts</code></a> · <a href="../../supabase/schema.sql"><code>schema.sql</code></a></td><td><span class="badge badge-layer">Contract</span></td><td>Kiểu dữ liệu dùng chung và DDL bảng <code>public.doc_jobs</code> (RLS).</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="doc-section" id="sec-2">
+        <div class="section-header"><span class="section-num">2</span><h2>Quy trình Hoạt động &amp; Luồng Xử lý</h2></div>
+
+        <div class="subsection" id="sec-2-1">
+          <h3>2.1. Khởi động Server &amp; Tự động Thu hồi Job Treo (<code>src/index.ts</code>)</h3>
+          <div class="card">
+            <p style="margin:0;color:var(--text-secondary);">
+              Khi chạy <code>npm run dev</code>, <code>startServer()</code> kiểm tra fail-fast <code>API_KEY</code>, <code>PORT</code>, <code>SUPABASE_*</code>, lắp Dependency Injection rồi gọi ngay <code>jobStore.markStaleProcessingJobsFailed()</code> để tự động đánh dấu <code>failed</code> (<code>JOB_STALE_TIMEOUT</code>) cho các job bị kẹt ở <code>processing</code> quá 15 phút từ lần restart trước.
+            </p>
+          </div>
+        </div>
+
+        <div class="subsection" id="sec-2-2">
+          <h3>2.2. Luồng <code>POST /api/v1/docs/analyze</code> (Auth → Rate Limit → Zod → Idempotency → 202)</h3>
+          <div class="seq-container">
+            <div class="seq-steps">
+              <div class="seq-step"><span class="seq-idx">1</span><div class="seq-route">Client ➔ requireApiKey</div><div>So sánh <code>X-API-Key</code> bằng <code>crypto.timingSafeEqual</code> (sai trả <code>401 UNAUTHORIZED</code>).</div></div>
+              <div class="seq-step branch-err"><span class="seq-idx">2</span><div class="seq-route">Rate Limiter (rateLimit.ts)</div><div>Kiểm tra cửa sổ trượt (mặc định <code>120 req / 60s</code>). Vượt ngưỡng trả ngay <code>429 RATE_LIMITED</code> + header <code>Retry-After</code>.</div></div>
+              <div class="seq-step"><span class="seq-idx">3</span><div class="seq-route">Controller ➔ Zod Schema</div><div><code>analyzeRequestSchema.safeParse(req.body)</code> lọc URL GitHub, branch, SHA, <code>changed_files</code> (sai trả <code>400 INVALID_INPUT</code>).</div></div>
+              <div class="seq-step branch-info"><span class="seq-idx">4</span><div class="seq-route">Controller ➔ findReusableJob</div><div><strong>[Idempotency]</strong> Nếu trùng job đang <code>processing</code> hoặc trùng đúng <code>commit_sha</code> đã <code>done</code> ➔ trả ngay <code>202 Accepted</code> kèm <code>deduplicated: true</code>!</div></div>
+              <div class="seq-step"><span class="seq-idx">5</span><div class="seq-route">Controller ➔ SupabaseJobStore</div><div>Sinh <code>doc_job_&lt;ts&gt;_&lt;hex&gt;</code> và <code>await jobStore.create({ status: "processing" })</code> chống race-condition <code>404</code>.</div></div>
+              <div class="seq-step branch-ok"><span class="seq-idx">6</span><div class="seq-route">Controller ➔ FIFO Queue &amp; Client</div><div>Gọi <code>jobQueue.enqueue(jobId, payload)</code> (<strong>không await</strong>) và trả ngay <code>202 Accepted</code>.</div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="subsection" id="sec-2-3">
+          <h3>2.3. Hàng đợi FIFO &amp; 7 Chặng Ngầm (<code>TreeSitterJobQueue</code>)</h3>
+          <div class="pipeline-list">
+            <div class="stage-card stage-queue"><div class="stage-badge">Chặng 0 · FIFO</div><div class="stage-body"><h4>Hàng đợi giới hạn đồng thời (<code>drainQueue</code>)</h4><ul><li>Đẩy vào <code>pendingQueue</code>, chỉ chạy tối đa <code>MAX_CONCURRENT_JOBS = 2</code> job cùng lúc; job xong tự kích hoạt job kế tiếp trong <code>.finally()</code>.</li></ul></div></div>
+            <div class="stage-card"><div class="stage-badge">Chặng 1 · Git</div><div class="stage-body"><h4>Shallow Clone an toàn (<code>gitClient.ts</code>)</h4><ul><li>Chặn <code>..</code> trên raw URL, clone <code>--depth 1</code> kèm <code>-c core.symlinks=false</code>, chốt <code>resolvedCommitSha = cloned.commitSha</code>.</li></ul></div></div>
+            <div class="stage-card"><div class="stage-badge">Chặng 2 · AST</div><div class="stage-body"><h4>Tree-sitter + Cyclomatic Complexity + PageRank</h4><ul><li>5 Adapter (TS, Python, Java, C#, Generic), tính <code>cyclomatic_complexity</code> (<code>complexity.ts</code>) và <code>PageRank</code> (<code>graphMetrics.ts</code>).</li></ul></div></div>
+            <div class="stage-card"><div class="stage-badge">Chặng 3 · Grouping</div><div class="stage-body"><h4>Chấm điểm PageRank+CC, Cắt Batch &amp; Round-Robin</h4><ul><li>Điểm ưu tiên = <code>PageRank*4 + extIn*3 + extOut*1.5 + extraBranches*2 + branchingFns</code>; cắt batch <code>&le; 60</code> node và chọn vòng Round-Robin.</li></ul></div></div>
+            <div class="stage-card stage-loop"><div class="stage-badge">Chặng 4 · AI v3</div><div class="stage-body"><h4>AI Harness v3 (3 Tools + Self-Check &le; 3)</h4><ul><li>Nghỉ <code>interDocDelayMs</code> chống 429; <code>codeMapOnly: true</code> + đọc batch <code>node_ids</code> + vòng tự sửa lỗi Verifier.</li></ul></div></div>
+            <div class="stage-card stage-loop"><div class="stage-badge">Chặng 5 · Bottom-Up</div><div class="stage-body"><h4>Map-Reduce + Bottom-Up Overview AI sống</h4><ul><li><code>mergeMultiPartModuleDocs</code> gộp các phần cùng module; gọi trực tiếp <code>generateOverviewDocumentWithSelfCheck</code> (<code>maxRetries = 3</code>) sinh <code>overview.md</code> (tự fallback tĩnh nếu lỗi).</li></ul></div></div>
+            <div class="stage-card stage-save"><div class="stage-badge">Chặng 6 · Persist</div><div class="stage-body"><h4>Lưu Kép + Tech Stack + Supabase</h4><ul><li>Ghi <code>result.json</code> &amp; <code>metrics.json</code> (kèm <code>overview_mode</code>, <code>primary_language</code>, <code>languages</code>, <code>frameworks</code> cho CLI preview) rồi <code>jobStore.update(..., { status: "done" })</code>.</li></ul></div></div>
+            <div class="stage-card stage-catch"><div class="stage-badge">Chặng 7 · Cleanup</div><div class="stage-body"><h4>Bắt lỗi &amp; Xóa Repo tạm</h4><ul><li><code>catch</code> ghi <code>status: "failed"</code> không làm sập server; <code>finally</code> luôn xóa <code>data/repos/&lt;job_id&gt;</code>.</li></ul></div></div>
+          </div>
+        </div>
+
+        <div class="subsection" id="sec-2-4">
+          <h3>2.4. 6 Lớp Phòng thủ Bảo mật (Defense-in-Depth)</h3>
+          <div class="shield-grid">
+            <div class="shield-card"><span class="shield-num">LỚP 1</span><h4>Express Hardening</h4><p>Giới hạn body <code>1mb</code>, ẩn <code>X-Powered-By</code>, bắt riêng <code>SyntaxError</code> trả <code>400 INVALID_INPUT</code>.</p></div>
+            <div class="shield-card"><span class="shield-num">LỚP 2</span><h4>X-API-Key Timing-Safe</h4><p>So sánh <code>Buffer</code> độ dài + <code>crypto.timingSafeEqual</code> tại <code>auth.ts</code>.</p></div>
+            <div class="shield-card"><span class="shield-num">LỚP 3</span><h4>Sliding-Window Rate Limit</h4><p>Chặn spam theo <code>X-API-Key</code> (<code>120 req/60s</code>), trả <code>429 RATE_LIMITED</code> + <code>Retry-After</code>.</p></div>
+            <div class="shield-card"><span class="shield-num">LỚP 4</span><h4>Anti-SSRF &amp; Symlink Escape</h4><p>Chặn <code>..</code> trước <code>new URL()</code>, chỉ nhận <code>https://github.com/&lt;owner&gt;/&lt;repo&gt;</code>, clone qua <code>execFile</code> kèm <code>-c core.symlinks=false</code>.</p></div>
+            <div class="shield-card"><span class="shield-num">LỚP 5</span><h4>Anti-Path Traversal 4 Lớp</h4><p>Kiểm tra regex + <code>path.resolve</code> ở <code>schemas.ts</code>, <code>scanner.ts</code>, <code>fileStorage.ts</code> và <code>readSource.ts</code>.</p></div>
+            <div class="shield-card"><span class="shield-num">LỚP 6</span><h4>Secret Hygiene, RLS &amp; Recovery</h4><p>Che log thành <code>[REDACTED]</code>, bật RLS trên <code>public.doc_jobs</code> và tự dọn job treo <code>JOB_STALE_TIMEOUT</code>.</p></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="doc-section" id="sec-3">
+        <div class="section-header"><span class="section-num">3</span><h2>Từ điển Giải thích Chi tiết Từng File &amp; Hàm</h2></div>
+        <div class="filter-bar">
+          <button class="filter-chip active" data-filter="all" type="button">Tất cả</button>
+          <button class="filter-chip" data-filter="entry" type="button">Entry</button>
+          <button class="filter-chip" data-filter="api" type="button">HTTP API &amp; Security</button>
+          <button class="filter-chip" data-filter="queue" type="button">Job Queue</button>
+          <button class="filter-chip" data-filter="storage" type="button">Storage</button>
+          <button class="filter-chip" data-filter="utils" type="button">Utils</button>
+        </div>
+        <div id="emptySearchMsg" class="empty-search">Không tìm thấy hàm hoặc file nào khớp từ khóa.</div>
+
+        <div class="file-block filter-target" data-category="entry" id="file-index">
+          <div class="file-block-header"><h3>3.1. <a href="../../src/index.ts"><code>src/index.ts</code></a></h3><span class="badge badge-lines">107 dòng</span></div>
+          <div class="table-wrap" style="margin-bottom:0;"><table><thead><tr><th>Hàm</th><th>Dòng</th><th>Nhiệm vụ chi tiết</th></tr></thead><tbody>
+            <tr><td><strong><code>createApp</code></strong></td><td><span class="badge badge-lines">14–58</span></td><td>Khởi tạo Express, gắn JSON limit <code>1mb</code>, router <code>/api/v1/docs</code>, <code>404</code> handler và <code>errorHandler</code> (32–54).</td></tr>
+            <tr><td><strong><code>startServer</code></strong></td><td><span class="badge badge-lines">60–92</span></td><td>Fail-fast kiểm tra <code>API_KEY</code>/<code>PORT</code>, lắp DI, chạy <code>markStaleProcessingJobsFailed()</code> (83–87) và mở cổng HTTP.</td></tr>
+          </tbody></table></div>
+        </div>
+
+        <div class="file-block filter-target" data-category="api" id="file-auth-rl">
+          <div class="file-block-header"><h3>3.2. <a href="../../src/api/auth.ts"><code>auth.ts</code></a> &amp; <a href="../../src/api/rateLimit.ts"><code>rateLimit.ts</code></a></h3><span class="badge badge-lines">46 + 73 dòng</span></div>
+          <div class="table-wrap" style="margin-bottom:0;"><table><thead><tr><th>Hàm</th><th>File &amp; Dòng</th><th>Nhiệm vụ chi tiết</th></tr></thead><tbody>
+            <tr><td><strong><code>requireApiKey</code></strong></td><td><code>auth.ts</code> <span class="badge badge-lines">10–46</span></td><td>So sánh <code>X-API-Key</code> với <code>process.env.API_KEY</code> bằng <code>crypto.timingSafeEqual</code>; sai trả <code>401</code>.</td></tr>
+            <tr><td><strong><code>createApiKeyRateLimiter</code></strong></td><td><code>rateLimit.ts</code> <span class="badge badge-lines">20–73</span></td><td>Giới hạn cửa sổ trượt theo <code>X-API-Key</code> (<code>API_RATE_LIMIT_MAX=120</code>, <code>WINDOW_MS=60000</code>); vượt ngưỡng trả <code>429 RATE_LIMITED</code> + <code>Retry-After</code>.</td></tr>
+          </tbody></table></div>
+        </div>
+
+        <div class="file-block filter-target" data-category="api" id="file-api-core">
+          <div class="file-block-header"><h3>3.3. <a href="../../src/api/schemas.ts"><code>schemas.ts</code></a> · <a href="../../src/api/routes.ts"><code>routes.ts</code></a> · <a href="../../src/api/controller.ts"><code>controller.ts</code></a></h3><span class="badge badge-lines">280 dòng</span></div>
+          <div class="table-wrap" style="margin-bottom:0;"><table><thead><tr><th>Hàm</th><th>File &amp; Dòng</th><th>Nhiệm vụ chi tiết</th></tr></thead><tbody>
+            <tr><td><strong><code>isSafeRelativeFilePath</code> &amp; <code>analyzeRequestSchema</code></strong></td><td><code>schemas.ts</code> <span class="badge badge-lines">10–79</span></td><td>Validate body <code>POST /analyze</code>, chặn SSRF, <code>..</code> và chuẩn hóa giá trị mặc định.</td></tr>
+            <tr><td><strong><code>createDocsRouter</code></strong></td><td><code>routes.ts</code> <span class="badge badge-lines">13–28</span></td><td>Gắn <code>requireApiKey</code> + <code>createApiKeyRateLimiter()</code> rồi khai báo <code>POST /analyze</code> &amp; <code>GET /jobs/:job_id</code>.</td></tr>
+            <tr><td><strong><code>generateJobId</code> &amp; <code>createDocsController</code></strong></td><td><code>controller.ts</code> <span class="badge badge-lines">11–170</span></td><td><code>analyzeRepo</code> (30–95) kiểm tra Idempotency (<code>findReusableJob</code> ➔ <code>deduplicated: true</code>), tạo job và enqueue không await; <code>getJobStatus</code> (104–164) trả <code>200</code>/<code>404</code>.</td></tr>
+          </tbody></table></div>
+        </div>
+
+        <div class="file-block filter-target" data-category="queue" id="file-jobqueue">
+          <div class="file-block-header"><h3>3.4. <a href="../../src/api/jobQueue.ts"><code>src/api/jobQueue.ts</code></a></h3><span class="badge badge-lines">1.147 dòng</span></div>
+          <div class="table-wrap" style="margin-bottom:0;"><table><thead><tr><th>Lớp / Hàm</th><th>Dòng</th><th>Nhiệm vụ chi tiết</th></tr></thead><tbody>
+            <tr><td><strong><code>MockJobQueue</code></strong></td><td><span class="badge badge-lines">53–165</span></td><td>Hàng đợi giả lập cho <code>npm run test:api</code>.</td></tr>
+            <tr><td><strong><code>splitBucketByMaxNodes</code></strong></td><td><span class="badge badge-lines">284–350</span></td><td>Cắt nhóm module thành các batch tối đa <code>60</code> node (<code>_part1</code>, <code>_part2</code>...).</td></tr>
+            <tr><td><strong><code>buildComplexityLookup</code> &amp; <code>computeModuleImportanceScore</code></strong></td><td><span class="badge badge-lines">353–431</span></td><td>Chấm điểm module bằng <strong>PageRank + Cross-Module Calls + AST Cyclomatic Complexity</strong>.</td></tr>
+            <tr><td><strong><code>groupFilesForDocumentation</code> &amp; <code>mergeMultiPartModuleDocs</code></strong></td><td><span class="badge badge-lines">433–603</span></td><td>Gom Feature/Folder, chọn lịch Round-Robin và gộp Map-Reduce các phần cùng module.</td></tr>
+            <tr><td><strong><code>TreeSitterJobQueue</code></strong> (<code>enqueue</code>, <code>drainQueue</code>, <code>processRealJob</code>)</td><td><span class="badge badge-lines">776–1147</span></td><td>Hàng đợi FIFO <code>maxConcurrency=2</code>, gọi AI Harness <code>v3</code>, nối sống <strong>Bottom-Up Overview AI</strong> (999–1036), lưu <code>result.json</code> + <code>metrics.json</code> (kèm Tech Stack) và dọn repo tạm.</td></tr>
+          </tbody></table></div>
+        </div>
+
+        <div class="file-block filter-target" data-category="storage" id="file-storage">
+          <div class="file-block-header"><h3>3.5. Tầng Lưu trữ Lai (<a href="../../src/storage/jobStore.ts"><code>jobStore.ts</code></a> · <a href="../../src/storage/fileStorage.ts"><code>fileStorage.ts</code></a> · <a href="../../src/storage/supabaseClient.ts"><code>supabaseClient.ts</code></a>)</h3><span class="badge badge-lines">312 dòng</span></div>
+          <div class="table-wrap" style="margin-bottom:0;"><table><thead><tr><th>Hàm / Phương thức</th><th>File &amp; Dòng</th><th>Nhiệm vụ chi tiết</th></tr></thead><tbody>
+            <tr><td><strong><code>saveJobResult</code> / <code>saveJobMetrics</code> / <code>readJobResult</code></strong></td><td><code>fileStorage.ts</code> <span class="badge badge-lines">29–74</span></td><td>Đọc/ghi <code>result.json</code> &amp; <code>metrics.json</code> chống Path Traversal 2 lớp.</td></tr>
+            <tr><td><strong><code>SupabaseJobStore.create</code> / <code>get</code> / <code>update</code></strong></td><td><code>jobStore.ts</code> <span class="badge badge-lines">33–126</span></td><td>CRUD bảng <code>doc_jobs</code>; <code>get()</code> tự Auto-Fallback sang Supabase khi mất file local.</td></tr>
+            <tr><td><strong><code>SupabaseJobStore.findReusableJob</code></strong></td><td><code>jobStore.ts</code> <span class="badge badge-lines">133–178</span></td><td>Idempotency: tái sử dụng job đang chạy trùng hoặc job <code>done</code> trùng <code>commit_sha</code>.</td></tr>
+            <tr><td><strong><code>SupabaseJobStore.markStaleProcessingJobsFailed</code></strong></td><td><code>jobStore.ts</code> <span class="badge badge-lines">184–211</span></td><td>Tự đánh dấu <code>failed</code> (<code>JOB_STALE_TIMEOUT</code>) các job kẹt <code>processing</code> quá 15 phút.</td></tr>
+          </tbody></table></div>
+        </div>
+
+        <div class="file-block filter-target" data-category="utils" id="file-utils">
+          <div class="file-block-header"><h3>3.6. Tầng Tiện ích (<a href="../../src/utils/gitClient.ts"><code>gitClient.ts</code></a> · <a href="../../src/utils/logger.ts"><code>logger.ts</code></a> · <a href="../../src/utils/fileIO.ts"><code>fileIO.ts</code></a>)</h3><span class="badge badge-lines">250 dòng</span></div>
+          <div class="table-wrap" style="margin-bottom:0;"><table><thead><tr><th>Hàm</th><th>File &amp; Dòng</th><th>Nhiệm vụ chi tiết</th></tr></thead><tbody>
+            <tr><td><strong><code>parseSafeGithubRepoUrl</code></strong></td><td><code>gitClient.ts</code> <span class="badge badge-lines">27–58</span></td><td>Chặn <code>..</code> trên chuỗi thô trước <code>new URL()</code>; chỉ nhận <code>https://github.com/&lt;owner&gt;/&lt;repo&gt;</code>.</td></tr>
+            <tr><td><strong><code>isRemoteBranchNotFoundError</code> &amp; <code>cloneGithubRepository</code></strong></td><td><code>gitClient.ts</code> <span class="badge badge-lines">60–188</span></td><td>Clone nông <code>-c core.symlinks=false</code> qua <code>execFile</code>; chỉ fallback nhánh mặc định khi đúng lỗi thiếu nhánh.</td></tr>
+            <tr><td><strong><code>sanitizeMeta</code> &amp; <code>logger</code> / <code>fileIO</code></strong></td><td><code>logger.ts</code> / <code>fileIO.ts</code></td><td>Che bí mật log thành <code>[REDACTED]</code> và tiện ích đọc/ghi JSON.</td></tr>
+          </tbody></table></div>
+        </div>
+      </section>
+
+      <section class="doc-section" id="sec-4">
+        <div class="section-header"><span class="section-num">4</span><h2>Bảng Tra cứu Nhanh Mã Trạng thái HTTP &amp; Mã Lỗi</h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Endpoint</th><th>Tình huống</th><th>HTTP Status</th><th><code>status</code> / <code>error.code</code></th><th>File phát sinh</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Mọi <code>/api/v1/docs/*</code></strong></td><td>Thiếu hoặc sai <code>X-API-Key</code></td><td><span class="badge badge-401">401 Unauthorized</span></td><td><code>UNAUTHORIZED</code></td><td><code>auth.ts</code></td></tr>
+              <tr><td><strong>Mọi <code>/api/v1/docs/*</code></strong></td><td>Vượt hạn mức trượt (<code>120 req / 60s</code>)</td><td><span class="badge badge-429">429 Too Many Requests</span></td><td><code>RATE_LIMITED</code> (+ <code>Retry-After</code>)</td><td><code>rateLimit.ts</code></td></tr>
+              <tr><td><strong><code>POST /analyze</code></strong></td><td>JSON hỏng cú pháp / SSRF / Path Traversal</td><td><span class="badge badge-400">400 Bad Request</span></td><td><code>INVALID_INPUT</code></td><td><code>index.ts</code> · <code>schemas.ts</code></td></tr>
+              <tr><td><strong><code>POST /analyze</code></strong></td><td>Hợp lệ (mới hoặc tái sử dụng <code>deduplicated: true</code>)</td><td><span class="badge badge-202">202 Accepted</span></td><td><code>status = "processing"</code> (hoặc <code>"done"</code>)</td><td><code>controller.ts</code></td></tr>
+              <tr><td><strong><code>GET /jobs/:job_id</code></strong></td><td>Không tồn tại hoặc sai định dạng ID</td><td><span class="badge badge-404">404 Not Found</span></td><td><code>JOB_NOT_FOUND</code></td><td><code>controller.ts</code></td></tr>
+              <tr><td><strong><code>GET /jobs/:job_id</code></strong></td><td>Đang chờ FIFO hoặc đang chạy nền</td><td><span class="badge badge-200">200 OK</span></td><td><code>status = "processing"</code></td><td><code>controller.ts</code></td></tr>
+              <tr><td><strong><code>GET /jobs/:job_id</code></strong></td><td>Hoàn tất thành công</td><td><span class="badge badge-200">200 OK</span></td><td><code>status = "done"</code> (+ <code>code_map</code>, <code>documents</code>)</td><td><code>controller.ts</code></td></tr>
+              <tr><td><strong><code>GET /jobs/:job_id</code></strong></td><td>Lỗi chạy nền hoặc quá hạn stale timeout</td><td><span class="badge badge-200">200 OK</span></td><td><code>JOB_PROCESSING_FAILED</code> / <code>JOB_STALE_TIMEOUT</code></td><td><code>jobQueue.ts</code> · <code>jobStore.ts</code></td></tr>
+              <tr><td><strong>Khác</strong></td><td>Sai đường dẫn / Lỗi hệ thống</td><td><span class="badge badge-500">404 / 500</span></td><td><code>NOT_FOUND</code> / <code>INTERNAL_ERROR</code></td><td><code>index.ts</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const htmlEl = document.documentElement;
+      const themeBtn = document.getElementById("themeToggle");
+      const themeIcon = document.getElementById("themeIcon");
+      const themeLabel = document.getElementById("themeLabel");
+      function applyTheme(t) {
+        htmlEl.setAttribute("data-theme", t);
+        themeIcon.textContent = t === "dark" ? "☀️" : "🌙";
+        themeLabel.textContent = t === "dark" ? " Giao diện Sáng" : " Giao diện Tối";
+        try { localStorage.setItem("http_api_doc_theme", t); } catch (_) {}
+      }
+      try { const s = localStorage.getItem("http_api_doc_theme"); if (s) applyTheme(s); } catch (_) {}
+      themeBtn.addEventListener("click", () => applyTheme(htmlEl.getAttribute("data-theme") === "dark" ? "light" : "dark"));
+
+      const chips = Array.from(document.querySelectorAll(".filter-chip"));
+      const blocks = Array.from(document.querySelectorAll(".filter-target"));
+      const searchInput = document.getElementById("searchInput");
+      const emptyMsg = document.getElementById("emptySearchMsg");
+      let activeCat = "all";
+      function updateVis() {
+        const q = (searchInput.value || "").trim().toLowerCase();
+        let n = 0;
+        blocks.forEach((b) => {
+          const ok = (activeCat === "all" || b.getAttribute("data-category") === activeCat) && (!q || b.textContent.toLowerCase().includes(q));
+          b.classList.toggle("hidden-by-filter", !ok);
+          if (ok) n++;
+        });
+        emptyMsg.style.display = n === 0 ? "block" : "none";
+      }
+      chips.forEach((c) => c.addEventListener("click", () => {
+        chips.forEach((x) => x.classList.remove("active"));
+        c.classList.add("active");
+        activeCat = c.getAttribute("data-filter") || "all";
+        updateVis();
+      }));
+      searchInput.addEventListener("input", updateVis);
+
+      const tocLinks = Array.from(document.querySelectorAll(".toc-link"));
+      const targets = tocLinks.map((l) => document.getElementById(l.getAttribute("href").slice(1))).filter(Boolean);
+      function onScroll() {
+        let cur = targets[0] ? targets[0].id : "";
+        for (const t of targets) { if (t.getBoundingClientRect().top <= 110) cur = t.id; }
+        tocLinks.forEach((l) => l.classList.toggle("active", l.getAttribute("href") === "#" + cur));
+      }
+      window.addEventListener("scroll", onScroll, { passive: true });
+      onScroll();
+    })();
+  </script>
+</body>
+</html>

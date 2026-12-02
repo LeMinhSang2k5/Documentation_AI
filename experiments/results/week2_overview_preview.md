@@ -1,50 +1,65 @@
-# Tài liệu Kiến trúc Tổng quan Hệ thống TodoAppCloud
+# Kiến trúc tổng quan toàn hệ thống TodoAppCloud
 
 ## Thông tin tổng hợp (Bottom-Up — Tuần 2)
 - **Repository:** `https://github.com/LeMinhSang2k5/TodoAppCloud`
 - **Branch / Commit:** `master` / `58629bb`
-- **Provider / Model:** `gemini` / `gemini-flash-lite-latest`
+- **Provider / Model:** `gemini` / `gemini-4-hydrogen`
 - **Chế độ sinh:** AI Bottom-Up (thành công)
-- **Tổng token:** 3727
-- **Số liên kết liên Module (từ `code_map`):** 1
+- **Tổng token:** 4285
+- **Số liên kết liên Module (từ `code_map`):** 2
 
 ## Bảng đặc tả kiến trúc (`specs`)
 
 | Mục đặc tả | Nội dung chi tiết |
 | :--- | :--- |
-| Tổng quan hệ thống | TodoAppCloud là ứng dụng quản lý công việc trên nền tảng đám mây, cung cấp giao diện tương tác người dùng hiện đại giúp quản lý danh sách công việc (tasks) và cài đặt cá nhân (settings) đồng bộ qua API. |
-| Ngôn ngữ & Công nghệ | Dự án được xây dựng bằng JavaScript trên nền tảng React và Vite, kết hợp với các custom hook và fetch API chuẩn để giao tiếp hạ tầng backend. |
-| Các phân hệ / Module chính | Hệ thống bao gồm ba module cốt lõi: `src/api/client.js` chịu trách nhiệm truyền thông HTTP và quản lý token xác thực; `useSettings` quản lý cài đặt ứng dụng và thông tin tài khoản; `useTasks` thực hiện các thao tác CRUD danh sách công việc. |
-| Luồng tương tác liên Module | Module giao diện (như hook `useSettings`) tương tác trực tiếp với tầng API client (`src/api/client.js`) để thực hiện các yêu cầu mạng được bảo vệ bởi mã thông báo xác thực. |
-| Điểm vào & Luồng dữ liệu chính | Ứng dụng khởi chạy qua React frontend, kích hoạt các custom hook khi người dùng đã được xác thực, thực hiện gọi hàm `request` trong `src/api/client.js` kèm theo token từ `localStorage` để đồng bộ dữ liệu. |
+| Tổng quan hệ thống | TodoAppCloud là ứng dụng quản lý công việc và tài khoản cá nhân trên nền tảng web, cung cấp các tính năng quản lý danh sách công việc, cấu hình giao diện, tài khoản và hỗ trợ sao lưu dữ liệu. |
+| Ngôn ngữ & Công nghệ | Hệ thống được phát triển bằng ngôn ngữ JavaScript, sử dụng các công nghệ frontend hiện đại bao gồm React, Vite và giao tiếp HTTP thông qua chuẩn `fetch`. |
+| Các phân hệ / Module chính | Bao gồm module API client (`src/api/client.js`) phụ trách giao tiếp HTTP và xác thực, cùng hai Custom React Hook là `useTasks` và `useSettings` quản lý nghiệp vụ công việc và cấu hình. |
+| Luồng tương tác liên Module | Các hook nghiệp vụ (`useTasks` và `useSettings`) đóng vai trò là tầng trung gian gọi trực tiếp đến các phương thức HTTP tiện ích từ module `src/api/client.js` để đồng bộ dữ liệu với server. |
+| Điểm vào & Luồng dữ liệu chính | Dữ liệu được khởi tạo và tải tự động khi người dùng xác thực thông qua vòng đời component React, đi qua các hook quản lý trạng thái, gọi `request` tới API server và lưu trữ token trong `localStorage`. |
 
 ## Tổng quan
-TodoAppCloud là một ứng dụng quản lý công việc chạy trên trình duyệt web, được phát triển nhằm cung cấp trải nghiệm quản lý công việc và cài đặt cá nhân trực tuyến một cách mượt mà và bảo mật. Dự án áp dụng mô hình phát triển hiện đại dựa trên React và Vite, tách biệt rõ ràng giữa tầng giao diện, quản lý trạng thái (custom hooks) và tầng kết nối mạng (API client).
+
+Dự án TodoAppCloud được xây dựng trên nền tảng React và Vite, cung cấp một kiến trúc ứng dụng phía client gọn gàng, tách biệt rõ ràng giữa tầng giao tiếp hạ tầng mạng (`src/api/client.js`) và tầng quản lý trạng thái nghiệp vụ (các custom hook `useTasks` và `useSettings`).
 
 ## Kiến trúc phân hệ
-Hệ thống được tổ chức thành các phân hệ chính sau:
-- **Tầng API Client (`src/api/client.js`)**: Cung cấp các tiện ích giao tiếp HTTP bằng `fetch`, quản lý mã thông báo xác thực qua `localStorage` với các hàm `getToken`, `saveAuth`, `clearAuth`, và `loadSavedAuth`.
-- **Phân hệ Quản lý Cài đặt (`useSettings`)**: Cung cấp custom hook quản lý toàn bộ trạng thái cài đặt và thông tin tài khoản người dùng, phụ thuộc vào tầng API client để đồng bộ dữ liệu.
-- **Phân hệ Quản lý Công việc (`useTasks`)**: Cung cấp custom hook thực hiện các thao tác CRUD cho danh sách công việc, bao gồm thêm mới, cập nhật trạng thái, sửa và xóa task.
+
+- **Tầng API Client (`src/api/client.js`)**: Đảm nhận việc thiết lập kết nối HTTP, tự động chèn token xác thực từ `localStorage` thông qua `getToken`, cung cấp các phương thức `api.get`, `api.post`, `api.patch`, `api.delete` và quản lý phiên đăng nhập với `saveAuth`, `clearAuth`.
+- **Phân hệ Quản lý Công việc (`useTasks`)**: Quản lý toàn bộ vòng đời của task, giao tiếp với các API tương ứng để thực hiện việc tải, thêm, sửa, xóa và thay đổi trạng thái công việc.
+- **Phân hệ Quản lý Cấu hình & Tài khoản (`useSettings`)**: Xử lý việc tải và lưu cấu hình cá nhân, chế độ hiển thị giao diện, thông tin tài khoản và hỗ trợ xuất file sao lưu dữ liệu.
 
 ## Luồng tương tác chính
-Luồng dữ liệu trong hệ thống bắt đầu từ các React component gọi đến các custom hook (`useSettings`, `useTasks`). Khi cần trao đổi dữ liệu với máy chủ, các hook này sẽ sử dụng module `src/api/client.js`. Module client tự động đính kèm thông tin xác thực được lưu trữ trong trình duyệt vào các yêu cầu HTTP, đảm bảo tính bảo mật và nhất quán cho toàn bộ ứng dụng.
+
+Các phân hệ nghiệp vụ (`useTasks`, `useSettings`) phụ thuộc trực tiếp vào module client để thực hiện các truy vấn bất đồng bộ đến backend. Khi người dùng thực hiện các thao tác trên giao diện, các hàm tương ứng trong hook sẽ kích hoạt yêu cầu HTTP thông qua tầng client, đồng thời xử lý trạng thái loading, bắt lỗi và cập nhật state cục bộ của ứng dụng.
 
 ## Sơ đồ kiến trúc liên Module
 
-- **Kiểm tra trực quan:** [Mở trên mermaid.live](https://mermaid.live/edit#pako:eNqNzDFrAkEQhuG_Mnz1qdheIQhaBBRCtHNEht1RV_fudHeWENT_LqIS0qWbeeF7LnCdV9TYxu7b7SUZzb64JSKab7KahXaXV4ySdfH6GGvq9UZXxpCcxJgZV5pvXAza2oqRkxvIKQyeoX94DN6iST6-uOXj_LXGnx-U9Fw0239AVGg0NRI8alwYttdGGTXD61ZKNMYNFaRYt_hpHWpLRSuUkxfTSZBdkuZvnPpgXXq22x0R5WBf)
+- **Kiểm tra trực quan:** [Mở trên mermaid.live](https://mermaid.live/edit#pako:eNqNjj0PgjAQQP9KczPIoguDk266iJs15tIeUC0fKdcYA_x3axCNm9vdy7uX60E1miCF3DZ3VaJjsTvIWoj9xXd0xO7WnSTMo4SziOP1IGElFFobwBBMZQ3VHLzOqQRbk0xgcX0dfGIZMZu6ePfm7Ztc_p2ECCpyFRodHu8lcEkVSUglaMrRW5YwBgc9N9mjVpCy8xSBbzUybQwWDqtfuNWGGzex8QmVhWAq)
 
 ```mermaid
 flowchart LR
-    M_settings["useSettings"] -->|"1 calls"| M_client["src/api/client.js"]
-    M_tasks["useTasks"] -->|"API requests"| M_client["src/api/client.js"]
+  M_useTasks["useTasks"] -->|"5 calls"| M_client["src/api/client.js"]
+  M_useSettings["useSettings"] -->|"4 calls"| M_client["src/api/client.js"]
 ```
 
 ## Danh sách `source_node_ids` đại diện
 - `fn_src_hooks_use_settings_use_settings`
+- `fn_src_hooks_use_settings_use_settings_reload`
+- `fn_src_hooks_use_settings_use_settings_save_settings`
+- `fn_src_hooks_use_settings_use_settings_save_account`
+- `fn_src_hooks_use_settings_use_settings_export_backup`
 - `fn_src_api_client_get_token`
 - `fn_src_api_client_request`
+- `fn_src_api_client_api_get`
+- `fn_src_api_client_api_post`
+- `fn_src_api_client_api_patch`
+- `fn_src_api_client_api_delete`
 - `fn_src_api_client_save_auth`
 - `fn_src_api_client_clear_auth`
 - `fn_src_api_client_load_saved_auth`
 - `fn_src_hooks_use_tasks_use_tasks`
+- `fn_src_hooks_use_tasks_use_tasks_reload`
+- `fn_src_hooks_use_tasks_use_tasks_add_task`
+- `fn_src_hooks_use_tasks_use_tasks_toggle_task`
+- `fn_src_hooks_use_tasks_use_tasks_update_task`
+- `fn_src_hooks_use_tasks_use_tasks_delete_task`

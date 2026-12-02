@@ -8,12 +8,18 @@
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "verify:prepush": "npm run typecheck && npm run test:harness && tsx --test tests/parser-hardening.test.ts && npm run test:coverage",
     "test:api": "tsx tests/run-verify.ts",
     "test:harness": "tsx --test tests/ai-harness.test.ts",
     "parse:sample": "tsx tests/sample-parse.ts",
     "week1:survey": "tsx experiments/week1/runWeek1Survey.ts",
     "week1:sample-json": "tsx experiments/week1/exportSampleFor2_2.ts",
     "week3:benchmark": "tsx experiments/week3/benchmarkVersions.ts",
+    "benchmark:prompts": "tsx experiments/benchmark-v1-v2-v3.ts --mock",
+    "docs:pdf": "node .agents/skills/doc-pdf-exporter/scripts/export-pdf.mjs",
     "preview": "tsx src/modules/cli/index.ts"
   },
   "dependencies": {
@@ -31,7 +37,11 @@
   "devDependencies": {
     "@types/express": "^4.17.21",
     "@types/node": "^22.13.0",
+    "@types/supertest": "^7.2.1",
+    "@vitest/coverage-v8": "^5.1.2",
+    "supertest": "^7.3.2",
     "tsx": "^4.19.3",
-    "typescript": "^5.7.3"
+    "typescript": "^5.7.3",
+    "vitest": "^5.1.2"
   }
 }

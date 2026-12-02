@@ -1,6 +1,7 @@
 import { resolveGrammarForFile, type SupportedGrammar } from "../core.js";
 import { csharpAdapter } from "./csharp.js";
 import { createGenericAdapter } from "./generic.js";
+import { javaAdapter } from "./java.js";
 import { pythonAdapter } from "./python.js";
 import type { LanguageAdapter } from "./types.js";
 import { typescriptAdapter } from "./typescript.js";
@@ -11,7 +12,7 @@ const ADAPTER_BY_GRAMMAR: Record<SupportedGrammar, LanguageAdapter> = {
   javascript: typescriptAdapter,
   python: pythonAdapter,
   c_sharp: csharpAdapter,
-  java: createGenericAdapter("java"),
+  java: javaAdapter,
   go: createGenericAdapter("go"),
   php: createGenericAdapter("php"),
   rust: createGenericAdapter("rust"),

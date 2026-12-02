@@ -18,7 +18,7 @@ export {
   kiem_tra_cu_phap_so_do_chuan,
   stripMarkdownFence,
 } from "./tools/checkMermaid.js";
-export { doc_ma_nguon_ham } from "./tools/readSource.js";
+export { doc_ma_nguon_ham, doc_nhieu_ma_nguon_ham } from "./tools/readSource.js";
 export {
   xem_ham_lien_quan,
   type RelatedFunctionsResult,

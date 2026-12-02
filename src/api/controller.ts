@@ -27,6 +27,25 @@ export function createDocsController(jobStore: JobStore, jobQueue: JobQueue) {
       }
 
       const payload = parsed.data;
+
+      // Idempotency: tái sử dụng job đang chạy trùng hoặc job đã hoàn tất trùng đúng commit_sha
+      if (jobStore.findReusableJob) {
+        const reusable = await jobStore.findReusableJob({
+          repo_url: payload.repo_url,
+          branch: payload.branch,
+          commit_sha: payload.commit_sha,
+          changed_files: payload.changed_files,
+        });
+        if (reusable) {
+          res.status(202).json({
+            job_id: reusable.job_id,
+            status: reusable.status,
+            deduplicated: true,
+          });
+          return;
+        }
+      }
+
       const jobId = generateJobId();
 
       await jobStore.create({

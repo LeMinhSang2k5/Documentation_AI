@@ -70,6 +70,13 @@ function startServer(): void {
 
   const app = createApp(jobStore, jobQueue);
 
+  // Tự động dọn các job bị treo `processing` từ lần chạy trước (nếu server restart giữa chừng)
+  void jobStore.markStaleProcessingJobsFailed().catch((err) => {
+    logger.warn("Stale job recovery check skipped", {
+      reason: err instanceof Error ? err.message : String(err),
+    });
+  });
+
   app.listen(port, () => {
     logger.info("Code Documentation Generator HTTP API started", { port });
   });

@@ -154,9 +154,55 @@ function unwrapFunctionValue(valueNode: Node | null): Node | null {
   return null;
 }
 
+function extractTsLocalVarTypes(bodyNode: Node): Map<string, string> {
+  const varTypes = new Map<string, string>();
+  const stack: Node[] = [bodyNode];
+
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) continue;
+
+    if (current.type === "variable_declarator") {
+      const nameNode = current.childForFieldName("name");
+      const valueNode = current.childForFieldName("value");
+      const typeNode = current.childForFieldName("type");
+
+      if (nameNode?.type === "identifier") {
+        // 1. Khai báo kiểu tường minh: `const svc: AuthService = ...`
+        if (typeNode) {
+          const typeId = typeNode.namedChildren.find(
+            (c): c is Node =>
+              c !== null && (c.type === "type_identifier" || c.type === "generic_type")
+          );
+          const rawType = typeId?.text.replace(/<.*>/g, "").trim();
+          if (rawType && /^[A-Z][A-Za-z0-9_]*$/.test(rawType)) {
+            varTypes.set(nameNode.text, rawType);
+          }
+        }
+        // 2. Suy luận kiểu từ hàm khởi tạo: `const svc = new AuthService(...)`
+        if (!varTypes.has(nameNode.text) && valueNode?.type === "new_expression") {
+          const ctorName = formatCallee(valueNode.childForFieldName("constructor"));
+          if (ctorName && /^[A-Z][A-Za-z0-9_]*$/.test(ctorName)) {
+            varTypes.set(nameNode.text, ctorName);
+          }
+        }
+      }
+    }
+
+    const children = current.namedChildren;
+    for (let i = children.length - 1; i >= 0; i -= 1) {
+      const child = children[i];
+      if (child) stack.push(child);
+    }
+  }
+
+  return varTypes;
+}
+
 function extractRawCalls(bodyNode: Node | null, skipNestedNamedFunctions: boolean): string[] {
   if (!bodyNode) return [];
 
+  const localVarTypes = extractTsLocalVarTypes(bodyNode);
   const calls = new Set<string>();
   const stack: Node[] = [bodyNode];
 
@@ -185,6 +231,15 @@ function extractRawCalls(bodyNode: Node | null, skipNestedNamedFunctions: boolea
       const callee = formatCallee(current.childForFieldName("function"));
       if (callee) {
         calls.add(callee);
+        const dotIdx = callee.indexOf(".");
+        if (dotIdx > 0) {
+          const receiver = callee.slice(0, dotIdx);
+          const rest = callee.slice(dotIdx + 1);
+          const resolvedClass = localVarTypes.get(receiver);
+          if (resolvedClass && rest) {
+            calls.add(`${resolvedClass}.${rest}`);
+          }
+        }
       }
     } else if (current.type === "new_expression") {
       const ctor = formatCallee(current.childForFieldName("constructor"));

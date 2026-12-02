@@ -63,6 +63,7 @@ export interface SelfCheckGenerationResult {
   document: DocItem;
   attemptsUsed: number;
   initialMermaidValid: boolean;
+  initialVerification?: VerificationResult;
   finalVerification: VerificationResult;
   totalTokens: number;
   toolCallsCount: number;

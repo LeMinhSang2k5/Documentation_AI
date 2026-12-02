@@ -1,23 +1,28 @@
 import type { FunctionDeclaration } from "@google/genai";
 import type { ToolExecutionContext } from "../harnessTypes.js";
 import { kiem_tra_cu_phap_so_do_chuan } from "./checkMermaid.js";
-import { doc_ma_nguon_ham } from "./readSource.js";
+import { doc_ma_nguon_ham, doc_nhieu_ma_nguon_ham } from "./readSource.js";
 import { xem_ham_lien_quan } from "./relatedFunctions.js";
 
 export const HARNESS_TOOL_SCHEMAS = [
   {
     name: "doc_ma_nguon_ham",
     description:
-      "Đọc nội dung mã nguồn thực tế (từ start_line đến end_line) của một hàm hoặc lớp bất kỳ trong dự án dựa theo node_id trong code_map. Hãy gọi công cụ này khi cần xem chi tiết tham số, logic bên trong hàm hoặc tra cứu hàm nằm ở file khác.",
+      "Đọc nội dung mã nguồn thực tế (từ start_line đến end_line) của một hoặc nhiều hàm/lớp trong dự án dựa theo node_id trong code_map. Ưu tiên truyền mảng node_ids để đọc gộp các hàm nghiệp vụ chính trong 1 lượt duy nhất (tránh gọi lẻ nhiều lượt); vẫn hỗ trợ node_id đơn lẻ.",
     parametersJsonSchema: {
       type: "object",
       properties: {
         node_id: {
           type: "string",
-          description: "Mã node_id chính xác của hàm/lớp trong code_map",
+          description: "Mã node_id đơn lẻ của một hàm/lớp trong code_map",
+        },
+        node_ids: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Danh sách các node_id cần đọc gộp trong cùng 1 lượt (ưu tiên dùng khi cần đọc từ 2 hàm trở lên, tối đa 25 hàm/lượt)",
         },
       },
-      required: ["node_id"],
       additionalProperties: false,
     },
   },
@@ -80,9 +85,46 @@ export async function executeHarnessTool(
 ): Promise<Record<string, unknown>> {
   switch (toolName) {
     case "doc_ma_nguon_ham": {
+      // Hỗ trợ đọc gộp nhiều node_id trong 1 lượt gọi để tiết kiệm token multi-turn
+      if (Array.isArray(args.node_ids) && args.node_ids.length > 0) {
+        const rawIds = args.node_ids
+          .filter((item): item is string => typeof item === "string")
+          .map((item) => item.trim())
+          .filter((item) => item.length > 0);
+        if (rawIds.length === 0) {
+          return { found: false, error: "Mảng node_ids không chứa chuỗi hợp lệ." };
+        }
+        if (!ctx.repoDir) {
+          const blocks: string[] = [];
+          const missingIds: string[] = [];
+          let foundCount = 0;
+          for (const id of Array.from(new Set(rawIds)).slice(0, 25)) {
+            const node = ctx.codeMap.find((item) => item.node_id === id);
+            if (node) {
+              foundCount++;
+              blocks.push(
+                `// Symbol: ${node.name} (${node.file_path}:${node.start_line}-${node.end_line})\n// Calls: ${node.calls.join(", ") || "none"}`
+              );
+            } else {
+              missingIds.push(id);
+            }
+          }
+          return {
+            found: foundCount > 0,
+            found_count: foundCount,
+            missing_node_ids: missingIds,
+            content:
+              blocks.length > 0
+                ? blocks.join("\n\n---\n\n")
+                : "Không tìm thấy node_id nào trong code_map.",
+          };
+        }
+        return doc_nhieu_ma_nguon_ham(rawIds, ctx.codeMap, ctx.repoDir);
+      }
+
       const nodeId = typeof args.node_id === "string" ? args.node_id.trim() : "";
       if (!nodeId) {
-        return { found: false, error: "Thiếu tham số node_id kiểu chuỗi." };
+        return { found: false, error: "Thiếu tham số node_id hoặc node_ids." };
       }
       if (!ctx.repoDir) {
         const node = ctx.codeMap.find((item) => item.node_id === nodeId);

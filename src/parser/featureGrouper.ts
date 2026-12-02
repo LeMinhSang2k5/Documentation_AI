@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { CodeMapNode, ParsedFile } from "../types/index.js";
+import { computeCallGraphPageRank, findFileConnectedComponents } from "./graphMetrics.js";
 
 /**
  * Các hậu tố vai trò kiến trúc phổ quát (không phụ thuộc 1 framework cụ thể)
@@ -166,10 +167,12 @@ function toFeatureTitle(stem: string): string {
 }
 
 /**
- * Gom file theo **Chức năng nghiệp vụ (Feature Module)** kết hợp 2 tín hiệu không hardcode framework:
+ * Gom file theo **Chức năng nghiệp vụ (Feature Module)** kết hợp 3 tín hiệu không hardcode framework:
  * 1. Domain stem chung giữa các tầng (Controller + Service + Repository + Model + Frontend Page/Hook/Context).
- * 2. Đồ thị gọi hàm (`code_map.calls`): file lẻ chưa có cụm sẽ tự gắn vào Feature Module mà nó gọi / được gọi nhiều nhất.
- * 3. Các file hạ tầng độc lập còn lại rơi về thư mục gốc qua `fallbackFolderKey`.
+ * 2. Đồ thị gọi hàm (`code_map.calls`): file lẻ liên kết trực tiếp với Feature đã xác nhận sẽ tự gắn vào Feature mạnh nhất.
+ * 3. Phân cụm đồ thị liên thông (**Connected Components**): các file còn lại dù khác Domain Stem nhưng gọi nhau chặt chẽ
+ *    trên `code_map` vẫn được gom chung thành 1 cụm chức năng nghiệp vụ (đặt tên theo file có PageRank/độ trung tâm cao nhất).
+ * 4. Các file hạ tầng độc lập còn lại rơi về thư mục gốc qua `fallbackFolderKey`.
  */
 export function groupFilesByBusinessFeature(
   parsedFiles: ParsedFile[],
@@ -179,8 +182,10 @@ export function groupFilesByBusinessFeature(
   // Bước 1: Nhóm sơ bộ theo domain stem
   const stemToFiles = new Map<string, ParsedFile[]>();
   const fileToStem = new Map<string, string | null>();
+  const fileByPath = new Map<string, ParsedFile>();
 
   for (const file of parsedFiles) {
+    fileByPath.set(file.file_path, file);
     const stem = extractDomainStem(file.file_path);
     fileToStem.set(file.file_path, stem);
     if (stem) {
@@ -190,18 +195,20 @@ export function groupFilesByBusinessFeature(
     }
   }
 
-  // Chỉ công nhận Feature Cluster khi có >= 2 file cùng domain (ví dụ AuthController + AuthService)
+  // Chỉ công nhận Feature Cluster từ Domain Stem khi có >= 2 file cùng domain
   const confirmedFeatureByFile = new Map<string, string>();
+  const usedLabels = new Set<string>();
   for (const [stem, files] of stemToFiles.entries()) {
     if (files.length >= 2) {
       const featureLabel = `Feature: ${toFeatureTitle(stem)}`;
+      usedLabels.add(featureLabel);
       for (const f of files) {
         confirmedFeatureByFile.set(f.file_path, featureLabel);
       }
     }
   }
 
-  // Bước 2: Xây đồ thị file-to-file từ `code_map.calls` để gắn các file liên quan vào đúng Feature
+  // Bước 2: Xây đồ thị file-to-file từ `code_map.calls` để gắn các file liên quan trực tiếp vào Feature đã có
   const nodeIdToFile = new Map<string, string>();
   for (const node of codeMap) {
     nodeIdToFile.set(node.node_id, node.file_path);
@@ -225,42 +232,107 @@ export function groupFilesByBusinessFeature(
     }
   }
 
-  // Gắn file chưa có Feature vào Feature mà nó liên kết gọi hàm mạnh nhất (nếu có)
-  const buckets = new Map<string, ParsedFile[]>();
-  for (const file of parsedFiles) {
-    let assignedKey = confirmedFeatureByFile.get(file.file_path);
+  const assignedFeatureByFile = new Map<string, string>(confirmedFeatureByFile);
+  const unassignedFiles: ParsedFile[] = [];
 
-    if (!assignedKey) {
-      const neighbors = fileNeighbors.get(file.file_path);
-      if (neighbors) {
-        const featureWeights = new Map<string, number>();
-        for (const [neighborFile, weight] of neighbors.entries()) {
-          const neighborFeature = confirmedFeatureByFile.get(neighborFile);
-          if (neighborFeature) {
-            featureWeights.set(
-              neighborFeature,
-              (featureWeights.get(neighborFeature) ?? 0) + weight
-            );
-          }
+  for (const file of parsedFiles) {
+    if (assignedFeatureByFile.has(file.file_path)) continue;
+
+    const neighbors = fileNeighbors.get(file.file_path);
+    let assignedKey: string | null = null;
+
+    if (neighbors) {
+      const featureWeights = new Map<string, number>();
+      for (const [neighborFile, weight] of neighbors.entries()) {
+        const neighborFeature = confirmedFeatureByFile.get(neighborFile);
+        if (neighborFeature) {
+          featureWeights.set(
+            neighborFeature,
+            (featureWeights.get(neighborFeature) ?? 0) + weight
+          );
         }
-        let bestFeature: string | null = null;
-        let bestWeight = 0;
-        for (const [feat, w] of featureWeights.entries()) {
-          if (w > bestWeight) {
-            bestWeight = w;
-            bestFeature = feat;
-          }
-        }
-        if (bestFeature && bestWeight >= 1) {
-          assignedKey = bestFeature;
-        }
+      }
+
+      // Bỏ qua nếu file là tiện ích dùng chung nối đều tới >= 3 Feature khác nhau
+      const sortedFeatures = [...featureWeights.entries()].sort((a, b) => b[1] - a[1]);
+      const top = sortedFeatures[0];
+      const isSharedCrossFeatureHub =
+        sortedFeatures.length >= 3 &&
+        top !== undefined &&
+        sortedFeatures[2] !== undefined &&
+        top[1] === sortedFeatures[2][1];
+
+      if (top && top[1] >= 1 && !isSharedCrossFeatureHub) {
+        assignedKey = top[0];
       }
     }
 
-    if (!assignedKey) {
-      assignedKey = fallbackFolderKey(file.file_path);
+    if (assignedKey) {
+      assignedFeatureByFile.set(file.file_path, assignedKey);
+    } else {
+      unassignedFiles.push(file);
+    }
+  }
+
+  // Bước 3: Phân cụm đồ thị Connected Components cho các file chưa được gán Feature
+  // (VD: checkout.ts -> stripeGateway.ts -> invoiceBuilder.ts khác tên stem nhưng gọi nhau chặt)
+  if (unassignedFiles.length >= 2) {
+    const unassignedPaths = unassignedFiles.map((f) => f.file_path);
+    const components = findFileConnectedComponents(unassignedPaths, codeMap);
+    const pageRanks = computeCallGraphPageRank(codeMap);
+
+    const fileRankSum = new Map<string, number>();
+    for (const node of codeMap) {
+      fileRankSum.set(
+        node.file_path,
+        (fileRankSum.get(node.file_path) ?? 0) + (pageRanks.get(node.node_id) ?? 0)
+      );
     }
 
+    for (const component of components) {
+      if (component.length < 2) continue;
+
+      // Chọn tên cụm theo file đại diện có Domain Stem hợp lệ và điểm PageRank cao nhất
+      const rankedCandidates = [...component].sort(
+        (a, b) =>
+          (fileRankSum.get(b) ?? 0) - (fileRankSum.get(a) ?? 0) ||
+          (fileNeighbors.get(b)?.size ?? 0) - (fileNeighbors.get(a)?.size ?? 0) ||
+          a.localeCompare(b)
+      );
+
+      let chosenStem: string | null = null;
+      for (const fp of rankedCandidates) {
+        const stem = fileToStem.get(fp);
+        if (stem) {
+          chosenStem = stem;
+          break;
+        }
+      }
+
+      const rawBaseName = path.posix.basename(
+        rankedCandidates[0]!,
+        path.posix.extname(rankedCandidates[0]!)
+      );
+      const titleBase = chosenStem ? toFeatureTitle(chosenStem) : toFeatureTitle(splitIdentifierWords(rawBaseName).join("_") || "Cluster");
+      let clusterLabel = `Feature: ${titleBase}`;
+      let suffix = 2;
+      while (usedLabels.has(clusterLabel)) {
+        clusterLabel = `Feature: ${titleBase} ${suffix}`;
+        suffix += 1;
+      }
+      usedLabels.add(clusterLabel);
+
+      for (const fp of component) {
+        assignedFeatureByFile.set(fp, clusterLabel);
+      }
+    }
+  }
+
+  // Bước 4: Gom bucket cuối cùng (file độc lập không liên kết rơi về fallbackFolderKey)
+  const buckets = new Map<string, ParsedFile[]>();
+  for (const file of parsedFiles) {
+    const assignedKey =
+      assignedFeatureByFile.get(file.file_path) ?? fallbackFolderKey(file.file_path);
     const list = buckets.get(assignedKey) ?? [];
     list.push(file);
     buckets.set(assignedKey, list);

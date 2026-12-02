@@ -94,6 +94,8 @@ export interface ParsedFunction {
   params: string[];
   is_exported: boolean;
   raw_calls: string[];
+  /** Độ phức tạp nhánh rẽ (McCabe Cyclomatic Complexity) tính trực tiếp từ AST Tree-sitter (mặc định = 1) */
+  cyclomatic_complexity?: number;
 }
 
 export interface ParsedImport {

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ParsedFile } from "../types/index.js";
+import { enrichFunctionsWithComplexity } from "./complexity.js";
 import { createParserForFile } from "./core.js";
 import { getAdapterForFile } from "./languages/registry.js";
 
@@ -31,13 +32,14 @@ export async function parseSourceCode(
 
     const rootNode = tree.rootNode;
     const { imports, functions } = adapter.extract(rootNode);
+    const enrichedFunctions = enrichFunctionsWithComplexity(rootNode, functions);
 
     return {
       file_path: normalizedPath,
       language: adapter.id,
       has_syntax_error: rootNode.hasError,
       imports,
-      functions,
+      functions: enrichedFunctions,
     };
   } finally {
     tree?.delete();

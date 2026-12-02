@@ -1,0 +1,119 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const execFileMock = vi.fn();
+
+vi.mock("node:child_process", () => ({
+  execFile: (...args: unknown[]) => execFileMock(...args),
+}));
+
+import { cloneGithubRepository } from "../../../src/utils/gitClient.js";
+
+describe("gitClient.cloneGithubRepository (TC-SEC-01, TC-SEC-02, TC-SEC-06)", () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "docgen-gitclient-"));
+    execFileMock.mockReset();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("Từ chối URL không an toàn trước khi gọi tiến trình git", async () => {
+    await expect(
+      cloneGithubRepository("http://localhost:8080/evil", path.join(tmpDir, "r1"))
+    ).rejects.toThrow(/Unsupported or unsafe GitHub/i);
+    expect(execFileMock).not.toHaveBeenCalled();
+  });
+
+  it("Clone nông với -c core.symlinks=false, hỗ trợ fetch & checkout đúng commit_sha", async () => {
+    execFileMock.mockImplementation(
+      (
+        _cmd: string,
+        args: string[],
+        _opts: unknown,
+        cb: (err: Error | null, res?: { stdout: string; stderr: string }) => void
+      ) => {
+        if (args.includes("rev-parse") && args.includes("HEAD") && !args.includes("--abbrev-ref")) {
+          const isSecond = execFileMock.mock.calls.filter((c) => (c[1] as string[]).includes("rev-parse")).length > 1;
+          cb(null, { stdout: isSecond ? "abcdef1234567890\n" : "0000000000000000\n", stderr: "" });
+          return;
+        }
+        if (args.includes("--abbrev-ref")) {
+          cb(null, { stdout: "HEAD\n", stderr: "" });
+          return;
+        }
+        cb(null, { stdout: "", stderr: "" });
+      }
+    );
+
+    const out = await cloneGithubRepository(
+      "https://github.com/example/sample-repo",
+      path.join(tmpDir, "repo1"),
+      "main",
+      "abcdef12"
+    );
+
+    expect(out.branch).toBe("main");
+    expect(out.commitSha).toBe("abcdef1234567890");
+    // Xác minh lệnh clone luôn tắt core.symlinks và có tham số `--`
+    const firstArgs = execFileMock.mock.calls[0]?.[1] as string[];
+    expect(firstArgs).toContain("core.symlinks=false");
+    expect(firstArgs).toContain("--branch");
+    expect(firstArgs).toContain("--");
+  });
+
+  it("Tự fallback sang nhánh mặc định khi remote báo không tìm thấy nhánh yêu cầu, và ném lỗi thật khi lỗi mạng", async () => {
+    let cloneAttempt = 0;
+    execFileMock.mockImplementation(
+      (
+        _cmd: string,
+        args: string[],
+        _opts: unknown,
+        cb: (err: Error | null, res?: { stdout: string; stderr: string }) => void
+      ) => {
+        if (args.includes("clone")) {
+          cloneAttempt += 1;
+          if (cloneAttempt === 1) {
+            const err = Object.assign(new Error("fatal: Remote branch develop not found in upstream origin"), {
+              stderr: "Remote branch develop not found in upstream origin",
+            });
+            cb(err);
+            return;
+          }
+          cb(null, { stdout: "", stderr: "" });
+          return;
+        }
+        if (args.includes("--abbrev-ref")) {
+          cb(null, { stdout: "master\n", stderr: "" });
+          return;
+        }
+        cb(null, { stdout: "998877665544\n", stderr: "" });
+      }
+    );
+
+    const fallbackRes = await cloneGithubRepository(
+      "https://github.com/example/sample-repo",
+      path.join(tmpDir, "repo2"),
+      "develop",
+      null
+    );
+    expect(fallbackRes.branch).toBe("master");
+    expect(fallbackRes.commitSha).toBe("998877665544");
+
+    // Lỗi mạng thật không được fallback mù quáng mà phải ném lỗi ngay
+    execFileMock.mockImplementation(
+      (_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null) => void) => {
+        cb(new Error("fatal: unable to access repository: network unreachable"));
+      }
+    );
+    await expect(
+      cloneGithubRepository("https://github.com/example/sample-repo", path.join(tmpDir, "repo3"), "main")
+    ).rejects.toThrow(/network unreachable/i);
+  });
+});

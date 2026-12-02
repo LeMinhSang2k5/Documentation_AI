@@ -1,6 +1,6 @@
 import type { FunctionDeclaration } from "@google/genai";
 import type { ToolExecutionContext } from "../harnessTypes.js";
-import { kiem_tra_cu_phap_so_do } from "./checkMermaid.js";
+import { kiem_tra_cu_phap_so_do_chuan } from "./checkMermaid.js";
 import { doc_ma_nguon_ham } from "./readSource.js";
 import { xem_ham_lien_quan } from "./relatedFunctions.js";
 
@@ -112,7 +112,7 @@ export async function executeHarnessTool(
 
     case "kiem_tra_cu_phap_so_do": {
       const mermaidCode = typeof args.mermaid_code === "string" ? args.mermaid_code : "";
-      const check = kiem_tra_cu_phap_so_do(mermaidCode);
+      const check = await kiem_tra_cu_phap_so_do_chuan(mermaidCode);
       return {
         valid: check.valid,
         diagramType: check.diagramType ?? null,

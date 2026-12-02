@@ -12,10 +12,16 @@ import {
   generateOverviewDocumentWithSelfCheck,
   HARNESS_GEMINI_TOOL_DECLARATIONS,
   kiem_tra_cu_phap_so_do,
+  kiem_tra_cu_phap_so_do_chuan,
   LLMClient,
   verifyDocument,
   xem_ham_lien_quan,
 } from "../src/ai_harness/index.js";
+import {
+  buildBenchmarkMarkdownReport,
+  evaluateChangedFilesTokenSavings,
+  runVersionBenchmark,
+} from "../experiments/week3/benchmarkVersions.js";
 import type { CodeMapNode, DocItem } from "../src/types/index.js";
 
 const SAMPLE_CODE_MAP: CodeMapNode[] = [
@@ -329,4 +335,172 @@ test("generateOverviewDocumentWithSelfCheck: fallback về bản tĩnh an toàn 
   assert.equal(res.document.path, "overview.md");
   assert.equal(res.mermaidValid, true);
   assert.ok((res.document.specs?.length ?? 0) >= 5);
+});
+
+test("kiem_tra_cu_phap_so_do_chuan: bắt trúng lỗi cú pháp Mermaid thật mà regex cũ bỏ sót (mũi tên kép, từ khóa end làm node_id)", async () => {
+  const doubleArrow = await kiem_tra_cu_phap_so_do_chuan("flowchart TD\n  A --> --> B");
+  assert.equal(doubleArrow.valid, false);
+  assert.ok(doubleArrow.errors.length > 0);
+
+  const keywordAsNode = await kiem_tra_cu_phap_so_do_chuan("flowchart TD\n  end --> B");
+  assert.equal(keywordAsNode.valid, false);
+  assert.ok(keywordAsNode.errors.length > 0);
+
+  const validSamples = [
+    'flowchart TD\n  A["Start (ok)"] --> B["End"]',
+    'sequenceDiagram\n  participant C\n  C->>S: call()',
+    "erDiagram\n  USER ||--o{ ORDER : places",
+    "classDiagram\n  class AuthService {\n    +login() void\n  }",
+  ];
+  for (const code of validSamples) {
+    const res = await kiem_tra_cu_phap_so_do_chuan(code);
+    assert.equal(res.valid, true, `Expected valid diagram but got errors: ${res.errors.join("; ")}`);
+    assert.equal(res.errors.length, 0);
+  }
+});
+
+test("executeHarnessTool(kiem_tra_cu_phap_so_do): dùng parser Mermaid thật bắt lỗi mũi tên kép", async () => {
+  const toolResult = await executeHarnessTool(
+    "kiem_tra_cu_phap_so_do",
+    { mermaid_code: "flowchart TD\n  A --> --> B" },
+    { codeMap: SAMPLE_CODE_MAP }
+  );
+  assert.equal(toolResult.valid, false);
+  assert.ok(Array.isArray(toolResult.errors) && toolResult.errors.length > 0);
+});
+
+test("benchmarkVersions: evaluateChangedFilesTokenSavings & buildBenchmarkMarkdownReport xuất đủ 3 chỉ số v1/v2/v3", () => {
+  assert.deepEqual(evaluateChangedFilesTokenSavings(1000, 250), {
+    savedTokens: 750,
+    savedPercent: 75,
+  });
+  assert.deepEqual(evaluateChangedFilesTokenSavings(0, 0), {
+    savedTokens: 0,
+    savedPercent: 0,
+  });
+
+  const md = buildBenchmarkMarkdownReport({
+    generatedAt: "2026-12-01T10:00:00.000Z",
+    repoLabel: "https://github.com/example/sample-app",
+    commitSha: "abc1234",
+    provider: "mock",
+    model: "mock-model",
+    filesAnalyzed: ["src/a.ts", "src/b.ts"],
+    versions: [
+      {
+        version: "v1",
+        label: "v1 (Raw file, no harness)",
+        filesProcessed: 2,
+        totalTokens: 1200,
+        promptTokens: 800,
+        completionTokens: 400,
+        totalCalls: 2,
+        toolCallsCount: 0,
+        hallucinationRatePercent: 25,
+        mermaidSuccessBeforePercent: 50,
+        mermaidSuccessAfterPercent: 50,
+      },
+      {
+        version: "v2",
+        label: "v2 (Structured JSON + Self-check)",
+        filesProcessed: 2,
+        totalTokens: 1500,
+        promptTokens: 1000,
+        completionTokens: 500,
+        totalCalls: 3,
+        toolCallsCount: 0,
+        hallucinationRatePercent: 0,
+        mermaidSuccessBeforePercent: 50,
+        mermaidSuccessAfterPercent: 100,
+      },
+      {
+        version: "v3",
+        label: "v3 (code_map + 3 Tools + Self-check)",
+        filesProcessed: 2,
+        totalTokens: 900,
+        promptTokens: 550,
+        completionTokens: 350,
+        totalCalls: 2,
+        toolCallsCount: 4,
+        hallucinationRatePercent: 0,
+        mermaidSuccessBeforePercent: 100,
+        mermaidSuccessAfterPercent: 100,
+      },
+    ],
+    changedFilesSavings: {
+      simulatedChangedFile: "src/a.ts",
+      fullRunTokens: 900,
+      changedOnlyTokens: 450,
+      savedTokens: 450,
+      savedPercent: 50,
+    },
+    perFileDetails: [],
+  });
+
+  assert.ok(md.includes("v1"));
+  assert.ok(md.includes("v2"));
+  assert.ok(md.includes("v3"));
+  assert.ok(md.includes("Hallucination"));
+  assert.ok(md.includes("Mermaid"));
+  assert.ok(md.includes("50%"));
+});
+
+test("runVersionBenchmark (--mock): chạy đủ 3 phiên bản v1, v2, v3 trên repo mẫu tạm thời", async () => {
+  const tmpRepo = await fs.mkdtemp(path.join(os.tmpdir(), "docgen-bench-test-"));
+  try {
+    await fs.mkdir(path.join(tmpRepo, "src", "services"), { recursive: true });
+    await fs.mkdir(path.join(tmpRepo, "src", "utils"), { recursive: true });
+
+    const authContent =
+      "import { signJwtToken } from '../utils/jwtHelper.js';\nexport function login(email: string) {\n  return signJwtToken(email);\n}\n";
+    const jwtContent =
+      "export function signJwtToken(id: string) {\n  return `jwt_${id}`;\n}\n";
+
+    await fs.writeFile(path.join(tmpRepo, "src", "services", "authService.ts"), authContent, "utf-8");
+    await fs.writeFile(path.join(tmpRepo, "src", "utils", "jwtHelper.ts"), jwtContent, "utf-8");
+
+    const codeMap: CodeMapNode[] = [
+      {
+        node_id: "fn_src_services_auth_service_login",
+        name: "login",
+        file_path: "src/services/authService.ts",
+        start_line: 2,
+        end_line: 4,
+        calls: ["fn_src_utils_jwt_sign"],
+      },
+      {
+        node_id: "fn_src_utils_jwt_sign",
+        name: "signJwtToken",
+        file_path: "src/utils/jwtHelper.ts",
+        start_line: 1,
+        end_line: 3,
+        calls: [],
+      },
+    ];
+
+    const report = await runVersionBenchmark({
+      repoLabel: "tmp/sample",
+      repoDir: tmpRepo,
+      commitSha: "abc1234",
+      files: [
+        { relativePath: "src/services/authService.ts", content: authContent, lineCount: 4 },
+        { relativePath: "src/utils/jwtHelper.ts", content: jwtContent, lineCount: 3 },
+      ],
+      codeMap,
+      useMock: true,
+      delayMs: 0,
+    });
+
+    assert.equal(report.versions.length, 3);
+    const v1 = report.versions.find((v) => v.version === "v1");
+    const v2 = report.versions.find((v) => v.version === "v2");
+    const v3 = report.versions.find((v) => v.version === "v3");
+    assert.ok(v1 && v1.filesProcessed === 2);
+    assert.ok(v2 && v2.filesProcessed === 2);
+    assert.ok(v3 && v3.filesProcessed === 2);
+    assert.equal(v3.mermaidSuccessAfterPercent, 100);
+    assert.ok(report.changedFilesSavings.fullRunTokens >= report.changedFilesSavings.changedOnlyTokens);
+  } finally {
+    await fs.rm(tmpRepo, { recursive: true, force: true });
+  }
 });

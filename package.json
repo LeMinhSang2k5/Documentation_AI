@@ -13,6 +13,7 @@
     "parse:sample": "tsx tests/sample-parse.ts",
     "week1:survey": "tsx experiments/week1/runWeek1Survey.ts",
     "week1:sample-json": "tsx experiments/week1/exportSampleFor2_2.ts",
+    "week3:benchmark": "tsx experiments/week3/benchmarkVersions.ts",
     "preview": "tsx src/modules/cli/index.ts"
   },
   "dependencies": {

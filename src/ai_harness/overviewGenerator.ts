@@ -10,7 +10,7 @@ import type {
 import { logger } from "../utils/logger.js";
 import type { LLMClient } from "./llmClient.js";
 import { AIDocumentOutputSchema, type AIDocumentOutput } from "./schema.js";
-import { kiem_tra_cu_phap_so_do, stripMarkdownFence } from "./tools/checkMermaid.js";
+import { kiem_tra_cu_phap_so_do_chuan, stripMarkdownFence } from "./tools/checkMermaid.js";
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_OVERVIEW_PROMPT_PATH = path.join(CURRENT_DIR, "prompts", "overview_prompt.txt");
@@ -315,7 +315,7 @@ export async function generateOverviewDocumentWithSelfCheck(
       attemptsUsed: 0,
       totalTokens: 0,
       moduleEdges,
-      mermaidValid: kiem_tra_cu_phap_so_do(fallbackDoc.mermaid_diagram).valid,
+      mermaidValid: (await kiem_tra_cu_phap_so_do_chuan(fallbackDoc.mermaid_diagram)).valid,
     };
   }
 
@@ -399,7 +399,7 @@ export async function generateOverviewDocumentWithSelfCheck(
         attemptsUsed: attempt + 1,
         totalTokens,
         moduleEdges,
-        mermaidValid: kiem_tra_cu_phap_so_do(fallbackDoc.mermaid_diagram).valid,
+        mermaidValid: (await kiem_tra_cu_phap_so_do_chuan(fallbackDoc.mermaid_diagram)).valid,
       };
     }
 
@@ -430,7 +430,7 @@ export async function generateOverviewDocumentWithSelfCheck(
       ? stripMarkdownFence(parsed.mermaid_diagram)
       : buildFallbackMermaidDiagram(nonOverviewDocs, moduleEdges);
 
-    const mermaidCheck = kiem_tra_cu_phap_so_do(cleanedMermaid);
+    const mermaidCheck = await kiem_tra_cu_phap_so_do_chuan(cleanedMermaid);
     const invalidSourceNodeIds = parsed.source_node_ids.filter((id) => !validFullNodeIds.has(id));
 
     if (mermaidCheck.valid && invalidSourceNodeIds.length === 0) {
@@ -490,6 +490,6 @@ export async function generateOverviewDocumentWithSelfCheck(
     attemptsUsed: maxRetries + 1,
     totalTokens,
     moduleEdges,
-    mermaidValid: kiem_tra_cu_phap_so_do(fallbackDoc.mermaid_diagram).valid,
+    mermaidValid: (await kiem_tra_cu_phap_so_do_chuan(fallbackDoc.mermaid_diagram)).valid,
   };
 }

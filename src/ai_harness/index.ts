@@ -15,6 +15,7 @@ export {
 export {
   createMermaidLiveUrl,
   kiem_tra_cu_phap_so_do,
+  kiem_tra_cu_phap_so_do_chuan,
   stripMarkdownFence,
 } from "./tools/checkMermaid.js";
 export { doc_ma_nguon_ham } from "./tools/readSource.js";

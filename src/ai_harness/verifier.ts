@@ -2,13 +2,18 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { CodeMapNode, DocItem, DocSpecItem } from "../types/index.js";
 import type {
+  MermaidCheckResult,
   SelfCheckGenerationResult,
   ToolCallLogEntry,
   VerificationResult,
 } from "./harnessTypes.js";
 import type { LLMClient } from "./llmClient.js";
 import { AIDocumentOutputSchema, type AIDocumentOutput } from "./schema.js";
-import { kiem_tra_cu_phap_so_do, stripMarkdownFence } from "./tools/checkMermaid.js";
+import {
+  kiem_tra_cu_phap_so_do,
+  kiem_tra_cu_phap_so_do_chuan,
+  stripMarkdownFence,
+} from "./tools/checkMermaid.js";
 
 export const DEFAULT_STRUCTURED_JSON_PROMPT = [
   "Bạn là Kỹ sư Tài liệu Kỹ thuật (Senior Technical Writer) chính xác, chi tiết và súc tích.",
@@ -171,7 +176,8 @@ export function verifyDocument(
   doc: Pick<DocItem, "markdown" | "mermaid_diagram" | "source_node_ids" | "specs">,
   codeMap: CodeMapNode[],
   allowedReferenceCodeMap?: CodeMapNode[],
-  referenceSourceText?: string
+  referenceSourceText?: string,
+  precomputedMermaidCheck?: MermaidCheckResult
 ): VerificationResult {
   const validNodeIds = new Set(codeMap.map((n) => n.node_id));
   const symbolPool =
@@ -192,7 +198,7 @@ export function verifyDocument(
       !(referenceSourceText && appearsInSourceCode(sym, referenceSourceText))
   );
 
-  const mermaidCheck = kiem_tra_cu_phap_so_do(doc.mermaid_diagram);
+  const mermaidCheck = precomputedMermaidCheck ?? kiem_tra_cu_phap_so_do(doc.mermaid_diagram);
 
   const feedbackParts: string[] = [];
   if (invalidSourceNodeIds.length > 0) {
@@ -363,11 +369,13 @@ export async function generateDocumentWithSelfCheck(params: {
       source_node_ids: parsed.source_node_ids,
     };
 
+    const mermaidCheck = await kiem_tra_cu_phap_so_do_chuan(candidateDoc.mermaid_diagram);
     const verification = verifyDocument(
       candidateDoc,
       params.codeMap,
       fullMap,
-      referenceSourceText
+      referenceSourceText,
+      mermaidCheck
     );
     if (attempt === 0) {
       initialMermaidValid = verification.mermaidCheck.valid;

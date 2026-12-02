@@ -106,6 +106,85 @@ export function kiem_tra_cu_phap_so_do(mermaidCode: string | null | undefined): 
   };
 }
 
+interface HeadlessMermaidParser {
+  initialize(config: { startOnLoad?: boolean; securityLevel?: string }): void;
+  parse(text: string): Promise<unknown>;
+}
+
+let cachedMermaidParserPromise: Promise<HeadlessMermaidParser> | null = null;
+
+async function ensureHeadlessMermaidParser(): Promise<HeadlessMermaidParser> {
+  if (!cachedMermaidParserPromise) {
+    cachedMermaidParserPromise = (async () => {
+      // Trong Node.js khong co DOM, mermaid.parse() cho flowchart/classDiagram van goi
+      // DOMPurify.sanitize / addHook; shim toi thieu nay chi dung cho parse cu phap tinh.
+      const dompurifyPkg = "dompurify";
+      const dompurifyMod = (await import(dompurifyPkg)) as {
+        default?: Record<string, unknown>;
+      };
+      const dompurify = dompurifyMod.default;
+      if (dompurify && typeof dompurify.sanitize !== "function") {
+        dompurify.sanitize = (input: unknown) => String(input ?? "");
+        dompurify.addHook = () => {};
+        dompurify.removeHook = () => {};
+      }
+
+      const mermaidMod = (await import("mermaid")) as unknown as {
+        default: HeadlessMermaidParser;
+      };
+      const parser = mermaidMod.default;
+      parser.initialize({ startOnLoad: false, securityLevel: "strict" });
+      return parser;
+    })();
+  }
+  return cachedMermaidParserPromise;
+}
+
+function formatMermaidParseError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const concise = lines.slice(0, 2).join(" | ").trim();
+  return concise.length > 240 ? `${concise.slice(0, 237)}...` : concise || "Lỗi cú pháp không xác định";
+}
+
+/**
+ * Kiểm tra cú pháp Mermaid chuẩn xác bằng cách kết hợp luật tĩnh tiếng Việt
+ * với parser chính thức của thư viện `mermaid` (`mermaid.parse`).
+ */
+export async function kiem_tra_cu_phap_so_do_chuan(
+  mermaidCode: string | null | undefined
+): Promise<MermaidCheckResult> {
+  const staticCheck = kiem_tra_cu_phap_so_do(mermaidCode);
+  const rawTrimmed = (mermaidCode ?? "").trim();
+  if (!rawTrimmed) {
+    return staticCheck;
+  }
+
+  const errors = [...staticCheck.errors];
+  const cleaned = stripMarkdownFence(rawTrimmed);
+
+  try {
+    const parser = await ensureHeadlessMermaidParser();
+    await parser.parse(cleaned);
+  } catch (err) {
+    const conciseMsg = formatMermaidParseError(err);
+    const parserError = `Lỗi cú pháp từ thư viện Mermaid parser: ${conciseMsg}`;
+    if (!errors.includes(parserError)) {
+      errors.push(parserError);
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    diagramType: staticCheck.diagramType,
+    errors,
+    mermaidLiveUrl: staticCheck.mermaidLiveUrl,
+  };
+}
+
 function validateFlowchartLines(
   lines: Array<{ text: string; lineNo: number }>,
   errors: string[]

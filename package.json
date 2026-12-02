@@ -17,6 +17,7 @@
     "parse:sample": "tsx tests/sample-parse.ts",
     "week1:survey": "tsx experiments/week1/runWeek1Survey.ts",
     "week1:sample-json": "tsx experiments/week1/exportSampleFor2_2.ts",
+    "week3:benchmark": "tsx experiments/week3/benchmarkVersions.ts",
     "benchmark:prompts": "tsx experiments/benchmark-v1-v2-v3.ts --mock",
     "docs:pdf": "node .agents/skills/doc-pdf-exporter/scripts/export-pdf.mjs",
     "preview": "tsx src/modules/cli/index.ts"

@@ -28,15 +28,28 @@ import { fileExists, readJsonFile } from "../utils/fileIO.js";
 import { cloneGithubRepository } from "../utils/gitClient.js";
 import { logger } from "../utils/logger.js";
 
+/**
+ * Giao diện chuẩn (Interface) cho hàng đợi xử lý tác vụ chạy ngầm.
+ * Controller chỉ phụ thuộc vào interface này (Dependency Inversion) để dễ dàng
+ * chuyển đổi giữa MockJobQueue (khi chạy test) và TreeSitterJobQueue (khi chạy thật).
+ */
 export interface JobQueue {
+  /** Đẩy 1 job vào tiến trình chạy nền bất đồng bộ (tuyệt đối không block HTTP response 202). */
   enqueue(jobId: string, payload: AnalyzeRequest): void;
 }
 
+/** Cấu hình tùy chọn cho hàng đợi giả lập MockJobQueue. */
 export interface MockJobQueueOptions {
+  /** Độ trễ giả lập (ms) trước khi job chuyển từ 'processing' sang 'done'. Mặc định: 2000ms. */
   delayMs?: number;
+  /** Đường dẫn tới file JSON kết quả mẫu dùng để trả về khi giả lập. */
   sampleFilePath?: string;
 }
 
+/**
+ * Hàng đợi giả lập (Mock) dùng cho bộ kiểm thử tự động (npm run test:api).
+ * Không clone GitHub hay gọi LLM thật; chỉ chờ delayMs rồi đọc file JSON mẫu để ghi kết quả.
+ */
 export class MockJobQueue implements JobQueue {
   private readonly delayMs: number;
   private readonly sampleFilePath: string;
@@ -51,6 +64,10 @@ export class MockJobQueue implements JobQueue {
       options.sampleFilePath ?? path.resolve(process.cwd(), "src", "data", "sample-output.json");
   }
 
+  /**
+   * Lên lịch chạy ngầm sau khoảng delayMs để mô phỏng trạng thái "processing" -> "done".
+   * Gọi timer.unref() để bộ đếm giờ không giữ tiến trình test bị treo nếu test kết thúc sớm.
+   */
   enqueue(jobId: string, payload: AnalyzeRequest): void {
     const startedAt = Date.now();
 
@@ -61,6 +78,10 @@ export class MockJobQueue implements JobQueue {
     timer.unref?.();
   }
 
+  /**
+   * Tìm đường dẫn file JSON mẫu hợp lệ:
+   * Ưu tiên src/data/sample-output.json; nếu thiếu thì fallback sang experiments/results/sample_for_group_2_2.json.
+   */
   private async resolveMockSamplePath(): Promise<string> {
     if (await fileExists(this.sampleFilePath)) {
       return this.sampleFilePath;
@@ -77,6 +98,11 @@ export class MockJobQueue implements JobQueue {
     return this.sampleFilePath;
   }
 
+  /**
+   * Thực thi tác vụ giả lập:
+   * Đọc file mẫu -> ghi ra data/jobs/<job_id>/result.json -> cập nhật JobStore sang "done".
+   * Nếu có lỗi sẽ bắt gọn trong try/catch và đánh dấu job sang "failed".
+   */
   private async processMockJob(
     jobId: string,
     payload: AnalyzeRequest,
@@ -87,6 +113,7 @@ export class MockJobQueue implements JobQueue {
       const sample = await readJsonFile<SampleOutputData>(samplePath);
       const resolvedCommitSha = payload.commit_sha ?? sample.commit_sha;
 
+      // Đóng gói kết quả theo đúng hợp đồng JSON của Nhóm 2.1 <-> 2.2
       const resultPayload: LocalJobResult = {
         job_id: jobId,
         status: "done",
@@ -95,8 +122,10 @@ export class MockJobQueue implements JobQueue {
         documents: sample.documents,
       };
 
+      // Bước 1: Ghi file JSON kết quả ra đĩa cứng local
       const resultPath = await this.fileStorage.saveJobResult(jobId, resultPayload);
 
+      // Bước 2: Cập nhật trạng thái "done" kèm bản sao lưu jsonb lên Supabase/JobStore
       await this.jobStore.update(jobId, {
         status: "done",
         commit_sha: resolvedCommitSha,
@@ -116,6 +145,7 @@ export class MockJobQueue implements JobQueue {
       const message = err instanceof Error ? err.message : "Unexpected background processing error";
       logger.error("Background job failed", { job_id: jobId, reason: message });
 
+      // Đảm bảo không để unhandled rejection làm sập server; luôn ghi trạng thái "failed"
       try {
         await this.jobStore.update(jobId, {
           status: "failed",
@@ -134,22 +164,36 @@ export class MockJobQueue implements JobQueue {
   }
 }
 
+/** Cấu hình tùy chọn cho pipeline chạy thật TreeSitterJobQueue. */
 export interface TreeSitterJobQueueOptions {
+  /** Thư mục gốc chứa các bản clone tạm (mặc định: data/repos). */
   reposBaseDir?: string;
+  /** Nếu true thì giữ lại thư mục clone sau khi chạy xong (dùng khi debug). Mặc định: false. */
   keepClonedRepo?: boolean;
+  /** Ép buộc dùng provider LLM cụ thể ("gemini" | "openai" | "mock") thay vì đọc từ .env. */
   llmProvider?: LLMProviderName;
+  /** Số lượng batch tài liệu tối đa gọi LLM cho mỗi job (mặc định: 8 hoặc MAX_AI_MODULES). */
   maxModuleDocs?: number;
+  /** Số lượng node code_map tối đa gửi trong 1 batch LLM để tránh tràn token (mặc định: 60 hoặc MAX_NODES_PER_DOC). */
   maxNodesPerDoc?: number;
+  /** Thời gian nghỉ (ms) giữa 2 lượt gọi LLM liên tiếp để tránh lỗi 429 Free Tier (mặc định: 2500ms). */
   interDocDelayMs?: number;
+  /** Số lượng job được phép chạy nền đồng thời trong hàng đợi FIFO (mặc định: 2 hoặc MAX_CONCURRENT_JOBS). */
   maxConcurrency?: number;
 }
 
+/**
+ * Chuyển chuỗi biến môi trường sang số nguyên dương (> 0); trả về `fallback` nếu thiếu hoặc không hợp lệ.
+ */
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
   if (raw === undefined || raw.trim() === "") return fallback;
   const n = Number(raw.trim());
   return Number.isInteger(n) && n > 0 ? n : fallback;
 }
 
+/**
+ * Chuyển chuỗi biến môi trường sang số nguyên không âm (>= 0); trả về `fallback` nếu thiếu hoặc không hợp lệ.
+ */
 function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
   if (raw === undefined || raw.trim() === "") return fallback;
   const n = Number(raw.trim());
@@ -158,22 +202,34 @@ function parseNonNegativeInt(raw: string | undefined, fallback: number): number 
 
 export interface ModuleGroup {
   moduleKey: string;
+  /** Chuỗi slug đã chuẩn hóa của `moduleKey` để đặt `doc_id` và tên file `.md`. */
   baseSlug: string;
+  /** Mã định danh duy nhất của batch tài liệu (vd: "doc_module_feature_auth_part1"). */
   docId: string;
+  /** Đường dẫn tương đối của tài liệu (vd: "modules/src_api.md"). */
   docPath: string;
+  /** Nhãn hiển thị đường dẫn file hoặc tên module/tính năng đang phân tích. */
   targetLabel: string;
+  /** Danh sách các file đã parse thuộc nhóm/batch này. */
   files: ParsedFile[];
+  /** Danh sách các node hàm/route trong code_map thuộc nhóm/batch này (<= maxNodesPerDoc). */
   nodes: CodeMapNode[];
 }
 
+/** Ngưỡng giới hạn tối đa số ký tự mã nguồn đọc dự phòng để tránh tràn ngữ cảnh LLM. */
 const MAX_SOURCE_CHARS_PER_DOC = 18_000;
+/** Số node code_map mặc định tối đa cho mỗi lượt gọi LLM. */
 const DEFAULT_MAX_NODES_PER_DOC = 60;
 
+/**
+ * Chuẩn hóa chuỗi đường dẫn thành mã slug an toàn (chữ thường, chỉ gồm a-z, 0-9 và dấu '_').
+ * Ví dụ: "server/routes/tasks.js" -> "server_routes_tasks"
+ */
 function slugifyId(input: string): string {
   return input
-    .replace(/\.[^.]+$/, "")
-    .replace(/[^A-Za-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
+    .replace(/\.[^.]+$/, "") // Bỏ phần mở rộng file (.ts, .js, .py...)
+    .replace(/[^A-Za-z0-9]+/g, "_") // Thay mọi ký tự đặc biệt thành dấu gạch dưới
+    .replace(/^_+|_+$/g, "") // Xóa dấu gạch dưới thừa ở đầu và cuối
     .toLowerCase();
 }
 
@@ -223,6 +279,7 @@ function resolveModuleKey(filePath: string): string {
 /**
  * Chia nhỏ một module bucket thành các batch tối đa `maxNodesPerDoc` node
  * để không bao giờ nhồi hàng trăm/nghìn node code_map vào 1 prompt LLM duy nhất.
+ * Nếu một module bị tách thành nhiều phần thì tự gắn hậu tố `_part1`, `_part2`... để gộp lại ở bước Map-Reduce.
  */
 export function splitBucketByMaxNodes(
   moduleKey: string,
@@ -230,6 +287,7 @@ export function splitBucketByMaxNodes(
   codeMap: CodeMapNode[],
   maxNodesPerDoc: number
 ): ModuleGroup[] {
+  // Gom danh sách node theo từng file_path để tra cứu O(1)
   const nodesByFile = new Map<string, CodeMapNode[]>();
   for (const node of codeMap) {
     const list = nodesByFile.get(node.file_path) ?? [];
@@ -260,6 +318,7 @@ export function splitBucketByMaxNodes(
       continue;
     }
 
+    // Nếu thêm file hiện tại làm vượt ngưỡng maxNodesPerDoc -> đóng batch hiện tại và mở batch mới
     if (currentFiles.length > 0 && currentNodes.length + fileNodes.length > maxNodesPerDoc) {
       rawChunks.push({ files: currentFiles, nodes: currentNodes });
       currentFiles = [];
@@ -379,7 +438,7 @@ export function groupFilesForDocumentation(
 ): ModuleGroup[] {
   if (parsedFiles.length === 0) return [];
 
-  // Nếu chỉ quét <= 6 file (VD: truyền changed_files 1–5 file hoặc repo nhỏ) -> viết 1 tài liệu chi tiết cho từng file
+  // Trường hợp 1: Ít file (<= 6) -> mỗi file sinh 1 tài liệu riêng biệt
   if (parsedFiles.length <= 6) {
     const fileGroups: ModuleGroup[] = [];
     for (const file of parsedFiles) {
@@ -471,7 +530,10 @@ export function groupFilesForDocumentation(
 
 /**
  * Gộp (Map-Reduce) các tài liệu nhiều phần (`part1`, `part2`...) thuộc cùng 1 module
- * thành 1 DocItem duy nhất để kết quả trả về cho Nhóm 2.2 (RAG) và preview.html rành mạch.
+ * thành 1 `DocItem` duy nhất để kết quả trả về cho Nhóm 2.2 (RAG) và CLI preview rành mạch:
+ * - Nối Markdown từng phần theo thứ tự (`## Phần 1`, `## Phần 2`...).
+ * - Khử trùng lặp và gộp `specs` cùng `key`, khử trùng lặp `source_node_ids`.
+ * - Chọn sơ đồ `mermaid_diagram` đầy đủ/dài nhất trong các phần.
  */
 export function mergeMultiPartModuleDocs(
   entries: Array<{ group: ModuleGroup; doc: DocItem }>
@@ -485,6 +547,7 @@ export function mergeMultiPartModuleDocs(
 
   const merged: DocItem[] = [];
   for (const [moduleKey, parts] of byModule.entries()) {
+    // Module chỉ có 1 phần -> giữ nguyên DocItem gốc
     if (parts.length === 1) {
       merged.push(parts[0]!.doc);
       continue;
@@ -493,10 +556,12 @@ export function mergeMultiPartModuleDocs(
     const firstGroup = parts[0]!.group;
     const baseSlug = firstGroup.baseSlug;
 
+    // Nối nội dung Markdown của các phần phân tách bởi đường kẻ ngang
     const combinedMarkdown = parts
       .map((p, idx) => `## Phần ${idx + 1}: ${p.doc.title}\n\n${p.doc.markdown}`)
       .join("\n\n---\n\n");
 
+    // Gộp các cặp thông số kỹ thuật [key, value] cùng key và loại bỏ giá trị trùng lặp
     const mergedSpecsMap = new Map<string, string[]>();
     for (const p of parts) {
       for (const spec of p.doc.specs ?? []) {
@@ -512,10 +577,12 @@ export function mergeMultiPartModuleDocs(
       value: values.join(" | "),
     }));
 
+    // Hợp nhất tập source_node_ids của tất cả các phần không trùng lặp
     const combinedSourceNodeIds = Array.from(
       new Set(parts.flatMap((p) => p.doc.source_node_ids))
     );
 
+    // Chọn sơ đồ Mermaid hợp lệ có độ chi tiết cao nhất (độ dài lớn nhất)
     const bestMermaid =
       parts
         .map((p) => p.doc.mermaid_diagram)
@@ -536,6 +603,11 @@ export function mergeMultiPartModuleDocs(
   return merged;
 }
 
+/**
+ * Hàm dự phòng (Fallback): đọc và ghép nội dung thô của các file trong nhóm.
+ * Chỉ được gọi trong trường hợp hiếm khi Tree-sitter không tìm thấy bất kỳ hàm/route nào trong code_map
+ * (ví dụ: file chỉ chứa hằng số cấu hình). Có giới hạn cắt tối đa 18.000 ký tự để tránh tràn context.
+ */
 async function readBundledSourceContent(
   repoDir: string,
   files: ParsedFile[]
@@ -549,11 +621,14 @@ async function readBundledSourceContent(
     try {
       raw = await fs.readFile(absPath, "utf-8");
     } catch {
+      // Bỏ qua nếu file không đọc được (VD: symlink hỏng hoặc đã bị xóa)
       continue;
     }
 
     const header = `// ====== FILE: ${file.file_path} ======\n`;
     const remaining = MAX_SOURCE_CHARS_PER_DOC - currentChars;
+
+    // Nếu ngân sách ký tự còn lại quá ít (<= 200), dừng đọc tiếp và gợi ý AI dùng tool
     if (remaining <= 200) {
       chunks.push(
         `// ... Đã lược bớt file ${file.file_path} để tránh tràn context (dùng tool doc_ma_nguon_ham để đọc chi tiết hàm).`
@@ -561,6 +636,7 @@ async function readBundledSourceContent(
       break;
     }
 
+    // Nếu file hiện tại vượt quá phần ký tự còn lại thì cắt gọn phần đầu
     const slice =
       raw.length + header.length > remaining
         ? `${raw.slice(0, Math.max(0, remaining - header.length))}\n// ... [truncated — dùng doc_ma_nguon_ham(node_id) để xem toàn bộ hàm]`
@@ -573,6 +649,12 @@ async function readBundledSourceContent(
   return chunks.join("\n\n");
 }
 
+/**
+ * Dựng tài liệu tổng quan kiến trúc (doc_overview / overview.md) từ kết quả phân tích AST
+ * và danh sách các tài liệu module con đã được AI Harness sinh ra.
+ * - Tự động dựng sơ đồ Mermaid flowchart LR nối tối đa 25 cặp lời gọi hàm đầu tiên trong code_map.
+ * - Đóng gói đầy đủ specs ([{ key, value }]), markdown, mermaid_diagram và source_node_ids.
+ */
 function buildOverviewDocument(params: {
   repoUrl: string;
   branch: string;
@@ -584,12 +666,16 @@ function buildOverviewDocument(params: {
 }): DocItem {
   const { repoUrl, branch, commitSha, projectInfo, parsedFiles, codeMap, moduleDocs } = params;
   const edgeLines: string[] = [];
+
+  // Tạo bảng tra nhanh node_id -> tên hàm để ghi nhãn lên sơ đồ Mermaid
   const labelById = new Map(codeMap.map((node) => [node.node_id, node.name]));
 
+  // Duyệt các cạnh gọi hàm trong code_map (giới hạn 25 cạnh để sơ đồ tổng quan không bị rối)
   for (const node of codeMap) {
     for (const targetId of node.calls) {
       const targetName = labelById.get(targetId);
       if (!targetName) continue;
+      // Thay dấu ngoặc kép " thành ' để tránh phá vỡ cú pháp nhãn ["..."] của Mermaid
       const safeFrom = node.name.replace(/"/g, "'");
       const safeTo = targetName.replace(/"/g, "'");
       edgeLines.push(`  ${node.node_id}["${safeFrom}"] --> ${targetId}["${safeTo}"]`);
@@ -601,6 +687,7 @@ function buildOverviewDocument(params: {
   const mermaidDiagram =
     edgeLines.length > 0 ? `flowchart LR\n${edgeLines.join("\n")}` : null;
 
+  // Tổng hợp chuỗi thống kê ngôn ngữ và framework phát hiện được
   const languagesSummary =
     Object.entries(projectInfo.languages)
       .map(([lang, count]) => `${lang} (${count} file)`)
@@ -608,6 +695,7 @@ function buildOverviewDocument(params: {
   const frameworksSummary =
     projectInfo.frameworks.length > 0 ? projectInfo.frameworks.join(", ") : "Thuần ngôn ngữ gốc";
 
+  // Bảng thông số kỹ thuật có cấu trúc [<key, value>] cho tài liệu tổng quan
   const specs = [
     {
       key: "Repository & Phiên bản",
@@ -629,6 +717,7 @@ function buildOverviewDocument(params: {
     },
   ];
 
+  // Danh sách các tài liệu module con để dẫn mục lục trong overview.md
   const moduleLinksMarkdown =
     moduleDocs.length > 0
       ? moduleDocs.map((d) => `- **${d.title}** (\`${d.path}\`)`).join("\n")
@@ -650,10 +739,15 @@ function buildOverviewDocument(params: {
     specs,
     markdown,
     mermaid_diagram: mermaidDiagram,
+    // Gắn tối đa 50 node_id đầu tiên để Nhóm 2.2 biết tài liệu tổng quan bao phủ những hàm nào
     source_node_ids: codeMap.slice(0, 50).map((node) => node.node_id),
   };
 }
 
+/**
+ * Tải System Prompt phiên bản v3 (hướng dẫn AI sử dụng 3 Tools & xuất specs chi tiết).
+ * Nếu file prompt chưa có trên đĩa sẽ tự fallback về hằng số DEFAULT_STRUCTURED_JSON_PROMPT.
+ */
 async function loadSystemPromptV3(): Promise<string> {
   const promptPath = path.resolve(
     process.cwd(),
@@ -669,11 +763,15 @@ async function loadSystemPromptV3(): Promise<string> {
 }
 
 /**
- * Pipeline hoàn chỉnh:
- * 1) Clone GitHub repo (hỗ trợ branch + commit_sha)
- * 2) Quét & parse AST bằng Tree-sitter -> dựng code_map
- * 3) Sinh tài liệu kỹ thuật chi tiết qua AI Harness (Prompt v3 + 3 Tools + Self-Check <= 3 lần + specs [{ key, value }])
- * 4) Ghi file JSON local + backup lên Supabase
+ * Pipeline sản xuất hoàn chỉnh chạy ngầm sau khi API trả 202 Accepted:
+ * 0) Hàng đợi FIFO giới hạn số job chạy đồng thời (`maxConcurrency`, mặc định 2) để chống tràn RAM & 429
+ * 1) Clone GitHub repo (hỗ trợ branch + commit_sha + tắt `core.symlinks`) vào `data/repos/<job_id>`
+ * 2) Quét & parse AST bằng Tree-sitter -> dựng `code_map` và `fullCodeMap`
+ * 3) Gom nhóm theo Feature/Folder + chấm điểm Call Graph + cắt batch `maxNodesPerDoc` + chọn lịch Round-Robin
+ * 4) Gọi AI Harness v3 (`codeMapOnly` + 3 Tools + Self-Check <= 3 lần + nghỉ `interDocDelayMs` chống 429)
+ * 5) Gộp Map-Reduce các phần cùng module (`mergeMultiPartModuleDocs`) & dựng `overview.md`
+ * 6) Lưu kép: ghi `result.json` + `metrics.json` (cho CLI preview) + backup `jsonb` lên Supabase
+ * 7) Bắt mọi lỗi để chuyển job sang `'failed'` & luôn dọn sạch thư mục clone tạm trong `finally`
  */
 export class TreeSitterJobQueue implements JobQueue {
   private readonly reposBaseDir: string;
@@ -683,11 +781,13 @@ export class TreeSitterJobQueue implements JobQueue {
   private readonly maxNodesPerDoc: number;
   private readonly interDocDelayMs: number;
   private readonly maxConcurrency: number;
+  /** Hàng đợi FIFO chứa các job đang chờ đến lượt chạy khi `activeJobs === maxConcurrency`. */
   private readonly pendingQueue: Array<{
     jobId: string;
     payload: AnalyzeRequest;
     startedAt: number;
   }> = [];
+  /** Bộ đếm số job đang thực sự chạy song song tại thời điểm hiện tại. */
   private activeJobs = 0;
 
   constructor(
@@ -725,6 +825,10 @@ export class TreeSitterJobQueue implements JobQueue {
         : parsePositiveInt(process.env.MAX_CONCURRENT_JOBS, 2);
   }
 
+  /**
+   * Đưa job vào cuối hàng đợi FIFO (`pendingQueue`) và kích hoạt `drainQueue()` qua `setImmediate()`.
+   * Đảm bảo Express trả ngay HTTP 202 Accepted mà không bị chặn.
+   */
   enqueue(jobId: string, payload: AnalyzeRequest): void {
     const startedAt = Date.now();
     this.pendingQueue.push({ jobId, payload, startedAt });
@@ -733,6 +837,11 @@ export class TreeSitterJobQueue implements JobQueue {
     });
   }
 
+  /**
+   * Rút lần lượt các job từ `pendingQueue` cho tới khi đủ giới hạn `maxConcurrency`.
+   * Khi một job chạy xong (dù thành công hay thất bại), khối `.finally()` tự giảm `activeJobs`
+   * và gọi lại `drainQueue()` để kéo job kế tiếp vào chạy.
+   */
   private drainQueue(): void {
     while (this.activeJobs < this.maxConcurrency && this.pendingQueue.length > 0) {
       const next = this.pendingQueue.shift();
@@ -745,6 +854,11 @@ export class TreeSitterJobQueue implements JobQueue {
     }
   }
 
+  /**
+   * Khởi tạo `LLMClient` cho từng job kèm bộ đo đạc `MetricsTracker` riêng.
+   * Cơ chế an toàn: nếu máy chưa cấu hình `LLM_API_KEY` hợp lệ trong `.env`,
+   * tự động chuyển sang provider `"mock"` kèm log cảnh báo để job không crash.
+   */
   private createJobLLMClient(metrics: MetricsTracker): LLMClient {
     const candidate = new LLMClient({
       ...(this.llmProviderOverride ? { provider: this.llmProviderOverride } : {}),
@@ -759,14 +873,19 @@ export class TreeSitterJobQueue implements JobQueue {
     return candidate;
   }
 
+  /**
+   * Hàm điều phối toàn bộ 7 chặng phân tích ngầm của một job thật.
+   */
   private async processRealJob(
     jobId: string,
     payload: AnalyzeRequest,
     startedAt: number
   ): Promise<void> {
+    // Đường dẫn thư mục tạm chứa mã nguồn vừa clone cho riêng job này
     const cloneDir = path.join(this.reposBaseDir, jobId);
 
     try {
+      // === CHẶNG 1: Clone nông (shallow clone) GitHub repository ===
       logger.info("Cloning repository for Tree-sitter + AI Harness analysis", {
         job_id: jobId,
         repo_url: payload.repo_url,
@@ -781,15 +900,19 @@ export class TreeSitterJobQueue implements JobQueue {
         payload.commit_sha
       );
 
+      // === CHẶNG 2: Quét & phân tích AST bằng Tree-sitter ===
+      // - codeMap: đã lọc theo payload.changed_files (nếu client chỉ định file cần phân tích)
+      // - fullCodeMap: bản đồ toàn bộ repo giúp AI vẫn tra cứu được hàm nằm ở file khác qua Tool Calling
       const { projectInfo, parsedFiles, codeMap, fullCodeMap } =
         await analyzeRepositoryToCodeMap(cloned.repoDir, payload.changed_files);
 
-      // Luôn ghi nhận đúng commit SHA thật đã checkout thay vì tin mù chuỗi client gửi lên
+      // Luôn ghi nhận đúng commit SHA thật đã checkout từ git rev-parse HEAD thay vì tin chuỗi client gửi lên
       const resolvedCommitSha = cloned.commitSha;
       const metrics = new MetricsTracker();
       const llm = this.createJobLLMClient(metrics);
       const systemPrompt = await loadSystemPromptV3();
 
+      // === CHẶNG 3: Phân nhóm file (Feature/Folder + Call Graph + cắt batch + Round-Robin) ===
       const moduleGroups = groupFilesForDocumentation(
         parsedFiles,
         codeMap,
@@ -802,10 +925,12 @@ export class TreeSitterJobQueue implements JobQueue {
       let totalAttemptsUsed = 0;
       const isRealLlm = llm.getProviderInfo().provider !== "mock";
 
+      // === CHẶNG 4: Lặp qua từng batch module để AI Harness v3 sinh tài liệu & tự kiểm chứng ===
       for (let i = 0; i < moduleGroups.length; i++) {
         const group = moduleGroups[i];
         if (!group) continue;
 
+        // Nghỉ giữa 2 lượt gọi LLM thật (mặc định 2.5s hoặc AI_INTER_DOC_DELAY_MS) để hạn chế lỗi 429 Free Tier
         if (i > 0 && isRealLlm && this.interDocDelayMs > 0) {
           await new Promise((resolve) => setTimeout(resolve, this.interDocDelayMs));
         }
@@ -827,6 +952,7 @@ export class TreeSitterJobQueue implements JobQueue {
           code_map_only_prompt: useCodeMapOnly,
         });
 
+        // Gọi vòng lặp sinh tài liệu + tự kiểm tra hallucination & cú pháp Mermaid (tối đa 3 lần thử)
         const genResult = await generateDocumentWithSelfCheck({
           llm,
           docId: group.docId,
@@ -843,6 +969,7 @@ export class TreeSitterJobQueue implements JobQueue {
           systemPrompt,
         });
 
+        // Ghi nhận số liệu thực nghiệm (tỷ lệ bịa tên hàm, tỷ lệ sơ đồ hợp lệ trước/sau sửa lỗi)
         metrics.recordDocumentCheck({
           hallucinatedCount: genResult.finalVerification.hallucinatedSymbols.length,
           referencedCount: genResult.finalVerification.referencedSymbolCount,
@@ -855,6 +982,7 @@ export class TreeSitterJobQueue implements JobQueue {
         generatedModuleEntries.push({ group, doc: genResult.document });
       }
 
+      // === CHẶNG 5: Gộp Map-Reduce các phần cùng module & dựng tài liệu tổng quan overview.md ===
       const moduleDocs = mergeMultiPartModuleDocs(generatedModuleEntries);
 
       // Tổng hợp trang kiến trúc tổng quan `overview.md` bằng Bottom-Up LLM (KAN-6)
@@ -909,6 +1037,7 @@ export class TreeSitterJobQueue implements JobQueue {
 
       const documents: DocItem[] = [...moduleDocs, overviewDoc];
 
+      // === CHẶNG 6: Lưu trữ kép (Dual-Write: đĩa cứng Local + metrics.json + Backup Supabase) ===
       const resultPayload: LocalJobResult = {
         job_id: jobId,
         status: "done",
@@ -917,11 +1046,12 @@ export class TreeSitterJobQueue implements JobQueue {
         documents,
       };
 
+      // 6a. Lưu file kết quả vật lý ra data/jobs/<job_id>/result.json
       const resultPath = await this.fileStorage.saveJobResult(jobId, resultPayload);
       const metricsSummary = metrics.summarize();
       const providerInfo = llm.getProviderInfo();
 
-      // metadata gửi Supabase: giữ nguyên các field như cũ, chỉ tách ra thành biến
+      // Thống kê thực nghiệm lưu vào cột `metadata` (jsonb) trên Supabase
       const metadata = {
         pipeline_mode: "tree_sitter_ai_harness_v3",
         llm_provider: providerInfo.provider,
@@ -944,7 +1074,7 @@ export class TreeSitterJobQueue implements JobQueue {
         frameworks: projectInfo.frameworks,
       };
 
-      // metrics.json cho CLI preview = metadata + repo_url + 2 field (sơ đồ hợp lệ trước vòng tự sửa, số lượt gọi AI)
+      // 6b. Ghi thêm file metrics.json (cạnh result.json) để CLI `npm run preview` hiển thị bảng chỉ số
       const jobMetrics = {
         ...metadata,
         repo_url: payload.repo_url, // CLI preview lấy tên dự án GitHub làm tiêu đề
@@ -955,13 +1085,14 @@ export class TreeSitterJobQueue implements JobQueue {
       try {
         await this.fileStorage.saveJobMetrics(jobId, jobMetrics);
       } catch (err) {
-        // không ghi được metrics.json thì job vẫn thành công
+        // Không ghi được metrics.json thì chỉ cảnh báo, tuyệt đối không làm hỏng trạng thái job chính
         logger.warn("Could not write metrics.json", {
           job_id: jobId,
           reason: err instanceof Error ? err.message : String(err),
         });
       }
 
+      // 6c. Cập nhật bản ghi trên Supabase sang "done" kèm bản sao lưu jsonb & metadata
       await this.jobStore.update(jobId, {
         status: "done",
         commit_sha: resolvedCommitSha,
@@ -984,6 +1115,7 @@ export class TreeSitterJobQueue implements JobQueue {
         result_path: resultPath,
       });
     } catch (err) {
+      // === CHẶNG 7a: Bắt mọi lỗi trong quá trình chạy nền để không làm sập server Express ===
       const message =
         err instanceof Error ? err.message : "Unexpected Tree-sitter / AI Harness processing error";
       logger.error("Background analysis job failed", {
@@ -1006,6 +1138,7 @@ export class TreeSitterJobQueue implements JobQueue {
         });
       }
     } finally {
+      // === CHẶNG 7b: Luôn dọn sạch thư mục repo đã clone (trừ khi bật keepClonedRepo = true) ===
       if (!this.keepClonedRepo) {
         await fs.rm(cloneDir, { recursive: true, force: true }).catch(() => undefined);
       }

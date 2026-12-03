@@ -14,6 +14,7 @@ import {
   kiem_tra_cu_phap_so_do,
   kiem_tra_cu_phap_so_do_chuan,
   LLMClient,
+  MetricsTracker,
   verifyDocument,
   xem_ham_lien_quan,
 } from "../src/ai_harness/index.js";
@@ -500,6 +501,173 @@ test("runVersionBenchmark (--mock): chạy đủ 3 phiên bản v1, v2, v3 trên
     assert.ok(v3 && v3.filesProcessed === 2);
     assert.equal(v3.mermaidSuccessAfterPercent, 100);
     assert.ok(report.changedFilesSavings.fullRunTokens >= report.changedFilesSavings.changedOnlyTokens);
+  } finally {
+    await fs.rm(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+test("MetricsTracker tracks hallucination rate before and after retry with backwards compatibility", () => {
+  const tracker = new MetricsTracker();
+  tracker.recordDocumentCheck({
+    hallucinatedBeforeRetryCount: 2,
+    referencedBeforeRetryCount: 10,
+    hallucinatedCount: 0,
+    referencedCount: 10,
+    validBeforeRetry: true,
+    validAfterRetry: true,
+  });
+
+  const summary = tracker.summarize();
+  assert.equal(summary.hallucinationRateBeforePercent, 20);
+  assert.equal(summary.hallucinationRatePercent, 0);
+  assert.equal(summary.totalHallucinatedSymbolsBeforeRetry, 2);
+  assert.equal(summary.totalHallucinatedSymbols, 0);
+
+  const compatTracker = new MetricsTracker();
+  compatTracker.recordDocumentCheck({
+    hallucinatedCount: 1,
+    referencedCount: 4,
+    validBeforeRetry: true,
+    validAfterRetry: true,
+  });
+
+  const compatSummary = compatTracker.summarize();
+  assert.equal(compatSummary.hallucinationRateBeforePercent, 25);
+  assert.equal(compatSummary.hallucinationRatePercent, 25);
+});
+
+test("generateDocumentWithSelfCheck preserves initialVerification hallucinations when retry fixes them", async () => {
+  const authNode: CodeMapNode = {
+    node_id: "fn_src_services_auth_service_login",
+    name: "login",
+    file_path: "src/services/authService.ts",
+    start_line: 1,
+    end_line: 3,
+    calls: [],
+  };
+
+  let callIndex = 0;
+  const stubLlm = {
+    async generate() {
+      const attempt = callIndex++;
+      const text =
+        attempt === 0
+          ? JSON.stringify({
+              title: "Auth Service",
+              specs: [
+                {
+                  key: "Mục đích",
+                  value: "Hàm `login` gọi nhầm `fakeGhostHelper()`.",
+                },
+              ],
+              markdown: "Hàm `login` gọi `fakeGhostHelper()`.",
+              mermaid_diagram: 'flowchart TD\n  A["Start"] --> B["End"]',
+              source_node_ids: [authNode.node_id],
+            })
+          : JSON.stringify({
+              title: "Auth Service",
+              specs: [
+                {
+                  key: "Mục đích",
+                  value: "Hàm `login` xử lý đăng nhập.",
+                },
+              ],
+              markdown: "Hàm `login` xử lý đăng nhập.",
+              mermaid_diagram: 'flowchart TD\n  A["Start"] --> B["End"]',
+              source_node_ids: [authNode.node_id],
+            });
+      return {
+        rawText: text,
+        usage: { promptTokens: 50, completionTokens: 50, totalTokens: 100 },
+        latencyMs: 5,
+        provider: "mock" as const,
+        model: "mock-stub",
+        toolCallsCount: 0,
+        toolCallsLog: [],
+      };
+    },
+  } as unknown as LLMClient;
+
+  const res = await generateDocumentWithSelfCheck({
+    llm: stubLlm,
+    docId: "doc_auth",
+    docPath: "modules/auth.md",
+    targetFilePath: "src/services/authService.ts",
+    sourceContent: "export function login(email: string) { return email; }\n",
+    codeMap: [authNode],
+    fullRepoCodeMap: [authNode],
+    enableTools: false,
+    maxRetries: 2,
+  });
+
+  assert.equal(res.attemptsUsed, 2);
+  assert.ok(res.initialVerification?.hallucinatedSymbols.includes("fakeGhostHelper"));
+  assert.deepEqual(res.finalVerification.hallucinatedSymbols, []);
+});
+
+test("runVersionBenchmark and buildBenchmarkMarkdownReport expose before/after hallucination metrics and symbols", async () => {
+  const tmpRepo = await fs.mkdtemp(path.join(os.tmpdir(), "doc-gen-bench-hallucination-"));
+  try {
+    await fs.mkdir(path.join(tmpRepo, "src", "services"), { recursive: true });
+    await fs.mkdir(path.join(tmpRepo, "src", "utils"), { recursive: true });
+
+    const authContent =
+      "import { signJwtToken } from '../utils/jwtHelper.js';\nexport function login(email: string) {\n  return signJwtToken(email);\n}\n";
+    const jwtContent =
+      "export function signJwtToken(id: string) {\n  return `jwt_${id}`;\n}\n";
+
+    await fs.writeFile(path.join(tmpRepo, "src", "services", "authService.ts"), authContent, "utf-8");
+    await fs.writeFile(path.join(tmpRepo, "src", "utils", "jwtHelper.ts"), jwtContent, "utf-8");
+
+    const codeMap: CodeMapNode[] = [
+      {
+        node_id: "fn_src_services_auth_service_login",
+        name: "login",
+        file_path: "src/services/authService.ts",
+        start_line: 2,
+        end_line: 4,
+        calls: ["fn_src_utils_jwt_sign"],
+      },
+      {
+        node_id: "fn_src_utils_jwt_sign",
+        name: "signJwtToken",
+        file_path: "src/utils/jwtHelper.ts",
+        start_line: 1,
+        end_line: 3,
+        calls: [],
+      },
+    ];
+
+    const report = await runVersionBenchmark({
+      repoLabel: "tmp/sample-hallucination",
+      repoDir: tmpRepo,
+      commitSha: "abc1234",
+      files: [
+        { relativePath: "src/services/authService.ts", content: authContent, lineCount: 4 },
+        { relativePath: "src/utils/jwtHelper.ts", content: jwtContent, lineCount: 3 },
+      ],
+      codeMap,
+      useMock: true,
+      delayMs: 0,
+    });
+
+    for (const version of report.versions) {
+      assert.equal(typeof version.hallucinationRateBeforePercent, "number");
+      assert.equal(typeof version.hallucinationRateAfterPercent, "number");
+      assert.equal(version.hallucinationRateAfterPercent, version.hallucinationRatePercent);
+    }
+
+    const v1 = report.versions.find((v) => v.version === "v1");
+    assert.ok(
+      v1 &&
+        typeof v1.hallucinationRateBeforePercent === "number" &&
+        v1.hallucinationRateBeforePercent > 0
+    );
+
+    const md = buildBenchmarkMarkdownReport(report);
+    assert.ok(md.includes("Bịa trước sửa"));
+    assert.ok(md.includes("Bịa sau sửa"));
+    assert.ok(md.includes("AuditLogger.recordCloudEvent"));
   } finally {
     await fs.rm(tmpRepo, { recursive: true, force: true });
   }

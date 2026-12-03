@@ -5,6 +5,9 @@ export interface RunSummaryMetrics {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  totalHallucinatedSymbolsBeforeRetry: number;
+  totalReferencedSymbolsBeforeRetry: number;
+  hallucinationRateBeforePercent: number;
   totalHallucinatedSymbols: number;
   totalReferencedSymbols: number;
   hallucinationRatePercent: number;
@@ -19,6 +22,8 @@ export class MetricsTracker {
   private calls = 0;
   private promptTokens = 0;
   private completionTokens = 0;
+  private hallucinatedSymbolsBeforeRetry = 0;
+  private referencedSymbolsBeforeRetry = 0;
   private hallucinatedSymbols = 0;
   private referencedSymbols = 0;
   private diagramsChecked = 0;
@@ -32,11 +37,17 @@ export class MetricsTracker {
   }
 
   recordDocumentCheck(params: {
+    hallucinatedBeforeRetryCount?: number;
+    referencedBeforeRetryCount?: number;
     hallucinatedCount: number;
     referencedCount: number;
     validBeforeRetry: boolean;
     validAfterRetry: boolean;
   }): void {
+    this.hallucinatedSymbolsBeforeRetry +=
+      params.hallucinatedBeforeRetryCount ?? params.hallucinatedCount;
+    this.referencedSymbolsBeforeRetry +=
+      params.referencedBeforeRetryCount ?? params.referencedCount;
     this.hallucinatedSymbols += params.hallucinatedCount;
     this.referencedSymbols += params.referencedCount;
     this.diagramsChecked += 1;
@@ -46,6 +57,15 @@ export class MetricsTracker {
 
   summarize(): RunSummaryMetrics {
     const totalTokens = this.promptTokens + this.completionTokens;
+    const hallucinationRateBeforePercent =
+      this.referencedSymbolsBeforeRetry > 0
+        ? Number(
+            (
+              (this.hallucinatedSymbolsBeforeRetry / this.referencedSymbolsBeforeRetry) *
+              100
+            ).toFixed(2)
+          )
+        : 0;
     const hallucinationRatePercent =
       this.referencedSymbols > 0
         ? Number(((this.hallucinatedSymbols / this.referencedSymbols) * 100).toFixed(2))
@@ -64,6 +84,9 @@ export class MetricsTracker {
       promptTokens: this.promptTokens,
       completionTokens: this.completionTokens,
       totalTokens,
+      totalHallucinatedSymbolsBeforeRetry: this.hallucinatedSymbolsBeforeRetry,
+      totalReferencedSymbolsBeforeRetry: this.referencedSymbolsBeforeRetry,
+      hallucinationRateBeforePercent,
       totalHallucinatedSymbols: this.hallucinatedSymbols,
       totalReferencedSymbols: this.referencedSymbols,
       hallucinationRatePercent,

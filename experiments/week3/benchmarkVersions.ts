@@ -30,6 +30,8 @@ export interface BenchmarkVersionSummary {
   completionTokens: number;
   totalCalls: number;
   toolCallsCount: number;
+  hallucinationRateBeforePercent?: number;
+  hallucinationRateAfterPercent?: number;
   hallucinationRatePercent: number;
   mermaidSuccessBeforePercent: number;
   mermaidSuccessAfterPercent: number;
@@ -55,6 +57,8 @@ export interface BenchmarkPerFileDetail {
   v2: {
     tokens: number;
     attemptsUsed: number;
+    hallucinatedSymbolsBefore?: string[];
+    hallucinatedSymbolsAfter?: string[];
     hallucinatedSymbols: string[];
     mermaidValidBefore: boolean;
     mermaidValidAfter: boolean;
@@ -63,6 +67,8 @@ export interface BenchmarkPerFileDetail {
     tokens: number;
     attemptsUsed: number;
     toolCallsCount: number;
+    hallucinatedSymbolsBefore?: string[];
+    hallucinatedSymbolsAfter?: string[];
     hallucinatedSymbols: string[];
     mermaidValidBefore: boolean;
     mermaidValidAfter: boolean;
@@ -139,6 +145,8 @@ function buildVersionSummary(
     completionTokens: summary.completionTokens,
     totalCalls: summary.totalCalls,
     toolCallsCount,
+    hallucinationRateBeforePercent: summary.hallucinationRateBeforePercent,
+    hallucinationRateAfterPercent: summary.hallucinationRatePercent,
     hallucinationRatePercent: summary.hallucinationRatePercent,
     mermaidSuccessBeforePercent: summary.mermaidSuccessBeforePercent,
     mermaidSuccessAfterPercent: summary.mermaidSuccessAfterPercent,
@@ -201,6 +209,8 @@ export async function runVersionBenchmark(
       mermaidCheckV1
     );
     metricsV1.recordDocumentCheck({
+      hallucinatedBeforeRetryCount: checkV1.hallucinatedSymbols.length,
+      referencedBeforeRetryCount: checkV1.referencedSymbolCount,
       hallucinatedCount: checkV1.hallucinatedSymbols.length,
       referencedCount: checkV1.referencedSymbolCount,
       validBeforeRetry: checkV1.mermaidCheck.valid,
@@ -225,7 +235,10 @@ export async function runVersionBenchmark(
       systemPrompt: promptV2,
     });
     v2ToolCalls += resV2.toolCallsCount;
+    const initV2 = resV2.initialVerification ?? resV2.finalVerification;
     metricsV2.recordDocumentCheck({
+      hallucinatedBeforeRetryCount: initV2.hallucinatedSymbols.length,
+      referencedBeforeRetryCount: initV2.referencedSymbolCount,
       hallucinatedCount: resV2.finalVerification.hallucinatedSymbols.length,
       referencedCount: resV2.finalVerification.referencedSymbolCount,
       validBeforeRetry: resV2.initialMermaidValid,
@@ -249,7 +262,10 @@ export async function runVersionBenchmark(
       systemPrompt: promptV3,
     });
     v3ToolCalls += resV3.toolCallsCount;
+    const initV3 = resV3.initialVerification ?? resV3.finalVerification;
     metricsV3.recordDocumentCheck({
+      hallucinatedBeforeRetryCount: initV3.hallucinatedSymbols.length,
+      referencedBeforeRetryCount: initV3.referencedSymbolCount,
       hallucinatedCount: resV3.finalVerification.hallucinatedSymbols.length,
       referencedCount: resV3.finalVerification.referencedSymbolCount,
       validBeforeRetry: resV3.initialMermaidValid,
@@ -268,6 +284,8 @@ export async function runVersionBenchmark(
       v2: {
         tokens: resV2.totalTokens,
         attemptsUsed: resV2.attemptsUsed,
+        hallucinatedSymbolsBefore: initV2.hallucinatedSymbols,
+        hallucinatedSymbolsAfter: resV2.finalVerification.hallucinatedSymbols,
         hallucinatedSymbols: resV2.finalVerification.hallucinatedSymbols,
         mermaidValidBefore: resV2.initialMermaidValid,
         mermaidValidAfter: resV2.finalVerification.mermaidCheck.valid,
@@ -276,6 +294,8 @@ export async function runVersionBenchmark(
         tokens: resV3.totalTokens,
         attemptsUsed: resV3.attemptsUsed,
         toolCallsCount: resV3.toolCallsCount,
+        hallucinatedSymbolsBefore: initV3.hallucinatedSymbols,
+        hallucinatedSymbolsAfter: resV3.finalVerification.hallucinatedSymbols,
         hallucinatedSymbols: resV3.finalVerification.hallucinatedSymbols,
         mermaidValidBefore: resV3.initialMermaidValid,
         mermaidValidAfter: resV3.finalVerification.mermaidCheck.valid,
@@ -335,19 +355,39 @@ export async function runVersionBenchmark(
   };
 }
 
+function formatHallucinationSymbols(symbols: string[], limit = 3): string {
+  if (symbols.length === 0) return "";
+  const shown = symbols.slice(0, limit).map((s) => `\`${s}\``);
+  const suffix = symbols.length > limit ? `, +${symbols.length - limit}` : "";
+  return ` (${shown.join(", ")}${suffix})`;
+}
+
+function formatSinglePassHallucination(symbols: string[]): string {
+  return `bịa ${symbols.length}${formatHallucinationSymbols(symbols)}`;
+}
+
+function formatBeforeAfterHallucination(before: string[], after: string[]): string {
+  const caught = before.length > 0 ? before : after;
+  return `bịa ${before.length}→${after.length}${formatHallucinationSymbols(caught)}`;
+}
+
 export function buildBenchmarkMarkdownReport(report: BenchmarkComparisonReport): string {
   const versionRows = report.versions
-    .map(
-      (v) =>
-        `| **${v.label}** | ${v.filesProcessed} | ${v.hallucinationRatePercent}% | ${v.mermaidSuccessBeforePercent}% | ${v.mermaidSuccessAfterPercent}% | ${v.totalTokens} | ${v.toolCallsCount} |`
-    )
+    .map((v) => {
+      const rateBefore = v.hallucinationRateBeforePercent ?? v.hallucinationRatePercent;
+      const rateAfter = v.hallucinationRateAfterPercent ?? v.hallucinationRatePercent;
+      return `| **${v.label}** | ${v.filesProcessed} | ${rateBefore}% | ${rateAfter}% | ${v.mermaidSuccessBeforePercent}% | ${v.mermaidSuccessAfterPercent}% | ${v.totalTokens} | ${v.toolCallsCount} |`;
+    })
     .join("\n");
 
   const detailRows = report.perFileDetails
-    .map(
-      (d) =>
-        `| \`${d.filePath}\` (${d.lineCount}L / ${d.nodeCount} nodes) | ${d.v1.tokens} tk, bịa ${d.v1.hallucinatedSymbols.length}, Mermaid ${d.v1.mermaidValid ? "OK" : "Lỗi"} | ${d.v2.tokens} tk (${d.v2.attemptsUsed} lần), bịa ${d.v2.hallucinatedSymbols.length}, Mermaid ${d.v2.mermaidValidAfter ? "OK" : "Lỗi"} | ${d.v3.tokens} tk (${d.v3.attemptsUsed} lần, ${d.v3.toolCallsCount} tools), bịa ${d.v3.hallucinatedSymbols.length}, Mermaid ${d.v3.mermaidValidAfter ? "OK" : "Lỗi"} |`
-    )
+    .map((d) => {
+      const v2Before = d.v2.hallucinatedSymbolsBefore ?? d.v2.hallucinatedSymbols;
+      const v2After = d.v2.hallucinatedSymbolsAfter ?? d.v2.hallucinatedSymbols;
+      const v3Before = d.v3.hallucinatedSymbolsBefore ?? d.v3.hallucinatedSymbols;
+      const v3After = d.v3.hallucinatedSymbolsAfter ?? d.v3.hallucinatedSymbols;
+      return `| \`${d.filePath}\` (${d.lineCount}L / ${d.nodeCount} nodes) | ${d.v1.tokens} tk, ${formatSinglePassHallucination(d.v1.hallucinatedSymbols)}, Mermaid ${d.v1.mermaidValid ? "OK" : "Lỗi"} | ${d.v2.tokens} tk (${d.v2.attemptsUsed} lần), ${formatBeforeAfterHallucination(v2Before, v2After)}, Mermaid ${d.v2.mermaidValidAfter ? "OK" : "Lỗi"} | ${d.v3.tokens} tk (${d.v3.attemptsUsed} lần, ${d.v3.toolCallsCount} tools), ${formatBeforeAfterHallucination(v3Before, v3After)}, Mermaid ${d.v3.mermaidValidAfter ? "OK" : "Lỗi"} |`;
+    })
     .join("\n");
 
   const savings = report.changedFilesSavings;
@@ -362,8 +402,8 @@ export function buildBenchmarkMarkdownReport(report: BenchmarkComparisonReport):
     "",
     "## 1. Bảng Tổng hợp 3 Chỉ số Đề bài",
     "",
-    "| Phiên bản | Số file | Hallucination Rate | Mermaid trước sửa | Mermaid sau sửa | Tổng Token | Tool Calls |",
-    "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+    "| Phiên bản | Số file | Bịa trước sửa | Bịa sau sửa | Mermaid trước sửa | Mermaid sau sửa | Tổng Token | Tool Calls |",
+    "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     versionRows,
     "",
     "## 2. Ước lượng Tiết kiệm Token khi Cập nhật Cục bộ (`changed_files`)",
@@ -378,6 +418,12 @@ export function buildBenchmarkMarkdownReport(report: BenchmarkComparisonReport):
     "| File | Phương án A (`v1`) | Trung gian (`v2`) | AI Harness (`v3`) |",
     "| :--- | :--- | :--- | :--- |",
     detailRows || "| *(Chưa có dữ liệu chi tiết từng file)* | - | - | - |",
+    "",
+    "## 4. Cơ chế Kiểm chứng Tự động (Chống Bịa / Hallucination & Sơ đồ)",
+    "",
+    "- **Phát hiện bịa đặt (`verifyDocument()` trong `src/ai_harness/verifier.ts`):** Đối chiếu toàn bộ `source_node_ids` và mọi định danh trong dấu backtick `` `...` `` (ở cả `markdown` lẫn `specs`) với `code_map` từ Tree-sitter và mã nguồn thật của module; bất kỳ hàm/lớp giả nào không tồn tại đều bị gắn cờ `hallucinatedSymbols`.",
+    "- **Kiểm tra sơ đồ (`kiem_tra_cu_phap_so_do_chuan()`):** Chạy trình `mermaid.parse()` thật ngay trong Node.js để phát hiện sớm mọi lỗi cú pháp trước khi lưu kết quả.",
+    "- **Vòng Self-Check (`generateDocumentWithSelfCheck()`):** Ghi nhận số liệu ngay từ bản nháp đầu tiên (*trước sửa*), phản hồi chính xác danh sách lỗi về cho LLM tự sửa tối đa 3 lần, rồi chốt lại kết quả (*sau sửa*). Các ca kiểm thử bắt bịa có chủ đích nằm trong `tests/ai-harness.test.ts` và `tests/vitest/chaos/ai.chaos.test.ts`.",
     "",
   ].join("\n");
 }

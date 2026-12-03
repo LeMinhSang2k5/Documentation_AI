@@ -377,7 +377,7 @@ export async function generateDocumentWithSelfCheck(params: {
       referenceSourceText,
       mermaidCheck
     );
-    if (attempt === 0) {
+    if (!initialVerification) {
       initialMermaidValid = verification.mermaidCheck.valid;
       initialVerification = verification;
     }

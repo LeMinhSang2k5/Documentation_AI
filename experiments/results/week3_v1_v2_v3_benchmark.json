@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-01T11:13:14.610Z",
+  "generatedAt": "2026-12-03T11:48:01.134Z",
   "repoLabel": "https://github.com/LeMinhSang2k5/TodoAppCloud",
   "commitSha": "58629bb",
   "provider": "gemini",
@@ -7,44 +7,52 @@
   "filesAnalyzed": [
     "src/hooks/useSettings.js",
     "src/api/client.js",
-    "src/hooks/useTasks.js"
+    "src/hooks/useTasks.js",
+    "src/hooks/useProjects.js",
+    "src/hooks/useFolders.js"
   ],
   "versions": [
     {
       "version": "v1",
       "label": "v1 (Raw file, no harness)",
-      "filesProcessed": 3,
-      "totalTokens": 5200,
-      "promptTokens": 2364,
-      "completionTokens": 2836,
-      "totalCalls": 3,
+      "filesProcessed": 5,
+      "totalTokens": 7858,
+      "promptTokens": 3473,
+      "completionTokens": 4385,
+      "totalCalls": 5,
       "toolCallsCount": 0,
+      "hallucinationRateBeforePercent": 0,
+      "hallucinationRateAfterPercent": 0,
       "hallucinationRatePercent": 0,
-      "mermaidSuccessBeforePercent": 0,
-      "mermaidSuccessAfterPercent": 0
+      "mermaidSuccessBeforePercent": 40,
+      "mermaidSuccessAfterPercent": 40
     },
     {
       "version": "v2",
       "label": "v2 (Structured JSON + Self-check)",
-      "filesProcessed": 3,
-      "totalTokens": 10008,
-      "promptTokens": 6340,
-      "completionTokens": 3668,
-      "totalCalls": 3,
+      "filesProcessed": 5,
+      "totalTokens": 19313,
+      "promptTokens": 12944,
+      "completionTokens": 6369,
+      "totalCalls": 6,
       "toolCallsCount": 0,
+      "hallucinationRateBeforePercent": 0,
+      "hallucinationRateAfterPercent": 0,
       "hallucinationRatePercent": 0,
-      "mermaidSuccessBeforePercent": 100,
+      "mermaidSuccessBeforePercent": 80,
       "mermaidSuccessAfterPercent": 100
     },
     {
       "version": "v3",
       "label": "v3 (code_map + 3 Tools + Self-check)",
-      "filesProcessed": 3,
-      "totalTokens": 42197,
-      "promptTokens": 34957,
-      "completionTokens": 7240,
-      "totalCalls": 3,
-      "toolCallsCount": 24,
+      "filesProcessed": 5,
+      "totalTokens": 74571,
+      "promptTokens": 61545,
+      "completionTokens": 13026,
+      "totalCalls": 5,
+      "toolCallsCount": 11,
+      "hallucinationRateBeforePercent": 0,
+      "hallucinationRateAfterPercent": 0,
       "hallucinationRatePercent": 0,
       "mermaidSuccessBeforePercent": 100,
       "mermaidSuccessAfterPercent": 100
@@ -52,10 +60,10 @@
   ],
   "changedFilesSavings": {
     "simulatedChangedFile": "src/hooks/useSettings.js",
-    "fullRunTokens": 42197,
-    "changedOnlyTokens": 18126,
-    "savedTokens": 24071,
-    "savedPercent": 57.04
+    "fullRunTokens": 74571,
+    "changedOnlyTokens": 12710,
+    "savedTokens": 61861,
+    "savedPercent": 82.96
   },
   "perFileDetails": [
     {
@@ -63,21 +71,25 @@
       "lineCount": 98,
       "nodeCount": 5,
       "v1": {
-        "tokens": 1992,
+        "tokens": 1866,
         "hallucinatedSymbols": [],
         "mermaidValid": false
       },
       "v2": {
-        "tokens": 3353,
+        "tokens": 3375,
         "attemptsUsed": 1,
+        "hallucinatedSymbolsBefore": [],
+        "hallucinatedSymbolsAfter": [],
         "hallucinatedSymbols": [],
         "mermaidValidBefore": true,
         "mermaidValidAfter": true
       },
       "v3": {
-        "tokens": 18126,
+        "tokens": 12710,
         "attemptsUsed": 1,
-        "toolCallsCount": 7,
+        "toolCallsCount": 2,
+        "hallucinatedSymbolsBefore": [],
+        "hallucinatedSymbolsAfter": [],
         "hallucinatedSymbols": [],
         "mermaidValidBefore": true,
         "mermaidValidAfter": true
@@ -88,21 +100,25 @@
       "lineCount": 63,
       "nodeCount": 9,
       "v1": {
-        "tokens": 1794,
+        "tokens": 1885,
         "hallucinatedSymbols": [],
         "mermaidValid": false
       },
       "v2": {
-        "tokens": 3558,
+        "tokens": 3252,
         "attemptsUsed": 1,
+        "hallucinatedSymbolsBefore": [],
+        "hallucinatedSymbolsAfter": [],
         "hallucinatedSymbols": [],
         "mermaidValidBefore": true,
         "mermaidValidAfter": true
       },
       "v3": {
-        "tokens": 12100,
+        "tokens": 16158,
         "attemptsUsed": 1,
-        "toolCallsCount": 10,
+        "toolCallsCount": 3,
+        "hallucinatedSymbolsBefore": [],
+        "hallucinatedSymbolsAfter": [],
         "hallucinatedSymbols": [],
         "mermaidValidBefore": true,
         "mermaidValidAfter": true
@@ -113,21 +129,83 @@
       "lineCount": 52,
       "nodeCount": 6,
       "v1": {
-        "tokens": 1414,
+        "tokens": 1417,
         "hallucinatedSymbols": [],
-        "mermaidValid": false
+        "mermaidValid": true
       },
       "v2": {
-        "tokens": 3097,
+        "tokens": 7336,
+        "attemptsUsed": 2,
+        "hallucinatedSymbolsBefore": [],
+        "hallucinatedSymbolsAfter": [],
+        "hallucinatedSymbols": [],
+        "mermaidValidBefore": false,
+        "mermaidValidAfter": true
+      },
+      "v3": {
+        "tokens": 18833,
         "attemptsUsed": 1,
+        "toolCallsCount": 2,
+        "hallucinatedSymbolsBefore": [],
+        "hallucinatedSymbolsAfter": [],
+        "hallucinatedSymbols": [],
+        "mermaidValidBefore": true,
+        "mermaidValidAfter": true
+      }
+    },
+    {
+      "filePath": "src/hooks/useProjects.js",
+      "lineCount": 46,
+      "nodeCount": 5,
+      "v1": {
+        "tokens": 1377,
+        "hallucinatedSymbols": [],
+        "mermaidValid": true
+      },
+      "v2": {
+        "tokens": 2726,
+        "attemptsUsed": 1,
+        "hallucinatedSymbolsBefore": [],
+        "hallucinatedSymbolsAfter": [],
         "hallucinatedSymbols": [],
         "mermaidValidBefore": true,
         "mermaidValidAfter": true
       },
       "v3": {
-        "tokens": 11971,
+        "tokens": 16665,
         "attemptsUsed": 1,
-        "toolCallsCount": 7,
+        "toolCallsCount": 2,
+        "hallucinatedSymbolsBefore": [],
+        "hallucinatedSymbolsAfter": [],
+        "hallucinatedSymbols": [],
+        "mermaidValidBefore": true,
+        "mermaidValidAfter": true
+      }
+    },
+    {
+      "filePath": "src/hooks/useFolders.js",
+      "lineCount": 44,
+      "nodeCount": 5,
+      "v1": {
+        "tokens": 1313,
+        "hallucinatedSymbols": [],
+        "mermaidValid": false
+      },
+      "v2": {
+        "tokens": 2624,
+        "attemptsUsed": 1,
+        "hallucinatedSymbolsBefore": [],
+        "hallucinatedSymbolsAfter": [],
+        "hallucinatedSymbols": [],
+        "mermaidValidBefore": true,
+        "mermaidValidAfter": true
+      },
+      "v3": {
+        "tokens": 10205,
+        "attemptsUsed": 1,
+        "toolCallsCount": 2,
+        "hallucinatedSymbolsBefore": [],
+        "hallucinatedSymbolsAfter": [],
         "hallucinatedSymbols": [],
         "mermaidValidBefore": true,
         "mermaidValidAfter": true

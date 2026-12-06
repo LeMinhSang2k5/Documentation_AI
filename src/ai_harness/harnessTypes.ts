@@ -24,9 +24,11 @@ export interface LLMGenerateRequest {
   systemPrompt: string;
   userPrompt: string;
   expectJsonSchema?: boolean;
+  /** Cho phép truyền JSON Schema tùy chỉnh (VD: AI_NODE_BATCH_JSON_SCHEMA cho chế độ 1 node_id = 1 DocItem) */
+  responseJsonSchema?: Record<string, unknown>;
   toolContext?: ToolExecutionContext;
   mockContext?: {
-    mode: "v1_raw" | "v2_structured";
+    mode: "v1_raw" | "v2_structured" | "node_batch";
     filePath: string;
     codeMap: CodeMapNode[];
     retryAttempt?: number;

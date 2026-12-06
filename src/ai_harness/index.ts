@@ -7,10 +7,15 @@ export { LLMClient, type LLMClientConfig } from "./llmClient.js";
 export { MetricsTracker, type RunSummaryMetrics } from "./metrics.js";
 export {
   AI_DOCUMENT_JSON_SCHEMA,
+  AI_NODE_BATCH_JSON_SCHEMA,
   AIDocumentOutputSchema,
+  AINodeBatchOutputSchema,
+  AINodeDocItemSchema,
   DocSpecItemSchema,
   LocalJobResultSchema,
   type AIDocumentOutput,
+  type AINodeBatchOutput,
+  type AINodeDocItemOutput,
 } from "./schema.js";
 export {
   createMermaidLiveUrl,
@@ -44,4 +49,15 @@ export {
   type OverviewGenerationParams,
   type OverviewGenerationResult,
 } from "./overviewGenerator.js";
+export {
+  buildNodeDocPath,
+  generateNodeDocsInBatches,
+  planTopologicalNodeBatches,
+  type NodeBatchGenerationParams,
+  type NodeBatchGenerationResult,
+  type NodeBatchTier,
+  type NodeDocCheckRecord,
+  type PlanNodeBatchesOptions,
+  type PlannedNodeBatch,
+} from "./nodeBatchGenerator.js";
 export * from "./harnessTypes.js";

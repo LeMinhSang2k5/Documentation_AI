@@ -119,6 +119,7 @@ export function loginUser(email: string, pass: string) {
     const queue = new TreeSitterJobQueue(store, fileStorage, {
       reposBaseDir: reposDir,
       llmProvider: "mock",
+      docGranularity: "module",
       maxModuleDocs: 4,
       maxNodesPerDoc: 60,
       interDocDelayMs: 0,
@@ -304,5 +305,78 @@ export function loginUser(email: string, pass: string) {
       nextSpy
     );
     expect(nextSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("TreeSitterJobQueue chế độ DOC_GRANULARITY=node sinh đúng 1 overview.md + mỗi node_id 1 DocItem độc lập", async () => {
+    mockCloneGithubRepository.mockImplementation(async (_url: string, destDir: string) => {
+      await fs.mkdir(path.join(destDir, "src", "utils"), { recursive: true });
+      await fs.mkdir(path.join(destDir, "src", "services"), { recursive: true });
+      await fs.writeFile(
+        path.join(destDir, "src", "utils", "crypto.ts"),
+        "export function hashToken(v: string) { if (!v) return ''; return 'h_' + v; }\n",
+        "utf-8"
+      );
+      await fs.writeFile(
+        path.join(destDir, "src", "services", "auth.ts"),
+        [
+          'import { hashToken } from "../utils/crypto.js";',
+          "export function authenticate(user: string) {",
+          "  if (!user) return null;",
+          "  return hashToken(user);",
+          "}",
+        ].join("\n"),
+        "utf-8"
+      );
+      return {
+        repoDir: destDir,
+        branch: "main",
+        commitSha: "99887766554433221100aabbccddeeff11223344",
+      };
+    });
+
+    const jobId = "doc_job_node_mode_01";
+    await store.create({
+      job_id: jobId,
+      repo_url: "https://github.com/example/demo-node-mode",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+      status: "processing",
+      result_path: null,
+      code_map: null,
+      documents: null,
+      metadata: {},
+      error: null,
+    });
+
+    const queue = new TreeSitterJobQueue(store, fileStorage, {
+      reposBaseDir: reposDir,
+      llmProvider: "mock",
+      docGranularity: "node",
+      maxNodeBatches: 10,
+      interDocDelayMs: 0,
+    });
+
+    queue.enqueue(jobId, {
+      repo_url: "https://github.com/example/demo-node-mode",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+    });
+
+    const finished = await waitForJobTerminal(store, jobId);
+    expect(finished.status).toBe("done");
+    expect(finished.metadata?.doc_granularity).toBe("node");
+
+    const docs = finished.documents ?? [];
+    const codeMap = finished.code_map ?? [];
+    expect(codeMap.length).toBe(2);
+    // 1 overview.md + 2 function docs (mỗi node_id 1 DocItem)
+    expect(docs.length).toBe(3);
+    expect(docs[0]?.path).toBe("overview.md");
+
+    const fnDocs = docs.slice(1);
+    expect(fnDocs.every((d) => d.path.startsWith("functions/"))).toBe(true);
+    expect(fnDocs.every((d) => d.source_node_ids.length === 1)).toBe(true);
   });
 });

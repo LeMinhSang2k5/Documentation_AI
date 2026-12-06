@@ -198,23 +198,45 @@ export async function detectProjectInfo(
   const frameworks = new Set<string>();
   const pathAliases: Record<string, string[]> = {};
 
-  // Check root and immediate subdirectories (monorepo support: e.g. Frontend/, Backend/, Scraper/)
+  // Quét thư mục gốc và tối đa 2 cấp thư mục con để hỗ trợ cả monorepo lồng nhau
+  // (VD: frontend/project/package.json, backend/api/requirements.txt)
+  const ignoredDirs = new Set([
+    "node_modules",
+    "dist",
+    "build",
+    "target",
+    "venv",
+    "__pycache__",
+    "coverage",
+    "vendor",
+  ]);
   const dirsToInspect: string[] = [resolvedRoot];
+  const level1Dirs: string[] = [];
+
   try {
     const entries = await fs.readdir(resolvedRoot, { withFileTypes: true });
     for (const entry of entries) {
-      if (
-        entry.isDirectory() &&
-        !entry.name.startsWith(".") &&
-        entry.name !== "node_modules" &&
-        entry.name !== "dist" &&
-        entry.name !== "build"
-      ) {
-        dirsToInspect.push(path.join(resolvedRoot, entry.name));
+      if (entry.isDirectory() && !entry.name.startsWith(".") && !ignoredDirs.has(entry.name)) {
+        const subDir = path.join(resolvedRoot, entry.name);
+        dirsToInspect.push(subDir);
+        level1Dirs.push(subDir);
       }
     }
   } catch {
-    // Ignore
+    // Bỏ qua nếu không đọc được thư mục gốc
+  }
+
+  for (const parentDir of level1Dirs) {
+    try {
+      const subEntries = await fs.readdir(parentDir, { withFileTypes: true });
+      for (const entry of subEntries) {
+        if (entry.isDirectory() && !entry.name.startsWith(".") && !ignoredDirs.has(entry.name)) {
+          dirsToInspect.push(path.join(parentDir, entry.name));
+        }
+      }
+    } catch {
+      // Bỏ qua nếu không đọc được thư mục con cấp 1
+    }
   }
 
   await Promise.all(

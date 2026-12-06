@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   DEFAULT_STRUCTURED_JSON_PROMPT,
   generateDocumentWithSelfCheck,
+  generateNodeDocsInBatches,
   generateOverviewDocumentWithSelfCheck,
   LLMClient,
   MetricsTracker,
@@ -180,6 +181,14 @@ export interface TreeSitterJobQueueOptions {
   interDocDelayMs?: number;
   /** Số lượng job được phép chạy nền đồng thời trong hàng đợi FIFO (mặc định: 2 hoặc MAX_CONCURRENT_JOBS). */
   maxConcurrency?: number;
+  /**
+   * Độ mịn tài liệu đầu ra trong `documents[]` (mặc định: "module" hoặc đọc từ biến môi trường DOC_GRANULARITY):
+   * - "module": 1 Feature/Module = 1 DocItem (mặc định, giữ nguyên hành vi cũ).
+   * - "node": 1 node_id = 1 DocItem riêng biệt (tối ưu RAG chi tiết & Doc-Drift cho Nhóm 2.2).
+   */
+  docGranularity?: "module" | "node";
+  /** Số lượng lô gọi LLM tối đa khi chạy chế độ `docGranularity = "node"` (mặc định: 40 hoặc MAX_AI_NODE_BATCHES). */
+  maxNodeBatches?: number;
 }
 
 /**
@@ -781,6 +790,10 @@ export class TreeSitterJobQueue implements JobQueue {
   private readonly maxNodesPerDoc: number;
   private readonly interDocDelayMs: number;
   private readonly maxConcurrency: number;
+  /** Chế độ độ mịn tài liệu: mặc định "module"; chỉ chuyển sang "node" khi cấu hình DOC_GRANULARITY=node */
+  private readonly docGranularity: "module" | "node";
+  /** Giới hạn số lô gọi LLM tối đa cho chế độ sinh theo từng node_id */
+  private readonly maxNodeBatches: number;
   /** Hàng đợi FIFO chứa các job đang chờ đến lượt chạy khi `activeJobs === maxConcurrency`. */
   private readonly pendingQueue: Array<{
     jobId: string;
@@ -823,6 +836,15 @@ export class TreeSitterJobQueue implements JobQueue {
       options.maxConcurrency > 0
         ? options.maxConcurrency
         : parsePositiveInt(process.env.MAX_CONCURRENT_JOBS, 2);
+    const envGranularity = (process.env.DOC_GRANULARITY ?? "").trim().toLowerCase();
+    this.docGranularity =
+      options.docGranularity ?? (envGranularity === "node" ? "node" : "module");
+    this.maxNodeBatches =
+      options.maxNodeBatches !== undefined &&
+      Number.isInteger(options.maxNodeBatches) &&
+      options.maxNodeBatches > 0
+        ? options.maxNodeBatches
+        : parsePositiveInt(process.env.MAX_AI_NODE_BATCHES, 40);
   }
 
   /**
@@ -910,84 +932,117 @@ export class TreeSitterJobQueue implements JobQueue {
       const resolvedCommitSha = cloned.commitSha;
       const metrics = new MetricsTracker();
       const llm = this.createJobLLMClient(metrics);
-      const systemPrompt = await loadSystemPromptV3();
-
-      // === CHẶNG 3: Phân nhóm file (Feature/Folder + Call Graph + cắt batch + Round-Robin) ===
-      const moduleGroups = groupFilesForDocumentation(
-        parsedFiles,
-        codeMap,
-        this.maxModuleDocs,
-        this.maxNodesPerDoc
-      );
-
-      const generatedModuleEntries: Array<{ group: ModuleGroup; doc: DocItem }> = [];
-      let totalToolCalls = 0;
-      let totalAttemptsUsed = 0;
       const isRealLlm = llm.getProviderInfo().provider !== "mock";
 
-      // === CHẶNG 4: Lặp qua từng batch module để AI Harness v3 sinh tài liệu & tự kiểm chứng ===
-      for (let i = 0; i < moduleGroups.length; i++) {
-        const group = moduleGroups[i];
-        if (!group) continue;
+      let totalToolCalls = 0;
+      let totalAttemptsUsed = 0;
+      /** Danh sách tài liệu chính đưa vào result.json (theo module hoặc theo từng node_id) */
+      let contentDocs: DocItem[] = [];
+      /** Danh sách tài liệu cấp module dùng để tổng hợp overview.md (tránh nhồi 200+ hàm vào overview) */
+      let overviewInputDocs: DocItem[] = [];
+      let hadGenerationCalls = false;
 
-        // Nghỉ giữa 2 lượt gọi LLM thật (mặc định 2.5s hoặc AI_INTER_DOC_DELAY_MS) để hạn chế lỗi 429 Free Tier
-        if (i > 0 && isRealLlm && this.interDocDelayMs > 0) {
-          await new Promise((resolve) => setTimeout(resolve, this.interDocDelayMs));
+      if (this.docGranularity === "node" && codeMap.length > 0) {
+        // === CHẶNG 3-4 (CHẾ ĐỘ DOC_GRANULARITY=node): Sinh 1 node_id = 1 DocItem theo lô Tô-pô + Graph-Lookup ===
+        const nodeRes = await generateNodeDocsInBatches({
+          llm,
+          codeMap,
+          fullRepoCodeMap: fullCodeMap,
+          parsedFiles,
+          repoDir: cloned.repoDir,
+          maxNodeBatches: this.maxNodeBatches,
+          interBatchDelayMs: this.interDocDelayMs,
+          enableTools: true,
+          maxRetries: 2,
+        });
+
+        for (const check of nodeRes.checks) {
+          metrics.recordDocumentCheck(check);
         }
 
-        // Chỉ đọc fallback nội dung file trong trường hợp hiếm khi file không có bất kỳ hàm/route nào trong code_map
-        // Còn mặc định (group.nodes.length > 0): CHỈ gửi code_map vào prompt, để AI tự gọi doc_ma_nguon_ham(node_id)!
-        const useCodeMapOnly = group.nodes.length > 0;
-        const fallbackSourceContent = useCodeMapOnly
-          ? undefined
-          : await readBundledSourceContent(cloned.repoDir, group.files);
-
-        if (!useCodeMapOnly && !fallbackSourceContent?.trim()) continue;
-
-        logger.info("AI Harness generating module documentation from code_map", {
-          job_id: jobId,
-          step: `${i + 1}/${moduleGroups.length}`,
-          target: group.targetLabel,
-          nodes_count: group.nodes.length,
-          code_map_only_prompt: useCodeMapOnly,
-        });
-
-        // Gọi vòng lặp sinh tài liệu + tự kiểm tra hallucination & cú pháp Mermaid (tối đa 3 lần thử)
-        const genResult = await generateDocumentWithSelfCheck({
-          llm,
-          docId: group.docId,
-          docPath: group.docPath,
-          targetFilePath: group.targetLabel,
-          codeMapOnly: useCodeMapOnly,
-          ...(fallbackSourceContent ? { sourceContent: fallbackSourceContent } : {}),
+        totalToolCalls += nodeRes.toolCallsCount;
+        totalAttemptsUsed += nodeRes.attemptsUsed;
+        contentDocs = nodeRes.documents;
+        overviewInputDocs = nodeRes.featureRollupDocs;
+        hadGenerationCalls = nodeRes.batchesProcessed > 0;
+      } else {
+        // === CHẶNG 3-4 (CHẾ ĐỘ MẶC ĐỊNH DOC_GRANULARITY=module): Gom Feature/Folder + AI Harness v3 ===
+        const systemPrompt = await loadSystemPromptV3();
+        const moduleGroups = groupFilesForDocumentation(
+          parsedFiles,
           codeMap,
-          scopedNodes: group.nodes,
-          fullRepoCodeMap: fullCodeMap,
-          repoDir: cloned.repoDir,
-          enableTools: true,
-          maxRetries: 3,
-          systemPrompt,
-        });
+          this.maxModuleDocs,
+          this.maxNodesPerDoc
+        );
 
-        // Ghi nhận số liệu thực nghiệm (tỷ lệ bịa tên hàm, tỷ lệ sơ đồ hợp lệ trước/sau sửa lỗi)
-        metrics.recordDocumentCheck({
-          hallucinatedCount: genResult.finalVerification.hallucinatedSymbols.length,
-          referencedCount: genResult.finalVerification.referencedSymbolCount,
-          validBeforeRetry: genResult.initialMermaidValid,
-          validAfterRetry: genResult.finalVerification.mermaidCheck.valid,
-        });
+        const generatedModuleEntries: Array<{ group: ModuleGroup; doc: DocItem }> = [];
+        hadGenerationCalls = moduleGroups.length > 0;
 
-        totalToolCalls += genResult.toolCallsCount;
-        totalAttemptsUsed += genResult.attemptsUsed;
-        generatedModuleEntries.push({ group, doc: genResult.document });
+        for (let i = 0; i < moduleGroups.length; i++) {
+          const group = moduleGroups[i];
+          if (!group) continue;
+
+          // Nghỉ giữa 2 lượt gọi LLM thật (mặc định 2.5s hoặc AI_INTER_DOC_DELAY_MS) để hạn chế lỗi 429 Free Tier
+          if (i > 0 && isRealLlm && this.interDocDelayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, this.interDocDelayMs));
+          }
+
+          // Chỉ đọc fallback nội dung file trong trường hợp hiếm khi file không có bất kỳ hàm/route nào trong code_map
+          // Còn mặc định (group.nodes.length > 0): CHỈ gửi code_map vào prompt, để AI tự gọi doc_ma_nguon_ham(node_id)!
+          const useCodeMapOnly = group.nodes.length > 0;
+          const fallbackSourceContent = useCodeMapOnly
+            ? undefined
+            : await readBundledSourceContent(cloned.repoDir, group.files);
+
+          if (!useCodeMapOnly && !fallbackSourceContent?.trim()) continue;
+
+          logger.info("AI Harness generating module documentation from code_map", {
+            job_id: jobId,
+            step: `${i + 1}/${moduleGroups.length}`,
+            target: group.targetLabel,
+            nodes_count: group.nodes.length,
+            code_map_only_prompt: useCodeMapOnly,
+          });
+
+          // Gọi vòng lặp sinh tài liệu + tự kiểm tra hallucination & cú pháp Mermaid (tối đa 3 lần thử)
+          const genResult = await generateDocumentWithSelfCheck({
+            llm,
+            docId: group.docId,
+            docPath: group.docPath,
+            targetFilePath: group.targetLabel,
+            codeMapOnly: useCodeMapOnly,
+            ...(fallbackSourceContent ? { sourceContent: fallbackSourceContent } : {}),
+            codeMap,
+            scopedNodes: group.nodes,
+            fullRepoCodeMap: fullCodeMap,
+            repoDir: cloned.repoDir,
+            enableTools: true,
+            maxRetries: 3,
+            systemPrompt,
+          });
+
+          // Ghi nhận số liệu thực nghiệm (tỷ lệ bịa tên hàm, tỷ lệ sơ đồ hợp lệ trước/sau sửa lỗi)
+          metrics.recordDocumentCheck({
+            hallucinatedCount: genResult.finalVerification.hallucinatedSymbols.length,
+            referencedCount: genResult.finalVerification.referencedSymbolCount,
+            validBeforeRetry: genResult.initialMermaidValid,
+            validAfterRetry: genResult.finalVerification.mermaidCheck.valid,
+          });
+
+          totalToolCalls += genResult.toolCallsCount;
+          totalAttemptsUsed += genResult.attemptsUsed;
+          generatedModuleEntries.push({ group, doc: genResult.document });
+        }
+
+        // Gộp Map-Reduce các phần cùng module thành 1 DocItem duy nhất
+        const moduleDocs = mergeMultiPartModuleDocs(generatedModuleEntries);
+        contentDocs = moduleDocs;
+        overviewInputDocs = moduleDocs;
       }
 
-      // === CHẶNG 5: Gộp Map-Reduce các phần cùng module & dựng tài liệu tổng quan overview.md ===
-      const moduleDocs = mergeMultiPartModuleDocs(generatedModuleEntries);
-
-      // Tổng hợp trang kiến trúc tổng quan `overview.md` bằng Bottom-Up LLM (KAN-6)
+      // === CHẶNG 5: Tổng hợp trang kiến trúc tổng quan `overview.md` bằng Bottom-Up LLM (KAN-6) ===
       // Tự động fallback về bản tĩnh nếu LLM gặp lỗi 429/503 hoặc hết quota để không làm hỏng job.
-      if (isRealLlm && moduleGroups.length > 0 && this.interDocDelayMs > 0) {
+      if (isRealLlm && hadGenerationCalls && this.interDocDelayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, this.interDocDelayMs));
       }
 
@@ -1001,7 +1056,7 @@ export class TreeSitterJobQueue implements JobQueue {
           repoUrl: payload.repo_url,
           branch: cloned.branch,
           commitSha: resolvedCommitSha,
-          moduleDocs,
+          moduleDocs: overviewInputDocs,
           fullCodeMap,
           projectInfo,
           maxRetries: 3,
@@ -1031,11 +1086,14 @@ export class TreeSitterJobQueue implements JobQueue {
           projectInfo,
           parsedFiles,
           codeMap,
-          moduleDocs,
+          moduleDocs: overviewInputDocs,
         });
       }
 
-      const documents: DocItem[] = [...moduleDocs, overviewDoc];
+      const documents: DocItem[] =
+        this.docGranularity === "node"
+          ? [overviewDoc, ...contentDocs]
+          : [...contentDocs, overviewDoc];
 
       // === CHẶNG 6: Lưu trữ kép (Dual-Write: đĩa cứng Local + metrics.json + Backup Supabase) ===
       const resultPayload: LocalJobResult = {
@@ -1069,6 +1127,7 @@ export class TreeSitterJobQueue implements JobQueue {
         changed_files_count: payload.changed_files.length,
         overview_mode: overviewUsedFallback ? "static_fallback" : "llm_bottom_up",
         overview_module_edges_count: overviewModuleEdgesCount,
+        doc_granularity: this.docGranularity,
         primary_language: projectInfo.primary_language,
         languages: projectInfo.languages,
         frameworks: projectInfo.frameworks,

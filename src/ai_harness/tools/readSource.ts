@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { CodeMapNode } from "../../types/index.js";
+import { wrapUntrustedSourceCode } from "../promptGuard.js";
 
 /**
  * Công cụ Tool Calling #1: doc_ma_nguon_ham(node_id)
@@ -34,13 +35,19 @@ export async function doc_ma_nguon_ham(
     const startIdx = Math.max(0, node.start_line - 1);
     const endIdx = Math.min(lines.length, node.end_line);
     const snippet = lines.slice(startIdx, endIdx).join("\n");
+    const guarded = wrapUntrustedSourceCode(snippet, {
+      filePath: node.file_path,
+      startLine: node.start_line,
+      endLine: node.end_line,
+      symbolName: node.name,
+    });
 
     return {
       found: true,
       content: [
         `// File: ${node.file_path} (dòng ${node.start_line}-${node.end_line})`,
         `// Symbol: ${node.name} (${node.node_id})`,
-        snippet,
+        guarded.sanitizedContent,
       ].join("\n"),
     };
   } catch (err) {
@@ -121,12 +128,18 @@ export async function doc_nhieu_ma_nguon_ham(
     const startIdx = Math.max(0, node.start_line - 1);
     const endIdx = Math.min(lines.length, node.end_line);
     const snippet = lines.slice(startIdx, endIdx).join("\n");
+    const guarded = wrapUntrustedSourceCode(snippet, {
+      filePath: node.file_path,
+      startLine: node.start_line,
+      endLine: node.end_line,
+      symbolName: node.name,
+    });
     foundCount++;
     blocks.push(
       [
         `// File: ${node.file_path} (dòng ${node.start_line}-${node.end_line})`,
         `// Symbol: ${node.name} (${node.node_id})`,
-        snippet,
+        guarded.sanitizedContent,
       ].join("\n")
     );
   }

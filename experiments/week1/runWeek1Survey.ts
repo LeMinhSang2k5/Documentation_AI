@@ -138,7 +138,7 @@ async function main(): Promise<void> {
       ? `   - Khi bật đối chiếu đầy đủ với \`code_map\` nâng cấp và mã nguồn gốc \`file.content\` (sau PR #6), tỷ lệ nghi vấn bịa đặt giảm còn **${summary.hallucinationRatePercent}% (${summary.totalHallucinatedSymbols}/${summary.totalReferencedSymbols})** — loại bỏ hoàn toàn tình trạng báo động giả (false positive 68.42% ở bản sơ khai với hàm con \`useCallback\` và method của \`export const api\`).`
       : `   - Sau khi đối chiếu với \`code_map\` và mã nguồn gốc \`file.content\`, vẫn còn **${summary.totalHallucinatedSymbols}/${summary.totalReferencedSymbols} định danh (${summary.hallucinationRatePercent}%)** nằm ngoài mã nguồn thật khi chạy bản thô \`v1\` (gửi file rời rạc không có \`code_map\`/tools).`;
 
-  const resultsDir = path.join(PROJECT_ROOT, "experiments", "results");
+  const resultsDir = path.join(PROJECT_ROOT, "experiments", "results", "week1");
   await fs.mkdir(resultsDir, { recursive: true });
   const reportPath = path.join(resultsDir, "week1_ai_error_report.md");
 

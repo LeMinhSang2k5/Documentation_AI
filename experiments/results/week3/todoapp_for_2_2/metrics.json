@@ -1,0 +1,26 @@
+{
+  "repo_url": "https://github.com/LeMinhSang2k5/TodoAppCloud",
+  "resolved_branch": "master",
+  "llm_provider": "gemini",
+  "llm_model": "gemini-flash-lite-latest",
+  "total_tokens": 328646,
+  "llm_calls_count": 14,
+  "tool_calls_count": 29,
+  "hallucination_rate_before_percent": 1.03,
+  "hallucination_rate_percent": 0,
+  "mermaid_valid_before_percent": 100,
+  "mermaid_valid_percent": 100,
+  "changed_files_count": 0,
+  "primary_language": "javascript",
+  "languages": {
+    "javascript": 46
+  },
+  "frameworks": [
+    "Express",
+    "Mongoose",
+    "React",
+    "Vite"
+  ],
+  "bottom_up_leaves_count": 67,
+  "detected_cycles_count": 0
+}

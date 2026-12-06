@@ -21,6 +21,7 @@ import {
   parseFiles,
   parseRepository,
   parseSourceCode,
+  sortNodesBottomUp,
 } from "../../../src/parser/index.js";
 import type { CodeMapNode, DocItem, ParsedFile } from "../../../src/types/index.js";
 
@@ -709,5 +710,55 @@ export function runCheckout(amount: number) {
     const planned = groupFilesForDocumentation(manyFiles, manyNodes, 3, 60);
     expect(planned).toHaveLength(3);
     expect(planned[0]!.files.some((f) => f.file_path === "src/mod0/service.ts")).toBe(true);
+  });
+
+  it("TC-GRP-06: sortNodesBottomUp sắp xếp hàm lá -> hàm gọi và chặn vòng lặp khi gặp đệ quy", () => {
+    // 1. Đồ thị không chu trình: controller -> service -> helper (leaf)
+    const acyclicMap: CodeMapNode[] = [
+      { node_id: "fn_ctrl", name: "handle", file_path: "src/ctrl.ts", start_line: 1, end_line: 10, calls: ["fn_svc"] },
+      { node_id: "fn_svc", name: "run", file_path: "src/svc.ts", start_line: 1, end_line: 10, calls: ["fn_leaf"] },
+      { node_id: "fn_leaf", name: "format", file_path: "src/util.ts", start_line: 1, end_line: 5, calls: [] },
+    ];
+    const acyclicOrder = sortNodesBottomUp(acyclicMap);
+    expect(acyclicOrder.leafNodeIds).toEqual(["fn_leaf"]);
+    expect(acyclicOrder.orderedNodeIds).toEqual(["fn_leaf", "fn_svc", "fn_ctrl"]);
+    expect(acyclicOrder.detectedCycles).toHaveLength(0);
+
+    // 2. Đệ quy trực tiếp (A -> A) + đệ quy tương hỗ (B -> C -> B) + hàm cha (fn_0_entry xếp trước theo ABC) gọi vào chu trình
+    const cyclicMap: CodeMapNode[] = [
+      { node_id: "fn_0_entry", name: "entry", file_path: "src/entry.ts", start_line: 1, end_line: 8, calls: ["fn_b"] },
+      { node_id: "fn_b", name: "ping", file_path: "src/rec.ts", start_line: 1, end_line: 5, calls: ["fn_c"] },
+      { node_id: "fn_c", name: "pong", file_path: "src/rec.ts", start_line: 6, end_line: 10, calls: ["fn_b", "fn_a"] },
+      { node_id: "fn_a", name: "factorial", file_path: "src/math.ts", start_line: 1, end_line: 5, calls: ["fn_a"] },
+    ];
+    const cyclicOrder = sortNodesBottomUp(cyclicMap);
+
+    // Không bị treo và đủ đúng 4 node không trùng lặp
+    expect(cyclicOrder.orderedNodeIds).toHaveLength(4);
+    expect(new Set(cyclicOrder.orderedNodeIds).size).toBe(4);
+    // fn_a (chỉ tự gọi chính nó, không phụ thuộc node khác) phải được xử lý trước fn_c và fn_0_entry
+    expect(cyclicOrder.orderedNodeIds.indexOf("fn_a")).toBeLessThan(
+      cyclicOrder.orderedNodeIds.indexOf("fn_c")
+    );
+    // fn_0_entry (gọi vào chu trình) phải nằm sau cả fn_b và fn_c dù đứng đầu theo bảng chữ cái
+    expect(cyclicOrder.orderedNodeIds.indexOf("fn_0_entry")).toBeGreaterThan(
+      cyclicOrder.orderedNodeIds.indexOf("fn_b")
+    );
+    expect(cyclicOrder.orderedNodeIds.indexOf("fn_0_entry")).toBeGreaterThan(
+      cyclicOrder.orderedNodeIds.indexOf("fn_c")
+    );
+    // Phải ghi nhận ít nhất 2 chu trình (tự đệ quy fn_a và vòng fn_b <-> fn_c)
+    expect(cyclicOrder.detectedCycles.length).toBeGreaterThanOrEqual(2);
+    expect(cyclicOrder.detectedCycles.some((c) => c[0] === "fn_a" && c[1] === "fn_a")).toBe(true);
+    expect(
+      cyclicOrder.detectedCycles.some((c) => c.includes("fn_b") && c.includes("fn_c"))
+    ).toBe(true);
+
+    // 3. Đồ thị rỗng
+    expect(sortNodesBottomUp([])).toEqual({
+      orderedNodeIds: [],
+      leafNodeIds: [],
+      detectedCycles: [],
+    });
   });
 });

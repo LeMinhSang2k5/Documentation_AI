@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-03T11:48:01.134Z",
+  "generatedAt": "2026-12-06T19:08:15.189Z",
   "repoLabel": "https://github.com/LeMinhSang2k5/TodoAppCloud",
   "commitSha": "58629bb",
   "provider": "gemini",
@@ -16,42 +16,42 @@
       "version": "v1",
       "label": "v1 (Raw file, no harness)",
       "filesProcessed": 5,
-      "totalTokens": 7858,
+      "totalTokens": 7874,
       "promptTokens": 3473,
-      "completionTokens": 4385,
+      "completionTokens": 4401,
       "totalCalls": 5,
       "toolCallsCount": 0,
       "hallucinationRateBeforePercent": 0,
       "hallucinationRateAfterPercent": 0,
       "hallucinationRatePercent": 0,
-      "mermaidSuccessBeforePercent": 40,
-      "mermaidSuccessAfterPercent": 40
+      "mermaidSuccessBeforePercent": 60,
+      "mermaidSuccessAfterPercent": 60
     },
     {
       "version": "v2",
-      "label": "v2 (Structured JSON + Self-check)",
+      "label": "v2 (AI Harness Tuần 4: 3 Tools + Self-check)",
       "filesProcessed": 5,
-      "totalTokens": 19313,
-      "promptTokens": 12944,
-      "completionTokens": 6369,
-      "totalCalls": 6,
-      "toolCallsCount": 0,
+      "totalTokens": 89794,
+      "promptTokens": 77088,
+      "completionTokens": 12706,
+      "totalCalls": 5,
+      "toolCallsCount": 15,
       "hallucinationRateBeforePercent": 0,
       "hallucinationRateAfterPercent": 0,
       "hallucinationRatePercent": 0,
-      "mermaidSuccessBeforePercent": 80,
+      "mermaidSuccessBeforePercent": 100,
       "mermaidSuccessAfterPercent": 100
     },
     {
       "version": "v3",
-      "label": "v3 (code_map + 3 Tools + Self-check)",
+      "label": "v3 (AI Harness Tuần 5: Batch 3 Tools + Cô đọng)",
       "filesProcessed": 5,
-      "totalTokens": 74571,
-      "promptTokens": 61545,
-      "completionTokens": 13026,
-      "totalCalls": 5,
-      "toolCallsCount": 11,
-      "hallucinationRateBeforePercent": 0,
+      "totalTokens": 73789,
+      "promptTokens": 64124,
+      "completionTokens": 9665,
+      "totalCalls": 6,
+      "toolCallsCount": 12,
+      "hallucinationRateBeforePercent": 1.79,
       "hallucinationRateAfterPercent": 0,
       "hallucinationRatePercent": 0,
       "mermaidSuccessBeforePercent": 100,
@@ -60,10 +60,10 @@
   ],
   "changedFilesSavings": {
     "simulatedChangedFile": "src/hooks/useSettings.js",
-    "fullRunTokens": 74571,
-    "changedOnlyTokens": 12710,
-    "savedTokens": 61861,
-    "savedPercent": 82.96
+    "fullRunTokens": 73789,
+    "changedOnlyTokens": 13167,
+    "savedTokens": 60622,
+    "savedPercent": 82.16
   },
   "perFileDetails": [
     {
@@ -71,13 +71,14 @@
       "lineCount": 98,
       "nodeCount": 5,
       "v1": {
-        "tokens": 1866,
+        "tokens": 1979,
         "hallucinatedSymbols": [],
-        "mermaidValid": false
+        "mermaidValid": true
       },
       "v2": {
-        "tokens": 3375,
+        "tokens": 13324,
         "attemptsUsed": 1,
+        "toolCallsCount": 2,
         "hallucinatedSymbolsBefore": [],
         "hallucinatedSymbolsAfter": [],
         "hallucinatedSymbols": [],
@@ -85,7 +86,7 @@
         "mermaidValidAfter": true
       },
       "v3": {
-        "tokens": 12710,
+        "tokens": 13167,
         "attemptsUsed": 1,
         "toolCallsCount": 2,
         "hallucinatedSymbolsBefore": [],
@@ -100,13 +101,14 @@
       "lineCount": 63,
       "nodeCount": 9,
       "v1": {
-        "tokens": 1885,
+        "tokens": 1811,
         "hallucinatedSymbols": [],
         "mermaidValid": false
       },
       "v2": {
-        "tokens": 3252,
+        "tokens": 18837,
         "attemptsUsed": 1,
+        "toolCallsCount": 4,
         "hallucinatedSymbolsBefore": [],
         "hallucinatedSymbolsAfter": [],
         "hallucinatedSymbols": [],
@@ -114,9 +116,9 @@
         "mermaidValidAfter": true
       },
       "v3": {
-        "tokens": 16158,
+        "tokens": 10530,
         "attemptsUsed": 1,
-        "toolCallsCount": 3,
+        "toolCallsCount": 2,
         "hallucinatedSymbolsBefore": [],
         "hallucinatedSymbolsAfter": [],
         "hallucinatedSymbols": [],
@@ -129,21 +131,22 @@
       "lineCount": 52,
       "nodeCount": 6,
       "v1": {
-        "tokens": 1417,
+        "tokens": 1365,
         "hallucinatedSymbols": [],
         "mermaidValid": true
       },
       "v2": {
-        "tokens": 7336,
-        "attemptsUsed": 2,
+        "tokens": 22260,
+        "attemptsUsed": 1,
+        "toolCallsCount": 3,
         "hallucinatedSymbolsBefore": [],
         "hallucinatedSymbolsAfter": [],
         "hallucinatedSymbols": [],
-        "mermaidValidBefore": false,
+        "mermaidValidBefore": true,
         "mermaidValidAfter": true
       },
       "v3": {
-        "tokens": 18833,
+        "tokens": 11853,
         "attemptsUsed": 1,
         "toolCallsCount": 2,
         "hallucinatedSymbolsBefore": [],
@@ -158,13 +161,14 @@
       "lineCount": 46,
       "nodeCount": 5,
       "v1": {
-        "tokens": 1377,
+        "tokens": 1328,
         "hallucinatedSymbols": [],
-        "mermaidValid": true
+        "mermaidValid": false
       },
       "v2": {
-        "tokens": 2726,
+        "tokens": 20674,
         "attemptsUsed": 1,
+        "toolCallsCount": 3,
         "hallucinatedSymbolsBefore": [],
         "hallucinatedSymbolsAfter": [],
         "hallucinatedSymbols": [],
@@ -172,10 +176,12 @@
         "mermaidValidAfter": true
       },
       "v3": {
-        "tokens": 16665,
-        "attemptsUsed": 1,
-        "toolCallsCount": 2,
-        "hallucinatedSymbolsBefore": [],
+        "tokens": 27096,
+        "attemptsUsed": 2,
+        "toolCallsCount": 4,
+        "hallucinatedSymbolsBefore": [
+          "error.message"
+        ],
         "hallucinatedSymbolsAfter": [],
         "hallucinatedSymbols": [],
         "mermaidValidBefore": true,
@@ -187,13 +193,14 @@
       "lineCount": 44,
       "nodeCount": 5,
       "v1": {
-        "tokens": 1313,
+        "tokens": 1391,
         "hallucinatedSymbols": [],
-        "mermaidValid": false
+        "mermaidValid": true
       },
       "v2": {
-        "tokens": 2624,
+        "tokens": 14699,
         "attemptsUsed": 1,
+        "toolCallsCount": 3,
         "hallucinatedSymbolsBefore": [],
         "hallucinatedSymbolsAfter": [],
         "hallucinatedSymbols": [],
@@ -201,7 +208,7 @@
         "mermaidValidAfter": true
       },
       "v3": {
-        "tokens": 10205,
+        "tokens": 11143,
         "attemptsUsed": 1,
         "toolCallsCount": 2,
         "hallucinatedSymbolsBefore": [],

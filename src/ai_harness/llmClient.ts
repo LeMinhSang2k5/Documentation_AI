@@ -14,7 +14,11 @@ import type {
   ToolCallLogEntry,
 } from "./harnessTypes.js";
 import type { MetricsTracker } from "./metrics.js";
-import { AI_DOCUMENT_JSON_SCHEMA, AIDocumentOutputSchema } from "./schema.js";
+import {
+  AI_DOCUMENT_JSON_SCHEMA,
+  AIDocumentOutputSchema,
+  AINodeBatchOutputSchema,
+} from "./schema.js";
 import {
   executeHarnessTool,
   HARNESS_GEMINI_TOOL_DECLARATIONS,
@@ -163,6 +167,9 @@ export class LLMClient {
     let totalPromptTokens = 0;
     let totalCompletionTokens = 0;
 
+    const activeJsonSchema = request.responseJsonSchema ?? AI_DOCUMENT_JSON_SCHEMA;
+    const isNodeBatchSchema = Boolean(request.responseJsonSchema);
+
     // Nếu không bật toolContext, gọi thẳng 1 lượt với Structured Output như cũ
     if (!toolCtx) {
       const res = await ai.models.generateContent({
@@ -175,7 +182,7 @@ export class LLMClient {
           ...(request.expectJsonSchema
             ? {
                 responseMimeType: "application/json",
-                responseJsonSchema: AI_DOCUMENT_JSON_SCHEMA,
+                responseJsonSchema: activeJsonSchema,
               }
             : {}),
         },
@@ -264,8 +271,8 @@ export class LLMClient {
       });
     }
 
-    // Nếu cần đảm bảo đầu ra khớp chặt AI_DOCUMENT_JSON_SCHEMA sau khi gọi tool xong:
-    if (request.expectJsonSchema && !isValidStructuredDocumentJson(latestText)) {
+    // Nếu cần đảm bảo đầu ra khớp chặt JSON Schema sau khi gọi tool xong:
+    if (request.expectJsonSchema && !isValidStructuredDocumentJson(latestText, isNodeBatchSchema)) {
       if (latestText.trim()) {
         contents.push({
           role: "model",
@@ -276,7 +283,9 @@ export class LLMClient {
         role: "user",
         parts: [
           {
-            text: "Dựa trên toàn bộ mã nguồn và thông tin vừa tra cứu từ công cụ, hãy xuất kết quả cuối cùng đúng định dạng JSON Schema gồm { title, specs, markdown, mermaid_diagram, source_node_ids }.",
+            text: isNodeBatchSchema
+              ? "Dựa trên mã nguồn và kết quả tra cứu từ công cụ, hãy xuất kết quả cuối cùng đúng định dạng JSON Schema gồm { items: [{ node_id, title, summary, specs, markdown, mermaid_diagram }] }."
+              : "Dựa trên toàn bộ mã nguồn và thông tin vừa tra cứu từ công cụ, hãy xuất kết quả cuối cùng đúng định dạng JSON Schema gồm { title, specs, markdown, mermaid_diagram, source_node_ids }.",
           },
         ],
       });
@@ -289,7 +298,7 @@ export class LLMClient {
           temperature: 0.2,
           httpOptions: { timeout: 45_000 },
           responseMimeType: "application/json",
-          responseJsonSchema: AI_DOCUMENT_JSON_SCHEMA,
+          responseJsonSchema: activeJsonSchema,
         },
       });
 
@@ -420,14 +429,20 @@ export class LLMClient {
       }
     }
 
-    if (toolCtx && request.expectJsonSchema && !isValidStructuredDocumentJson(rawText)) {
+    const isNodeBatchSchema = Boolean(request.responseJsonSchema);
+    if (
+      toolCtx &&
+      request.expectJsonSchema &&
+      !isValidStructuredDocumentJson(rawText, isNodeBatchSchema)
+    ) {
       if (rawText.trim()) {
         messages.push({ role: "assistant", content: rawText });
       }
       messages.push({
         role: "user",
-        content:
-          "Hãy xuất kết quả cuối cùng đúng định dạng JSON gồm { title, specs, markdown, mermaid_diagram, source_node_ids }.",
+        content: isNodeBatchSchema
+          ? "Hãy xuất kết quả cuối cùng đúng định dạng JSON gồm { items: [{ node_id, title, summary, specs, markdown, mermaid_diagram }] }."
+          : "Hãy xuất kết quả cuối cùng đúng định dạng JSON gồm { title, specs, markdown, mermaid_diagram, source_node_ids }.",
       });
       const finalResp = await fetchOpenAIWithRetry(
         `${endpointBase}/chat/completions`,
@@ -479,7 +494,51 @@ export class LLMClient {
 
     let rawText: string;
 
-    if (!request.expectJsonSchema || ctx?.mode === "v1_raw") {
+    if (ctx?.mode === "node_batch") {
+      // Giả lập phản hồi JSON mảng 1-1 cho từng node_id trong lô (phục vụ kiểm thử offline chế độ DOC_GRANULARITY=node)
+      const targetNodes = nodes.length > 0 ? nodes : activeNodes;
+      const items = targetNodes.map((node) => {
+        const callNames = node.calls
+          .map((cid) => request.toolContext?.codeMap.find((x) => x.node_id === cid)?.name)
+          .filter((name): name is string => Boolean(name));
+        const callDesc =
+          callNames.length > 0
+            ? `Gọi tới ${callNames.map((n) => `\`${n}\``).join(", ")}.`
+            : "Thực thi xử lý nội bộ và trả kết quả trực tiếp.";
+        const mermaidDiagram =
+          node.calls.length >= 2
+            ? buildCleanMockMermaid([
+                node,
+                ...(request.toolContext?.codeMap.filter((x) => node.calls.includes(x.node_id)) ?? []),
+              ])
+            : null;
+
+        return {
+          node_id: node.node_id,
+          title: `${node.name} — Xử lý trong ${node.file_path}`,
+          summary: `Hàm ${node.name} (${node.file_path}, dòng ${node.start_line}–${node.end_line}). ${callDesc}`,
+          specs: [
+            {
+              key: "Mục đích",
+              value: `Thực hiện tác vụ \`${node.name}\` tại tệp ${node.file_path} (dòng ${node.start_line}–${node.end_line}).`,
+            },
+            {
+              key: "Luồng xử lý & Gọi hàm",
+              value: callDesc,
+            },
+          ],
+          markdown: [
+            `## \`${node.name}\``,
+            "",
+            `- **Tệp nguồn:** ${node.file_path} (dòng ${node.start_line}–${node.end_line})`,
+            `- **Mô tả:** Hàm \`${node.name}\` xử lý nghiệp vụ cốt lõi. ${callDesc}`,
+          ].join("\n"),
+          mermaid_diagram: mermaidDiagram,
+        };
+      });
+
+      rawText = JSON.stringify({ items }, null, 2);
+    } else if (!request.expectJsonSchema || ctx?.mode === "v1_raw") {
       const hasHallucination = filePath.length % 2 === 0;
       const hallucinatedNote = hasHallucination
         ? "\n- Sau khi xử lý xong, hàm tự động gọi `AuditLogger.recordCloudEvent` và `CacheManager.invalidateTaskCache` để đồng bộ trạng thái."
@@ -621,7 +680,7 @@ export class LLMClient {
   }
 }
 
-function isValidStructuredDocumentJson(raw: string): boolean {
+function isValidStructuredDocumentJson(raw: string, isNodeBatch = false): boolean {
   if (!raw.trim()) return false;
   const unwrapped = raw
     .trim()
@@ -630,7 +689,9 @@ function isValidStructuredDocumentJson(raw: string): boolean {
     .trim();
   try {
     const parsed: unknown = JSON.parse(unwrapped);
-    return AIDocumentOutputSchema.safeParse(parsed).success;
+    return isNodeBatch
+      ? AINodeBatchOutputSchema.safeParse(parsed).success
+      : AIDocumentOutputSchema.safeParse(parsed).success;
   } catch {
     return false;
   }

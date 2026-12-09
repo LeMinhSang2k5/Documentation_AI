@@ -1,10 +1,18 @@
 import type { CodeMapNode, DetectedProjectInfo, ParsedFile } from "../types/index.js";
-import { parseSourceFile } from "./astReader.js";
+import { parseSourceFile, SourceFileTooLargeError } from "./astReader.js";
 import { buildCodeMap } from "./callGraph.js";
 import { detectProjectInfo } from "./projectDetector.js";
 import { filterExistingSourceFiles, scanRepositoryFiles } from "./scanner.js";
 
-export { parseSourceCode, parseSourceFile, normalizeRelativePath } from "./astReader.js";
+export {
+  DEFAULT_MAX_SOURCE_FILE_BYTES,
+  SourceFileTooLargeError,
+  resolveMaxSourceFileBytes,
+  parseSourceCode,
+  parseSourceFile,
+  normalizeRelativePath,
+  type ParseSourceOptions,
+} from "./astReader.js";
 export { buildCodeMap, type BuildCodeMapOptions } from "./callGraph.js";
 export {
   computeNodeCyclomaticComplexity,
@@ -30,7 +38,12 @@ export {
 export { getAdapterForFile, getAdapterForGrammar } from "./languages/registry.js";
 export { extractDomainStem, groupFilesByBusinessFeature } from "./featureGrouper.js";
 export { detectProjectInfo } from "./projectDetector.js";
-export { scanRepositoryFiles, filterExistingSourceFiles, isScannableSourceFile } from "./scanner.js";
+export {
+  scanRepositoryFiles,
+  filterExistingSourceFiles,
+  isScannableSourceFile,
+  type ScanSourceOptions,
+} from "./scanner.js";
 
 export async function parseFiles(
   repoRoot: string,
@@ -40,8 +53,13 @@ export async function parseFiles(
   const results: ParsedFile[] = [];
 
   for (const relativePath of validFiles) {
-    const parsed = await parseSourceFile(repoRoot, relativePath);
-    results.push(parsed);
+    try {
+      const parsed = await parseSourceFile(repoRoot, relativePath);
+      results.push(parsed);
+    } catch (err) {
+      if (err instanceof SourceFileTooLargeError) continue;
+      throw err;
+    }
   }
 
   return results;
@@ -52,8 +70,13 @@ export async function parseRepository(repoRoot: string): Promise<ParsedFile[]> {
   const results: ParsedFile[] = [];
 
   for (const relativePath of sourceFiles) {
-    const parsed = await parseSourceFile(repoRoot, relativePath);
-    results.push(parsed);
+    try {
+      const parsed = await parseSourceFile(repoRoot, relativePath);
+      results.push(parsed);
+    } catch (err) {
+      if (err instanceof SourceFileTooLargeError) continue;
+      throw err;
+    }
   }
 
   return results;
@@ -76,8 +99,13 @@ export async function analyzeRepositoryToCodeMap(
   // Always build call graph with full repository symbol context so cross-file calls resolve accurately
   const allParsedFiles: ParsedFile[] = [];
   for (const relativePath of allSourceFiles) {
-    const parsed = await parseSourceFile(repoRoot, relativePath);
-    allParsedFiles.push(parsed);
+    try {
+      const parsed = await parseSourceFile(repoRoot, relativePath);
+      allParsedFiles.push(parsed);
+    } catch (err) {
+      if (err instanceof SourceFileTooLargeError) continue;
+      throw err;
+    }
   }
 
   const fullCodeMap = buildCodeMap(allParsedFiles, {

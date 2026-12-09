@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import type { RequestHandler } from "express";
 import type { JobStore } from "../storage/jobStore.js";
-import type { JobQueue } from "./jobQueue.js";
+import { logger } from "../utils/logger.js";
+import { QueueOverloadedError, type JobQueue } from "./jobQueue.js";
 import { analyzeRequestSchema } from "./schemas.js";
 
 /**
@@ -63,6 +64,21 @@ export function createDocsController(jobStore: JobStore, jobQueue: JobQueue) {
         }
       }
 
+      // Chống quá tải bộ nhớ (SEC-03): kiểm tra trần hàng đợi TRƯỚC khi tạo bản ghi job mới
+      if (jobQueue.isFull?.()) {
+        logger.warn("Rejecting analyze request because job queue is full", {
+          pending_count: jobQueue.getPendingCount?.(),
+        });
+        res.setHeader("Retry-After", "30");
+        res.status(503).json({
+          error: {
+            code: "QUEUE_OVERLOADED",
+            message: "Analysis queue is temporarily full. Please retry later.",
+          },
+        });
+        return;
+      }
+
       const jobId = generateJobId();
 
       // Bước 2: Lưu bản ghi job trạng thái "processing" trước khi trả 202 để tránh race condition
@@ -81,7 +97,36 @@ export function createDocsController(jobStore: JobStore, jobQueue: JobQueue) {
       });
 
       // Bước 3: Chạy nền bất đồng bộ — tuyệt đối không await trước khi trả 202
-      jobQueue.enqueue(jobId, payload);
+      try {
+        jobQueue.enqueue(jobId, payload);
+      } catch (enqueueErr) {
+        if (enqueueErr instanceof QueueOverloadedError) {
+          // Trường hợp hiếm: 2 request đến đồng thời lấp đầy slot cuối giữa bước create và enqueue
+          await jobStore
+            .update(jobId, {
+              status: "failed",
+              error: {
+                code: "QUEUE_OVERLOADED",
+                message: enqueueErr.message,
+              },
+            })
+            .catch((updateErr) => {
+              logger.error("Failed to mark rejected overloaded job as failed", {
+                job_id: jobId,
+                reason: updateErr instanceof Error ? updateErr.message : String(updateErr),
+              });
+            });
+          res.setHeader("Retry-After", "30");
+          res.status(503).json({
+            error: {
+              code: "QUEUE_OVERLOADED",
+              message: "Analysis queue is temporarily full. Please retry later.",
+            },
+          });
+          return;
+        }
+        throw enqueueErr;
+      }
 
       // Bước 4: Phản hồi ngay 202 Accepted cho client (Nhóm 2.2) bắt đầu poll kết quả
       res.status(202).json({

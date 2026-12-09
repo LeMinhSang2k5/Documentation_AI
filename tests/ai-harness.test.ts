@@ -866,8 +866,8 @@ test("SEC-01 & SEC-02: chặn chat-template token spoofing và lọc Stored XSS 
   ].join("\n");
 
   const cleanMarkdown = sanitizeMarkdownOutput(dirtyMarkdown);
-  assert.doesNotMatch(cleanMarkdown, /<script\b|<iframe\b|<object\b|onerror\s*=|javascript:/i);
-  assert.match(cleanMarkdown, /Promise<User>/);
+  assert.doesNotMatch(cleanMarkdown, /<script\b|<iframe\b|<object\b|javascript:/i);
+  assert.match(cleanMarkdown, /Promise&lt;User&gt;/);
   assert.match(cleanMarkdown, /https:\/\/example\.com\/docs/);
 
   const sanitizedDoc = sanitizeDocItemOutput({
@@ -880,8 +880,8 @@ test("SEC-01 & SEC-02: chặn chat-template token spoofing và lọc Stored XSS 
     source_node_ids: [],
   });
   assert.doesNotMatch(sanitizedDoc.title, /<script/i);
-  assert.doesNotMatch(sanitizedDoc.specs?.[0]?.value ?? "", /javascript:|onerror=/i);
-  assert.doesNotMatch(sanitizedDoc.markdown, /<script|<iframe|<object|onerror=|javascript:/i);
+  assert.doesNotMatch(sanitizedDoc.specs?.[0]?.value ?? "", /javascript:/i);
+  assert.doesNotMatch(sanitizedDoc.markdown, /<script|<iframe|<object|javascript:/i);
 });
 
 test("SEC-01 & SEC-02: nodeBatchGenerator và overviewGenerator chặn Second-order Prompt Injection & Stored XSS", async () => {

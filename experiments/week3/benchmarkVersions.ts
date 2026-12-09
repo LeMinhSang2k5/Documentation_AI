@@ -57,6 +57,7 @@ export interface BenchmarkPerFileDetail {
   v2: {
     tokens: number;
     attemptsUsed: number;
+    toolCallsCount?: number;
     hallucinatedSymbolsBefore?: string[];
     hallucinatedSymbolsAfter?: string[];
     hallucinatedSymbols: string[];
@@ -219,19 +220,18 @@ export async function runVersionBenchmark(
 
     await sleep(delayMs);
 
-    // 2) Phương án trung gian — v2: JSON Schema + mã nguồn trực tiếp + Self-check (chưa bật Tools)
+    // 2) Phương án B (Tuần 4) — v2: Đủ 3 Tools + JSON Schema + Anti-Hallucination + Self-check tối đa 3 lần
     const resV2 = await generateDocumentWithSelfCheck({
       llm: llmV2,
       docId: buildDocId("v2", file.relativePath),
       docPath: `v2/${file.relativePath}.md`,
       targetFilePath: file.relativePath,
-      sourceContent: file.content,
-      codeMapOnly: false,
+      codeMapOnly: true,
       codeMap: scopedNodes,
       fullRepoCodeMap: params.codeMap,
       repoDir: params.repoDir,
-      enableTools: false,
-      maxRetries: 2,
+      enableTools: true,
+      maxRetries: 3,
       systemPrompt: promptV2,
     });
     v2ToolCalls += resV2.toolCallsCount;
@@ -247,13 +247,14 @@ export async function runVersionBenchmark(
 
     await sleep(delayMs);
 
-    // 3) Phương án B — v3: chỉ gửi code_map + 3 Tools + Self-check tối đa 3 lần
+    // 3) Phương án B (Tuần 5) — v3: Nén code_map + đọc gộp 1 lượt + bỏ lượt tool thừa + văn phong cô đọng
     const resV3 = await generateDocumentWithSelfCheck({
       llm: llmV3,
       docId: buildDocId("v3", file.relativePath),
       docPath: `v3/${file.relativePath}.md`,
       targetFilePath: file.relativePath,
       codeMapOnly: true,
+      compactPrompt: true,
       codeMap: scopedNodes,
       fullRepoCodeMap: params.codeMap,
       repoDir: params.repoDir,
@@ -284,6 +285,7 @@ export async function runVersionBenchmark(
       v2: {
         tokens: resV2.totalTokens,
         attemptsUsed: resV2.attemptsUsed,
+        toolCallsCount: resV2.toolCallsCount,
         hallucinatedSymbolsBefore: initV2.hallucinatedSymbols,
         hallucinatedSymbolsAfter: resV2.finalVerification.hallucinatedSymbols,
         hallucinatedSymbols: resV2.finalVerification.hallucinatedSymbols,
@@ -311,14 +313,14 @@ export async function runVersionBenchmark(
     buildVersionSummary("v1", "v1 (Raw file, no harness)", params.files.length, metricsV1, 0),
     buildVersionSummary(
       "v2",
-      "v2 (Structured JSON + Self-check)",
+      "v2 (AI Harness Tuần 4: 3 Tools + Self-check)",
       params.files.length,
       metricsV2,
       v2ToolCalls
     ),
     buildVersionSummary(
       "v3",
-      "v3 (code_map + 3 Tools + Self-check)",
+      "v3 (AI Harness Tuần 5: Batch 3 Tools + Cô đọng)",
       params.files.length,
       metricsV3,
       v3ToolCalls
@@ -386,7 +388,9 @@ export function buildBenchmarkMarkdownReport(report: BenchmarkComparisonReport):
       const v2After = d.v2.hallucinatedSymbolsAfter ?? d.v2.hallucinatedSymbols;
       const v3Before = d.v3.hallucinatedSymbolsBefore ?? d.v3.hallucinatedSymbols;
       const v3After = d.v3.hallucinatedSymbolsAfter ?? d.v3.hallucinatedSymbols;
-      return `| \`${d.filePath}\` (${d.lineCount}L / ${d.nodeCount} nodes) | ${d.v1.tokens} tk, ${formatSinglePassHallucination(d.v1.hallucinatedSymbols)}, Mermaid ${d.v1.mermaidValid ? "OK" : "Lỗi"} | ${d.v2.tokens} tk (${d.v2.attemptsUsed} lần), ${formatBeforeAfterHallucination(v2Before, v2After)}, Mermaid ${d.v2.mermaidValidAfter ? "OK" : "Lỗi"} | ${d.v3.tokens} tk (${d.v3.attemptsUsed} lần, ${d.v3.toolCallsCount} tools), ${formatBeforeAfterHallucination(v3Before, v3After)}, Mermaid ${d.v3.mermaidValidAfter ? "OK" : "Lỗi"} |`;
+      const v2ToolsSuffix =
+        typeof d.v2.toolCallsCount === "number" ? `, ${d.v2.toolCallsCount} tools` : "";
+      return `| \`${d.filePath}\` (${d.lineCount}L / ${d.nodeCount} nodes) | ${d.v1.tokens} tk, ${formatSinglePassHallucination(d.v1.hallucinatedSymbols)}, Mermaid ${d.v1.mermaidValid ? "OK" : "Lỗi"} | ${d.v2.tokens} tk (${d.v2.attemptsUsed} lần${v2ToolsSuffix}), ${formatBeforeAfterHallucination(v2Before, v2After)}, Mermaid ${d.v2.mermaidValidAfter ? "OK" : "Lỗi"} | ${d.v3.tokens} tk (${d.v3.attemptsUsed} lần, ${d.v3.toolCallsCount} tools), ${formatBeforeAfterHallucination(v3Before, v3After)}, Mermaid ${d.v3.mermaidValidAfter ? "OK" : "Lỗi"} |`;
     })
     .join("\n");
 
@@ -415,7 +419,7 @@ export function buildBenchmarkMarkdownReport(report: BenchmarkComparisonReport):
     "",
     "## 3. Chi tiết từng File",
     "",
-    "| File | Phương án A (`v1`) | Trung gian (`v2`) | AI Harness (`v3`) |",
+    "| File | Phương án A (`v1`) | Tuần 4 (`v2` — 3 Tools) | Tuần 5 (`v3` — Tối ưu) |",
     "| :--- | :--- | :--- | :--- |",
     detailRows || "| *(Chưa có dữ liệu chi tiết từng file)* | - | - | - |",
     "",
@@ -423,7 +427,7 @@ export function buildBenchmarkMarkdownReport(report: BenchmarkComparisonReport):
     "",
     "- **Phát hiện bịa đặt (`verifyDocument()` trong `src/ai_harness/verifier.ts`):** Đối chiếu toàn bộ `source_node_ids` và mọi định danh trong dấu backtick `` `...` `` (ở cả `markdown` lẫn `specs`) với `code_map` từ Tree-sitter và mã nguồn thật của module; bất kỳ hàm/lớp giả nào không tồn tại đều bị gắn cờ `hallucinatedSymbols`.",
     "- **Kiểm tra sơ đồ (`kiem_tra_cu_phap_so_do_chuan()`):** Chạy trình `mermaid.parse()` thật ngay trong Node.js để phát hiện sớm mọi lỗi cú pháp trước khi lưu kết quả.",
-    "- **Vòng Self-Check (`generateDocumentWithSelfCheck()`):** Ghi nhận số liệu ngay từ bản nháp đầu tiên (*trước sửa*), phản hồi chính xác danh sách lỗi về cho LLM tự sửa tối đa 3 lần, rồi chốt lại kết quả (*sau sửa*). Các ca kiểm thử bắt bịa có chủ đích nằm trong `tests/ai-harness.test.ts` và `tests/vitest/chaos/ai.chaos.test.ts`.",
+    "- **Vòng Self-Check (`generateDocumentWithSelfCheck()`):** Ghi nhận số liệu ngay từ bản nháp đầu tiên (*trước sửa*), phản hồi chính xác danh sách lỗi về cho LLM tự sửa tối đa 3 lần, rồi chốt lại kết quả (*sau sửa*). Các ca kiểm thử bắt bịa có chủ đích nằm trong `tests/ai-harness.test.ts` và `tests/vitest/chaos/ai-harness-chaos.test.ts`.",
     "",
   ].join("\n");
 }
@@ -479,7 +483,7 @@ async function main(): Promise<void> {
     delayMs,
   });
 
-  const resultsDir = path.join(PROJECT_ROOT, "experiments", "results");
+  const resultsDir = path.join(PROJECT_ROOT, "experiments", "results", "week3");
   const mdPath = path.join(resultsDir, "week3_v1_v2_v3_benchmark.md");
   const jsonPath = path.join(resultsDir, "week3_v1_v2_v3_benchmark.json");
 

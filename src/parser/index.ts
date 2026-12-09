@@ -21,8 +21,10 @@ export {
 export {
   computeCallGraphPageRank,
   findFileConnectedComponents,
+  sortNodesBottomUp,
   type PageRankOptions,
   type ConnectedComponentsOptions,
+  type BottomUpOrderResult,
 } from "./graphMetrics.js";
 export {
   initTreeSitter,

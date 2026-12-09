@@ -88,7 +88,7 @@ async function main(): Promise<void> {
 
   const validatedPayload = LocalJobResultSchema.parse(jobPayload);
 
-  const resultsDir = path.join(PROJECT_ROOT, "experiments", "results");
+  const resultsDir = path.join(PROJECT_ROOT, "experiments", "results", "week1");
   await fs.mkdir(resultsDir, { recursive: true });
 
   const jsonOutputPath = path.join(resultsDir, "sample_for_group_2_2.json");
@@ -141,7 +141,7 @@ function buildGroupApiFlowMarkdown(repoUrl: string, commitSha: string): string {
     "## Thông tin bộ mẫu đã xuất kèm",
     `- **Dự án mẫu:** \`${repoUrl}\``,
     `- **Commit SHA:** \`${commitSha}\``,
-    "- **File JSON mẫu:** `experiments/results/sample_for_group_2_2.json`",
+    "- **File JSON mẫu:** `experiments/results/week1/sample_for_group_2_2.json`",
     "",
   ].join("\n");
 }

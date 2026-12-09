@@ -56,6 +56,7 @@ export interface VerificationResult {
   passed: boolean;
   invalidSourceNodeIds: string[];
   hallucinatedSymbols: string[];
+  promptLeakageFindings?: string[];
   referencedSymbolCount: number;
   mermaidCheck: MermaidCheckResult;
   feedbackForRetry?: string;

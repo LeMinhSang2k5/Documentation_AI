@@ -7,6 +7,12 @@ import type { CodeMapNode, DocItem, ParsedFile } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import type { LLMClient } from "./llmClient.js";
 import {
+  sanitizeDocItemOutput,
+  sanitizeMarkdownOutput,
+  sanitizeUntrustedSourceCode,
+  wrapUntrustedSourceCode,
+} from "./promptGuard.js";
+import {
   AI_NODE_BATCH_JSON_SCHEMA,
   AINodeBatchOutputSchema,
   type AINodeDocItemOutput,
@@ -339,7 +345,9 @@ async function buildCrossBatchContext(
     }
   }
 
-  return lines.join("\n");
+  return wrapUntrustedSourceCode(lines.join("\n"), {
+    filePath: "cross_batch_context",
+  }).sanitizedContent;
 }
 
 function stripJsonWrapper(raw: string): string {
@@ -638,7 +646,7 @@ export async function generateNodeDocsInBatches(
           ? stripMarkdownFence(rawItem.mermaid_diagram)
           : null;
 
-        const candidateDoc: DocItem = {
+        const candidateDoc: DocItem = sanitizeDocItemOutput({
           doc_id: `doc_${node.node_id}`,
           title: rawItem.title.trim(),
           path: buildNodeDocPath(node),
@@ -646,7 +654,11 @@ export async function generateNodeDocsInBatches(
           markdown: rawItem.markdown.trim(),
           mermaid_diagram: cleanedMermaid,
           source_node_ids: [node.node_id],
-        };
+        });
+        const safeSummary = sanitizeUntrustedSourceCode(
+          sanitizeMarkdownOutput(rawItem.summary.trim()),
+          node.node_id
+        ).sanitizedContent;
 
         const mermaidCheck = cleanedMermaid
           ? await kiem_tra_cu_phap_so_do_chuan(cleanedMermaid)
@@ -666,7 +678,7 @@ export async function generateNodeDocsInBatches(
 
         lastCandidateByNode.set(node.node_id, {
           doc: candidateDoc,
-          summary: rawItem.summary.trim(),
+          summary: safeSummary,
           hallucinatedCount: verification.hallucinatedSymbols.length,
           referencedCount: verification.referencedSymbolCount,
           mermaidValid: verification.mermaidCheck.valid,
@@ -675,9 +687,9 @@ export async function generateNodeDocsInBatches(
         if (verification.passed) {
           acceptedInBatch.set(node.node_id, {
             doc: candidateDoc,
-            summary: rawItem.summary.trim(),
+            summary: safeSummary,
           });
-          summaryCache.set(node.node_id, rawItem.summary.trim());
+          summaryCache.set(node.node_id, safeSummary);
           checks.push({
             hallucinatedCount: verification.hallucinatedSymbols.length,
             referencedCount: verification.referencedSymbolCount,

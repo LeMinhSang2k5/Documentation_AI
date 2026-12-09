@@ -224,20 +224,14 @@ export function sanitizeMarkdownOutput(text: string): string {
   if (!text) return "";
 
   return text
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
-    .replace(/<\/?script\b[^>]*>/gi, "")
-    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, "")
-    .replace(/<\/?iframe\b[^>]*>/gi, "")
-    .replace(/<object\b[^>]*>[\s\S]*?<\/object>/gi, "")
-    .replace(/<\/?object\b[^>]*>/gi, "")
-    .replace(/<embed\b[^>]*>/gi, "")
-    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
     .replace(/\]\(\s*(?:javascript|vbscript|data\s*:\s*text\/html)\s*:[^)]*\)/gi, "](#blocked-uri)")
     .replace(
       /\b(href|src)\s*=\s*(['"])\s*(?:javascript|vbscript|data\s*:\s*text\/html)\s*:[^'"]*\2/gi,
       '$1=$2#blocked-uri$2'
     )
     .replace(/\b(?:javascript|vbscript)\s*:/gi, "blocked:")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
     .trim();
 }
 

@@ -3,6 +3,41 @@ import path from "node:path";
 import type { CodeMapNode } from "../../types/index.js";
 import { wrapUntrustedSourceCode } from "../promptGuard.js";
 
+const MAX_SNIPPET_LINES = 200;
+const HEAD_KEEP_LINES = 140;
+const TAIL_KEEP_LINES = 60;
+const MAX_SNIPPET_CHARS = 12_000;
+
+/**
+ * Rút gọn an toàn các hàm/file mã nguồn quá dài (>200 dòng hoặc >12.000 ký tự)
+ * bằng cách giữ lại phần đầu + phần cuối và chèn ghi chú số dòng đã ẩn để tránh tràn ngữ cảnh LLM.
+ */
+function truncateLongFunctionSnippet(sliceLines: string[]): string {
+  let workingLines = sliceLines;
+  if (workingLines.length > MAX_SNIPPET_LINES) {
+    const omittedCount = workingLines.length - HEAD_KEEP_LINES - TAIL_KEEP_LINES;
+    workingLines = [
+      ...workingLines.slice(0, HEAD_KEEP_LINES),
+      `// ... [đã rút gọn ${omittedCount} dòng ở giữa để tối ưu ngữ cảnh] ...`,
+      ...workingLines.slice(-TAIL_KEEP_LINES),
+    ];
+  }
+
+  const joined = workingLines.join("\n");
+  if (joined.length <= MAX_SNIPPET_CHARS) {
+    return joined;
+  }
+
+  const headChars = Math.floor(MAX_SNIPPET_CHARS * 0.7);
+  const tailChars = Math.floor(MAX_SNIPPET_CHARS * 0.25);
+  const omittedChars = joined.length - headChars - tailChars;
+  return [
+    joined.slice(0, headChars),
+    `// ... [đã rút gọn ${omittedChars} ký tự ở giữa để tối ưu ngữ cảnh] ...`,
+    joined.slice(-tailChars),
+  ].join("\n");
+}
+
 /**
  * Công cụ Tool Calling #1: doc_ma_nguon_ham(node_id)
  * Đọc chính xác nội dung mã nguồn của một hàm dựa trên tọa độ dòng trong code_map.
@@ -34,7 +69,7 @@ export async function doc_ma_nguon_ham(
     const lines = raw.split(/\r?\n/);
     const startIdx = Math.max(0, node.start_line - 1);
     const endIdx = Math.min(lines.length, node.end_line);
-    const snippet = lines.slice(startIdx, endIdx).join("\n");
+    const snippet = truncateLongFunctionSnippet(lines.slice(startIdx, endIdx));
     const guarded = wrapUntrustedSourceCode(snippet, {
       filePath: node.file_path,
       startLine: node.start_line,
@@ -127,7 +162,7 @@ export async function doc_nhieu_ma_nguon_ham(
 
     const startIdx = Math.max(0, node.start_line - 1);
     const endIdx = Math.min(lines.length, node.end_line);
-    const snippet = lines.slice(startIdx, endIdx).join("\n");
+    const snippet = truncateLongFunctionSnippet(lines.slice(startIdx, endIdx));
     const guarded = wrapUntrustedSourceCode(snippet, {
       filePath: node.file_path,
       startLine: node.start_line,

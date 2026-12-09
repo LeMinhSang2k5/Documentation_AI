@@ -116,4 +116,38 @@ describe("gitClient.cloneGithubRepository (TC-SEC-01, TC-SEC-02, TC-SEC-06)", ()
       cloneGithubRepository("https://github.com/example/sample-repo", path.join(tmpDir, "repo3"), "main")
     ).rejects.toThrow(/network unreachable/i);
   });
+
+  it("Chịu lỗi an toàn khi commit_sha không tồn tại trên remote: fallback giữ HEAD đã clone thay vì crash", async () => {
+    execFileMock.mockImplementation(
+      (
+        _cmd: string,
+        args: string[],
+        _opts: unknown,
+        cb: (err: Error | null, res?: { stdout: string; stderr: string }) => void
+      ) => {
+        if (args.includes("fetch")) {
+          cb(new Error("fatal: couldn't find remote ref deadbeefdeadbeef"));
+          return;
+        }
+        if (args.includes("--abbrev-ref")) {
+          cb(null, { stdout: "main\n", stderr: "" });
+          return;
+        }
+        if (args.includes("rev-parse")) {
+          cb(null, { stdout: "1111222233334444\n", stderr: "" });
+          return;
+        }
+        cb(null, { stdout: "", stderr: "" });
+      }
+    );
+
+    const out = await cloneGithubRepository(
+      "https://github.com/example/sample-repo",
+      path.join(tmpDir, "repo4"),
+      "main",
+      "deadbeefdeadbeef"
+    );
+    expect(out.branch).toBe("main");
+    expect(out.commitSha).toBe("1111222233334444");
+  });
 });

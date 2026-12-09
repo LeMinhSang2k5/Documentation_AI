@@ -761,4 +761,71 @@ export function runCheckout(amount: number) {
       detectedCycles: [],
     });
   });
+
+  it("TC-W5-01: Xử lý ca biên Tuần 5 — hàm trùng tên ở 2 file khác nhau và file mã nguồn rỗng", async () => {
+    // 1. Hai file khác nhau cùng khai báo hàm `formatAmount`
+    const billingFile = await parseSourceCode(
+      `export function formatAmount(val: number) { return val.toFixed(2); }`,
+      "src/billing/format.ts"
+    );
+    const reportFile = await parseSourceCode(
+      `export function formatAmount(val: number) { return String(val); }`,
+      "src/report/format.ts"
+    );
+    const explicitCaller = await parseSourceCode(
+      `import { formatAmount } from "../billing/format";
+export function buildInvoice(total: number) {
+  return formatAmount(total);
+}`,
+      "src/services/invoice.ts"
+    );
+    const ambiguousCaller = await parseSourceCode(
+      `export function unknownCall(total: number) {
+  return formatAmount(total);
+}`,
+      "src/services/ambiguous.ts"
+    );
+
+    const codeMap = buildCodeMap([billingFile, reportFile, explicitCaller, ambiguousCaller]);
+    const billingFmt = codeMap.find((n) => n.file_path === "src/billing/format.ts" && n.name === "formatAmount");
+    const reportFmt = codeMap.find((n) => n.file_path === "src/report/format.ts" && n.name === "formatAmount");
+    const invoiceNode = codeMap.find((n) => n.name === "buildInvoice");
+    const ambiguousNode = codeMap.find((n) => n.name === "unknownCall");
+
+    expect(billingFmt).toBeDefined();
+    expect(reportFmt).toBeDefined();
+    // Hai hàm trùng tên ở 2 file khác nhau phải có node_id tách biệt hoàn toàn
+    expect(billingFmt!.node_id).not.toBe(reportFmt!.node_id);
+    // File có import tường minh phải nối đúng sang billing, không nối nhầm sang report
+    expect(invoiceNode!.calls).toContain(billingFmt!.node_id);
+    expect(invoiceNode!.calls).not.toContain(reportFmt!.node_id);
+    // File gọi tên trùng nhưng không import thì không được nối bừa sang bất kỳ file nào
+    expect(ambiguousNode!.calls).toEqual([]);
+
+    // 2. File mã nguồn rỗng & chỉ có comment/khoảng trắng phải không crash
+    const emptyParsed = await parseSourceCode("", "src/empty.ts");
+    expect(emptyParsed.has_syntax_error).toBe(false);
+    expect(emptyParsed.functions).toEqual([]);
+
+    const commentOnlyParsed = await parseSourceCode("   \n// only a comment\n  ", "src/commentOnly.ts");
+    expect(commentOnlyParsed.has_syntax_error).toBe(false);
+    expect(commentOnlyParsed.functions).toEqual([]);
+
+    const tmpRepo = await fs.mkdtemp(path.join(os.tmpdir(), "docgen-empty-file-"));
+    try {
+      await fs.mkdir(path.join(tmpRepo, "src"), { recursive: true });
+      await fs.writeFile(path.join(tmpRepo, "src", "empty.ts"), "", "utf-8");
+      await fs.writeFile(
+        path.join(tmpRepo, "src", "real.ts"),
+        "export function ping() { return 'pong'; }\n",
+        "utf-8"
+      );
+      const repoRes = await analyzeRepositoryToCodeMap(tmpRepo);
+      expect(repoRes.parsedFiles).toHaveLength(2);
+      expect(repoRes.codeMap).toHaveLength(1);
+      expect(repoRes.codeMap[0]!.name).toBe("ping");
+    } finally {
+      await fs.rm(tmpRepo, { recursive: true, force: true });
+    }
+  });
 });

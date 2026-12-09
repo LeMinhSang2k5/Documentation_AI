@@ -72,7 +72,30 @@ const IGNORED_COMMON_IDENTIFIERS = new Set([
   "console.log",
   "console.error",
   "process.env",
+  "err.message",
+  "err.stack",
+  "error.message",
+  "error.stack",
+  "e.message",
+  "e.stack",
+  "res.status",
+  "res.ok",
+  "res.json",
+  "req.body",
+  "req.params",
+  "req.query",
+  "req.headers",
+  "req.user",
 ]);
+
+function formatCompactCodeMap(nodes: CodeMapNode[]): string {
+  return nodes
+    .map((n) => {
+      const callsPart = n.calls.length > 0 ? ` | calls:[${n.calls.join(",")}]` : "";
+      return `- ${n.node_id} | ${n.name} | ${n.file_path}:${n.start_line}-${n.end_line}${callsPart}`;
+    })
+    .join("\n");
+}
 
 export function formatSpecsToMarkdownSection(specs: DocSpecItem[]): string {
   if (specs.length === 0) return "";
@@ -262,12 +285,15 @@ export async function generateDocumentWithSelfCheck(params: {
   /** Đường dẫn thư mục gốc của repo đã clone (để doc_ma_nguon_ham đọc file thật) */
   repoDir?: string;
   enableTools?: boolean;
+  /** Chế độ nén prompt (dùng cho v3): nén code_map 1 dòng/node và giảm vòng gọi tool thừa để tiết kiệm token */
+  compactPrompt?: boolean;
   maxRetries?: number;
   systemPrompt?: string;
 }): Promise<SelfCheckGenerationResult> {
   const maxRetries = params.maxRetries ?? 3;
   const systemPrompt = params.systemPrompt ?? DEFAULT_STRUCTURED_JSON_PROMPT;
   const enableTools = params.enableTools ?? true;
+  const compactPrompt = params.compactPrompt ?? false;
   const fullMap = params.fullRepoCodeMap ?? params.codeMap;
 
   const relevantNodes =
@@ -282,17 +308,24 @@ export async function generateDocumentWithSelfCheck(params: {
   );
 
   const baseUserPrompt = useCodeMapOnly
-    ? [
-        `Hãy viết tài liệu kỹ thuật chi tiết (kèm mảng specs dạng [{ key, value }]) cho phạm vi: ${params.targetFilePath}`,
-        "",
-        "=== BẢN ĐỒ MÃ NGUỒN (CODE_MAP) HỢP LỆ CHO SOURCE_NODE_IDS ===",
-        JSON.stringify(nodesForPrompt, null, 2),
-        "",
-        "=== HƯỚNG DẪN TRA CỨU TỪ CODE_MAP ===",
-        "- Prompt này CHỈ cung cấp bản đồ `code_map` (chưa đính kèm toàn bộ file mã nguồn).",
-        "- Hãy gom các hàm nghiệp vụ chính (dài > 4 dòng hoặc có `calls`) vào 1 lần gọi duy nhất `doc_ma_nguon_ham({ node_ids: [...] })`, không cần đọc lẻ các getter/setter ngắn 1–3 dòng.",
-        "- Chỉ gọi thêm `xem_ham_lien_quan(node_id)` khi cần kiểm chứng liên kết chéo file. Sau đó gọi `kiem_tra_cu_phap_so_do(mermaid_code)` rồi xuất JSON tài liệu hoàn chỉnh.",
-      ].join("\n")
+    ? compactPrompt
+      ? [
+          `Viết tài liệu JSON gọn, chính xác cho: ${params.targetFilePath}`,
+          "CODE_MAP (node_id | name | file:lines | calls):",
+          formatCompactCodeMap(nodesForPrompt),
+          "Yêu cầu: Gom các hàm chính (dài > 4 dòng hoặc có calls) vào 1 lần gọi duy nhất `doc_ma_nguon_ham({ node_ids: [...] })`, sau đó xuất thẳng JSON ngay (hệ thống sẽ tự kiểm tra Mermaid bằng Self-check). Không lặp nội dung giữa `specs` và `markdown`.",
+        ].join("\n")
+      : [
+          `Hãy viết tài liệu kỹ thuật chi tiết (kèm mảng specs dạng [{ key, value }]) cho phạm vi: ${params.targetFilePath}`,
+          "",
+          "=== BẢN ĐỒ MÃ NGUỒN (CODE_MAP) HỢP LỆ CHO SOURCE_NODE_IDS ===",
+          JSON.stringify(nodesForPrompt, null, 2),
+          "",
+          "=== HƯỚNG DẪN TRA CỨU TỪ CODE_MAP ===",
+          "- Prompt này CHỈ cung cấp bản đồ `code_map` (chưa đính kèm toàn bộ file mã nguồn).",
+          "- Hãy gom các hàm nghiệp vụ chính (dài > 4 dòng hoặc có `calls`) vào 1 lần gọi duy nhất `doc_ma_nguon_ham({ node_ids: [...] })`, không cần đọc lẻ các getter/setter ngắn 1–3 dòng.",
+          "- Chỉ gọi thêm `xem_ham_lien_quan(node_id)` khi cần kiểm chứng liên kết chéo file. Sau đó gọi `kiem_tra_cu_phap_so_do(mermaid_code)` rồi xuất JSON tài liệu hoàn chỉnh.",
+        ].join("\n")
     : [
         `Hãy viết tài liệu kỹ thuật chi tiết (kèm mảng specs dạng [{ key, value }]) cho: ${params.targetFilePath}`,
         "",

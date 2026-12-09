@@ -1054,3 +1054,47 @@ test("SEC-01 & SEC-02: nodeBatchGenerator và overviewGenerator chặn Second-or
     await fs.rm(tmpRepo, { recursive: true, force: true });
   }
 });
+
+test("Tuần 5 ca biên: doc_ma_nguon_ham & doc_nhieu_ma_nguon_ham rút gọn an toàn hàm/file code rất dài (>200 dòng)", async () => {
+  const tmpRepo = await fs.mkdtemp(path.join(os.tmpdir(), "doc-gen-long-file-"));
+  try {
+    await fs.mkdir(path.join(tmpRepo, "src"), { recursive: true });
+    const longBodyLines = [
+      "export function hugeController(req: any) {",
+      "  const startMarker = 'HEAD_PRESERVED';",
+      ...Array.from({ length: 320 }, (_, idx) => `  const step_${idx} = req.body?.v_${idx} ?? ${idx};`),
+      "  const endMarker = 'TAIL_PRESERVED';",
+      "  return { startMarker, endMarker };",
+      "}",
+    ];
+    await fs.writeFile(
+      path.join(tmpRepo, "src", "hugeController.ts"),
+      longBodyLines.join("\n"),
+      "utf-8"
+    );
+
+    const longNode: CodeMapNode = {
+      node_id: "fn_src_huge_controller_huge_controller",
+      name: "hugeController",
+      file_path: "src/hugeController.ts",
+      start_line: 1,
+      end_line: longBodyLines.length,
+      calls: [],
+    };
+
+    const singleRes = await doc_ma_nguon_ham(longNode.node_id, [longNode], tmpRepo);
+    assert.equal(singleRes.found, true);
+    assert.match(singleRes.content, /HEAD_PRESERVED/);
+    assert.match(singleRes.content, /TAIL_PRESERVED/);
+    assert.match(singleRes.content, /đã rút gọn/i);
+    assert.ok(singleRes.content.split(/\r?\n/).length < 230);
+
+    const batchRes = await doc_nhieu_ma_nguon_ham([longNode.node_id], [longNode], tmpRepo);
+    assert.equal(batchRes.found, true);
+    assert.match(batchRes.content, /HEAD_PRESERVED/);
+    assert.match(batchRes.content, /TAIL_PRESERVED/);
+    assert.match(batchRes.content, /đã rút gọn/i);
+  } finally {
+    await fs.rm(tmpRepo, { recursive: true, force: true });
+  }
+});

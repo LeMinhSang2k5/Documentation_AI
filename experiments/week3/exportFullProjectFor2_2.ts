@@ -220,6 +220,7 @@ async function main(): Promise<void> {
       docPath: mod.docPath,
       targetFilePath: `${mod.label} (${mod.filePaths.join(", ")})`,
       codeMapOnly: true,
+      compactPrompt: true,
       codeMap: analysis.codeMap,
       scopedNodes: mod.nodes,
       fullRepoCodeMap: analysis.codeMap,

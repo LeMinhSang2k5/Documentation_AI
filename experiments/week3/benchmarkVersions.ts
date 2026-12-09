@@ -247,13 +247,14 @@ export async function runVersionBenchmark(
 
     await sleep(delayMs);
 
-    // 3) Phương án B — v3: chỉ gửi code_map + 3 Tools + Self-check tối đa 3 lần
+    // 3) Phương án B (Tuần 5) — v3: Nén code_map + đọc gộp 1 lượt + bỏ lượt tool thừa + văn phong cô đọng
     const resV3 = await generateDocumentWithSelfCheck({
       llm: llmV3,
       docId: buildDocId("v3", file.relativePath),
       docPath: `v3/${file.relativePath}.md`,
       targetFilePath: file.relativePath,
       codeMapOnly: true,
+      compactPrompt: true,
       codeMap: scopedNodes,
       fullRepoCodeMap: params.codeMap,
       repoDir: params.repoDir,

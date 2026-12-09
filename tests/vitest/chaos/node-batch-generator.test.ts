@@ -402,4 +402,242 @@ describe("Per-Node Batched Documentation Generator (DOC_GRANULARITY=node)", () =
     expect(res.documents[0]?.source_node_ids).toEqual(["fn_only"]);
     expect(res.documents[0]?.mermaid_diagram).toBeNull();
   });
+
+  it("Fail-Fast ngay ở lần lỗi đầu tiên khi LLM trả 403 CONSUMER_SUSPENDED / 401 (không retry hay chạy tiếp lô sau)", async () => {
+    const tmpRepo = await fs.mkdtemp(path.join(os.tmpdir(), "docgen-failfast-"));
+    try {
+      await fs.mkdir(path.join(tmpRepo, "src"), { recursive: true });
+      await fs.writeFile(path.join(tmpRepo, "src", "a.ts"), "export function fnA() { return 1; }\n");
+      await fs.writeFile(path.join(tmpRepo, "src", "b.ts"), "export function fnB() { return 2; }\n");
+
+      const codeMap: CodeMapNode[] = [
+        { node_id: "fn_a", name: "fnA", file_path: "src/a.ts", start_line: 1, end_line: 1, calls: [] },
+        { node_id: "fn_b", name: "fnB", file_path: "src/b.ts", start_line: 1, end_line: 1, calls: [] },
+      ];
+      const parsedFiles: ParsedFile[] = [
+        {
+          file_path: "src/a.ts",
+          language: "typescript",
+          has_syntax_error: false,
+          imports: [],
+          functions: [
+            {
+              name: "fnA",
+              kind: "function",
+              start_line: 1,
+              end_line: 1,
+              params: [],
+              is_exported: true,
+              raw_calls: [],
+              cyclomatic_complexity: 1,
+            },
+          ],
+        },
+        {
+          file_path: "src/b.ts",
+          language: "typescript",
+          has_syntax_error: false,
+          imports: [],
+          functions: [
+            {
+              name: "fnB",
+              kind: "function",
+              start_line: 1,
+              end_line: 1,
+              params: [],
+              is_exported: true,
+              raw_calls: [],
+              cyclomatic_complexity: 1,
+            },
+          ],
+        },
+      ];
+
+      const llm = new LLMClient({ provider: "mock" });
+      const generateSpy = vi
+        .spyOn(llm, "generate")
+        .mockRejectedValue(
+          new Error(
+            '{"error":{"code":403,"message":"Permission denied: Consumer \'projects/123\' has been suspended.","status":"PERMISSION_DENIED","details":[{"reason":"CONSUMER_SUSPENDED"}]}}'
+          )
+        );
+
+      await expect(
+        generateNodeDocsInBatches({
+          llm,
+          codeMap,
+          fullRepoCodeMap: codeMap,
+          parsedFiles,
+          repoDir: tmpRepo,
+          maxRetries: 2,
+        })
+      ).rejects.toThrow(/CONSUMER_SUSPENDED/);
+
+      // Bắt buộc dừng ngay ở lần gọi đầu tiên (không retry 3 lần và không chạy tiếp lô 2)
+      expect(generateSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await fs.rm(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  it("Khóa cứng require_mermaid theo AST: ép null cho hàm đơn giản và bắt buộc Partial Retry nếu hàm phức tạp thiếu sơ đồ", async () => {
+    const tmpRepo = await fs.mkdtemp(path.join(os.tmpdir(), "docgen-det-mermaid-"));
+    try {
+      await fs.mkdir(path.join(tmpRepo, "src"), { recursive: true });
+      await fs.writeFile(
+        path.join(tmpRepo, "src", "panel.ts"),
+        [
+          "export function renderSimplePanel(title: string) {",
+          "  const label = title || 'Default';",
+          "  const cls = 'panel';",
+          "  const ok = Boolean(label);",
+          "  return `${cls}:${label}:${ok}`;",
+          "}",
+          "export function processOrder(a: number, b: number) {",
+          "  if (a < 0) return -1;",
+          "  if (b < 0) return -2;",
+          "  if (a === b) return 0;",
+          "  return a + b;",
+          "}",
+        ].join("\n"),
+        "utf-8"
+      );
+
+      const codeMap: CodeMapNode[] = [
+        {
+          node_id: "fn_simple_panel",
+          name: "renderSimplePanel",
+          file_path: "src/panel.ts",
+          start_line: 1,
+          end_line: 6,
+          calls: [],
+        },
+        {
+          node_id: "fn_process_order",
+          name: "processOrder",
+          file_path: "src/panel.ts",
+          start_line: 7,
+          end_line: 12,
+          calls: [],
+        },
+      ];
+
+      const parsedFiles: ParsedFile[] = [
+        {
+          file_path: "src/panel.ts",
+          language: "typescript",
+          has_syntax_error: false,
+          imports: [],
+          functions: [
+            {
+              name: "renderSimplePanel",
+              kind: "function",
+              start_line: 1,
+              end_line: 6,
+              params: ["title"],
+              is_exported: true,
+              raw_calls: [],
+              cyclomatic_complexity: 2, // Dưới ngưỡng require_mermaid
+            },
+            {
+              name: "processOrder",
+              kind: "function",
+              start_line: 7,
+              end_line: 12,
+              params: ["a", "b"],
+              is_exported: true,
+              raw_calls: [],
+              cyclomatic_complexity: 4, // Đạt ngưỡng require_mermaid = true
+            },
+          ],
+        },
+      ];
+
+      let callCount = 0;
+      const llm = new LLMClient({ provider: "mock" });
+      vi.spyOn(llm, "generate").mockImplementation(async (req) => {
+        callCount += 1;
+        if (callCount === 1) {
+          // Xác minh prompt gắn đúng cờ require_mermaid cho từng node
+          expect(req.userPrompt).toContain('"require_mermaid": false');
+          expect(req.userPrompt).toContain('"require_mermaid": true');
+
+          // Lượt 1 cố tình vẽ thừa cho hàm đơn giản và bỏ trống sơ đồ cho hàm phức tạp
+          return {
+            rawText: JSON.stringify({
+              items: [
+                {
+                  node_id: "fn_simple_panel",
+                  title: "renderSimplePanel",
+                  summary: "Tạo chuỗi panel.",
+                  specs: [{ key: "Mục đích", value: "Render bằng `renderSimplePanel`." }],
+                  markdown: "## `renderSimplePanel`\n\nTạo chuỗi panel đơn giản.",
+                  mermaid_diagram: 'flowchart TD\n  A["Start"] --> B["End"]',
+                },
+                {
+                  node_id: "fn_process_order",
+                  title: "processOrder",
+                  summary: "Xử lý đơn hàng theo nhánh điều kiện.",
+                  specs: [{ key: "Mục đích", value: "Xử lý bằng `processOrder`." }],
+                  markdown: "## `processOrder`\n\nKiểm tra a và b rồi cộng.",
+                  mermaid_diagram: null,
+                },
+              ],
+            }),
+            usage: { promptTokens: 100, completionTokens: 80, totalTokens: 180 },
+            latencyMs: 5,
+            provider: "mock",
+            model: "mock",
+            toolCallsCount: 0,
+            toolCallsLog: [],
+          };
+        }
+
+        // Lượt Partial Retry: danh sách node cần sinh chỉ còn fn_process_order (không yêu cầu viết lại fn_simple_panel)
+        const nodeListSection = req.userPrompt.split("=== NGỮ CẢNH")[0] ?? "";
+        expect(nodeListSection).toContain("fn_process_order");
+        expect(nodeListSection).not.toContain("fn_simple_panel");
+        return {
+          rawText: JSON.stringify({
+            items: [
+              {
+                node_id: "fn_process_order",
+                title: "processOrder — Xử lý đơn hàng",
+                summary: "Kiểm tra điều kiện a, b và tính tổng.",
+                specs: [{ key: "Mục đích", value: "Xử lý bằng `processOrder`." }],
+                markdown: "## `processOrder`\n\nKiểm tra điều kiện biên rồi trả về tổng.",
+                mermaid_diagram: 'flowchart TD\n  A["processOrder"] --> B["Kiểm tra a, b"] --> C["Trả kết quả"]',
+              },
+            ],
+          }),
+          usage: { promptTokens: 80, completionTokens: 70, totalTokens: 150 },
+          latencyMs: 5,
+          provider: "mock",
+          model: "mock",
+          toolCallsCount: 0,
+          toolCallsLog: [],
+        };
+      });
+
+      const result = await generateNodeDocsInBatches({
+        llm,
+        codeMap,
+        fullRepoCodeMap: codeMap,
+        parsedFiles,
+        repoDir: tmpRepo,
+        maxRetries: 2,
+      });
+
+      const simpleDoc = result.documents.find((d) => d.source_node_ids[0] === "fn_simple_panel");
+      const complexDoc = result.documents.find((d) => d.source_node_ids[0] === "fn_process_order");
+
+      // Hàm đơn giản bị ép null dù LLM lượt 1 cố tình vẽ thừa
+      expect(simpleDoc?.mermaid_diagram).toBeNull();
+      // Hàm phức tạp bắt buộc được Partial Retry bổ sung sơ đồ hợp lệ
+      expect(complexDoc?.mermaid_diagram).toContain("processOrder");
+      expect(callCount).toBe(2);
+    } finally {
+      await fs.rm(tmpRepo, { recursive: true, force: true });
+    }
+  });
 });

@@ -82,7 +82,7 @@ export async function parseSourceCode(
     }
 
     const rootNode = tree.rootNode;
-    const { imports, functions } = adapter.extract(rootNode);
+    const { imports, functions, route_mounts } = adapter.extract(rootNode);
     const enrichedFunctions = enrichFunctionsWithComplexity(rootNode, functions);
 
     return {
@@ -91,6 +91,7 @@ export async function parseSourceCode(
       has_syntax_error: rootNode.hasError,
       imports,
       functions: enrichedFunctions,
+      ...(route_mounts && route_mounts.length > 0 ? { route_mounts } : {}),
     };
   } finally {
     tree?.delete();

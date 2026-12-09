@@ -30,7 +30,23 @@ export interface LLMClientConfig {
   model?: string;
   apiKey?: string;
   baseUrl?: string;
+  /** Nhiệt độ sinh văn bản của LLM (mặc định 0 để output ổn định nhất quán giữa các lần chạy) */
+  temperature?: number;
   metrics?: MetricsTracker;
+}
+
+function resolveTemperature(explicit?: number): number {
+  if (typeof explicit === "number" && Number.isFinite(explicit) && explicit >= 0 && explicit <= 2) {
+    return explicit;
+  }
+  const envRaw = process.env.LLM_TEMPERATURE?.trim();
+  if (envRaw !== undefined && envRaw !== "") {
+    const parsed = Number(envRaw);
+    if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 2) {
+      return parsed;
+    }
+  }
+  return 0;
 }
 
 export class LLMClient {
@@ -38,6 +54,7 @@ export class LLMClient {
   private activeModel: string;
   private readonly apiKey: string;
   private readonly baseUrl?: string;
+  private readonly temperature: number;
   private readonly metrics?: MetricsTracker;
 
   constructor(config: LLMClientConfig = {}) {
@@ -45,6 +62,7 @@ export class LLMClient {
     this.provider = config.provider ?? envProvider;
     this.apiKey = config.apiKey ?? process.env.LLM_API_KEY ?? "";
     this.baseUrl = config.baseUrl ?? (process.env.LLM_BASE_URL || undefined);
+    this.temperature = resolveTemperature(config.temperature);
     this.metrics = config.metrics;
 
     const defaultModel =
@@ -177,7 +195,7 @@ export class LLMClient {
         contents: request.userPrompt,
         config: {
           systemInstruction: request.systemPrompt,
-          temperature: 0.2,
+          temperature: this.temperature,
           httpOptions: { timeout: 45_000 },
           ...(request.expectJsonSchema
             ? {
@@ -226,7 +244,7 @@ export class LLMClient {
         contents,
         config: {
           systemInstruction: request.systemPrompt,
-          temperature: 0.2,
+          temperature: this.temperature,
           httpOptions: { timeout: 45_000 },
           tools: [{ functionDeclarations: HARNESS_GEMINI_TOOL_DECLARATIONS }],
         },
@@ -295,7 +313,7 @@ export class LLMClient {
         contents,
         config: {
           systemInstruction: request.systemPrompt,
-          temperature: 0.2,
+          temperature: this.temperature,
           httpOptions: { timeout: 45_000 },
           responseMimeType: "application/json",
           responseJsonSchema: activeJsonSchema,
@@ -364,7 +382,7 @@ export class LLMClient {
         this.apiKey,
         {
           model: this.activeModel,
-          temperature: 0.2,
+          temperature: this.temperature,
           messages,
           ...(includeTools ? { tools: HARNESS_OPENAI_TOOLS } : {}),
           ...(!includeTools && request.expectJsonSchema
@@ -449,7 +467,7 @@ export class LLMClient {
         this.apiKey,
         {
           model: this.activeModel,
-          temperature: 0.2,
+          temperature: this.temperature,
           messages,
           response_format: { type: "json_object" },
         }
@@ -505,8 +523,11 @@ export class LLMClient {
           callNames.length > 0
             ? `Gọi tới ${callNames.map((n) => `\`${n}\``).join(", ")}.`
             : "Thực thi xử lý nội bộ và trả kết quả trực tiếp.";
+        const promptRequiresMermaid = new RegExp(
+          `"node_id"\\s*:\\s*"${node.node_id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[\\s\\S]{0,400}"require_mermaid"\\s*:\\s*true`
+        ).test(request.userPrompt);
         const mermaidDiagram =
-          node.calls.length >= 2
+          node.calls.length >= 2 || promptRequiresMermaid
             ? buildCleanMockMermaid([
                 node,
                 ...(request.toolContext?.codeMap.filter((x) => node.calls.includes(x.node_id)) ?? []),

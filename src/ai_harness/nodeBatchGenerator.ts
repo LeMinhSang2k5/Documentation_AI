@@ -121,6 +121,21 @@ function isCoreBusinessNode(node: CodeMapNode, complexity: number): boolean {
   return complexity >= 2 || node.calls.length > 0 || lineSpan >= 5;
 }
 
+/**
+ * Quy tắc cứng dựa trên AST để quyết định hàm nào BẮT BUỘC vẽ sơ đồ Mermaid,
+ * giúp số lượng sơ đồ và cấu trúc tài liệu ổn định 100% giữa các lần chạy cho Nhóm 2.2:
+ * - Hàm thuộc lô `short`: luôn trả `false` (`mermaid_diagram: null`).
+ * - Hàm thuộc lô `core`: trả `true` khi gọi >= 2 hàm khác (`calls.length >= 2`) HOẶC có độ phức tạp nhánh >= 3.
+ * - Các hàm trung bình / UI panel đơn giản không đạt ngưỡng trên luôn để `null` để tiết kiệm token và tránh dao động.
+ */
+export function shouldRequireMermaidDiagram(
+  node: CodeMapNode,
+  complexity: number
+): boolean {
+  if (!isCoreBusinessNode(node, complexity)) return false;
+  return node.calls.length >= 2 || complexity >= 3;
+}
+
 /** Chuẩn hóa đường dẫn ảo dạng cây `functions/<file_path>/<fn_name>.md` cho từng node_id */
 export function buildNodeDocPath(node: CodeMapNode): string {
   const safeFile = node.file_path.replace(/\\/g, "/").replace(/^\/+/, "");
@@ -350,6 +365,21 @@ async function buildCrossBatchContext(
   }).sanitizedContent;
 }
 
+/**
+ * Nhận diện lỗi xác thực / khóa quyền / khóa project chết cứng từ nhà cung cấp LLM
+ * (401/403, PERMISSION_DENIED, CONSUMER_SUSPENDED, API_KEY_INVALID...).
+ * Các lỗi này không thể tự khỏi khi retry nên cần Fail-Fast để dừng job ngay lập tức.
+ */
+export function isFatalLlmAuthError(reason: string): boolean {
+  return (
+    /"code":\s*(401|403)\b/.test(reason) ||
+    /\bHTTP\s+(401|403)\b/i.test(reason) ||
+    /PERMISSION_DENIED|CONSUMER_SUSPENDED|API_KEY_INVALID|UNAUTHENTICATED|invalid_api_key|account_deactivated|billing_not_active|API key not valid/i.test(
+      reason
+    )
+  );
+}
+
 function stripJsonWrapper(raw: string): string {
   return raw
     .trim()
@@ -463,6 +493,7 @@ export async function generateNodeDocsInBatches(
   );
 
   const systemPrompt = params.systemPrompt ?? (await loadDefaultNodeBatchPrompt());
+  const complexityMap = buildNodeComplexityMap(params.parsedFiles);
   const maxRetries = params.maxRetries ?? 2;
   const enableTools = params.enableTools ?? true;
   const isRealLlm = params.llm.getProviderInfo().provider !== "mock";
@@ -527,15 +558,24 @@ export async function generateNodeDocsInBatches(
 
       const tierInstruction =
         batch.tier === "core"
-          ? "Lô hàm nghiệp vụ LÕI: viết specs 4 cặp chi tiết, markdown rõ luồng; chỉ vẽ mermaid_diagram khi hàm có >= 2 lời gọi hàm hoặc nhiều nhánh rẽ."
-          : "Lô hàm NGẮN / TIỆN ÍCH: viết specs gọn 2 cặp, markdown súc tích 2–4 dòng và bắt buộc để mermaid_diagram = null.";
+          ? 'Lô hàm nghiệp vụ LÕI: viết specs 4 cặp chi tiết, markdown rõ luồng. Tuân thủ TUYỆT ĐỐI cờ `require_mermaid` của từng node trong danh sách: `require_mermaid: true` BẮT BUỘC vẽ sơ đồ Mermaid thuần túy hợp lệ; `require_mermaid: false` BẮT BUỘC để `mermaid_diagram: null`.'
+          : "Lô hàm NGẮN / TIỆN ÍCH: viết specs gọn 2 cặp, markdown súc tích 2–4 dòng và bắt buộc để mermaid_diagram = null cho toàn bộ node.";
+
+      const pendingNodesPayload = pendingNodes.map((node) => {
+        const complexity = getNodeComplexity(node, complexityMap);
+        return {
+          ...node,
+          cyclomatic_complexity: complexity,
+          require_mermaid: batch.tier === "core" && shouldRequireMermaidDiagram(node, complexity),
+        };
+      });
 
       const userPrompt = [
         `Hãy sinh tài liệu kỹ thuật chi tiết ánh xạ 1-1 cho ĐÚNG ${pendingNodes.length} node_id thuộc nhóm "${batch.featureKey}".`,
         `Phân loại lô: ${tierInstruction}`,
         "",
         "=== DANH SÁCH NODE_ID BẮT BUỘC PHẢI CÓ TRONG MẢNG items[] ===",
-        JSON.stringify(pendingNodes, null, 2),
+        JSON.stringify(pendingNodesPayload, null, 2),
         "",
         "=== NGỮ CẢNH HÀM LIÊN QUAN NGOÀI LÔ (GRAPH-LOOKUP) ===",
         crossContext,
@@ -581,6 +621,17 @@ export async function generateNodeDocsInBatches(
         toolCallsCount += res.toolCallsCount ?? 0;
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
+
+        // Fail-Fast: lỗi xác thực / khóa project / hết quyền (401/403) chắc chắn không thể tự khỏi khi retry
+        if (isFatalLlmAuthError(reason)) {
+          logger.error("Per-node batch aborted immediately due to fatal LLM auth/permission error", {
+            batch_id: batch.batchId,
+            feature: batch.featureKey,
+            reason,
+          });
+          throw err instanceof Error ? err : new Error(reason);
+        }
+
         // Ghi cảnh báo ngay ra log để nhận biết sớm lỗi mạng (fetch failed) hoặc 429/503 thay vì âm thầm retry
         logger.warn("Per-node batch LLM call failed", {
           batch_id: batch.batchId,
@@ -642,8 +693,15 @@ export async function generateNodeDocsInBatches(
           continue;
         }
 
-        const cleanedMermaid = rawItem.mermaid_diagram
-          ? stripMarkdownFence(rawItem.mermaid_diagram)
+        const nodeComplexity = getNodeComplexity(node, complexityMap);
+        const requireMermaid =
+          batch.tier === "core" && shouldRequireMermaidDiagram(node, nodeComplexity);
+
+        // Khóa cứng theo ngưỡng AST: nếu require_mermaid = false thì luôn ép null để output ổn định tuyệt đối
+        const cleanedMermaid = requireMermaid
+          ? rawItem.mermaid_diagram
+            ? stripMarkdownFence(rawItem.mermaid_diagram)
+            : null
           : null;
 
         const candidateDoc: DocItem = sanitizeDocItemOutput({
@@ -660,9 +718,18 @@ export async function generateNodeDocsInBatches(
           node.node_id
         ).sanitizedContent;
 
+        const missingRequiredMermaid = requireMermaid && !cleanedMermaid;
         const mermaidCheck = cleanedMermaid
           ? await kiem_tra_cu_phap_so_do_chuan(cleanedMermaid)
-          : { valid: true, errors: [], mermaidLiveUrl: "" };
+          : {
+              valid: !missingRequiredMermaid,
+              errors: missingRequiredMermaid
+                ? [
+                    `Hàm "${node.name}" (${node.node_id}) có require_mermaid=true nhưng đang để mermaid_diagram=null; bắt buộc vẽ sơ đồ Mermaid thuần túy hợp lệ.`,
+                  ]
+                : [],
+              mermaidLiveUrl: "",
+            };
 
         if (!initialMermaidByNode.has(node.node_id)) {
           initialMermaidByNode.set(node.node_id, mermaidCheck.valid);
@@ -676,15 +743,16 @@ export async function generateNodeDocsInBatches(
           mermaidCheck
         );
 
+        const passedAllChecks = verification.passed && !missingRequiredMermaid;
         lastCandidateByNode.set(node.node_id, {
           doc: candidateDoc,
           summary: safeSummary,
           hallucinatedCount: verification.hallucinatedSymbols.length,
           referencedCount: verification.referencedSymbolCount,
-          mermaidValid: verification.mermaidCheck.valid,
+          mermaidValid: verification.mermaidCheck.valid && !missingRequiredMermaid,
         });
 
-        if (verification.passed) {
+        if (passedAllChecks) {
           acceptedInBatch.set(node.node_id, {
             doc: candidateDoc,
             summary: safeSummary,
@@ -697,9 +765,18 @@ export async function generateNodeDocsInBatches(
             validAfterRetry: verification.mermaidCheck.valid,
           });
         } else {
+          const retryReasons: string[] = [];
+          if (missingRequiredMermaid) {
+            retryReasons.push(
+              `Hàm có require_mermaid=true nhưng đang để mermaid_diagram=null; hãy vẽ sơ đồ Mermaid thuần túy hợp lệ.`
+            );
+          }
+          if (verification.feedbackForRetry) {
+            retryReasons.push(verification.feedbackForRetry);
+          }
           nextPending.push(node);
           feedbackLines.push(
-            `- node_id "${node.node_id}" (${node.name}) bị lỗi: ${verification.feedbackForRetry ?? "Không đạt kiểm định."}`
+            `- node_id "${node.node_id}" (${node.name}) bị lỗi: ${retryReasons.join(" | ") || "Không đạt kiểm định."}`
           );
         }
       }

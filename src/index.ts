@@ -86,8 +86,8 @@ function startServer(): void {
   //tạo app và gọi app.listen(port).
   const app = createApp(jobStore, jobQueue);
 
-  // Tự động dọn các job bị treo `processing` từ lần chạy trước (nếu server restart giữa chừng)
-  void jobStore.markStaleProcessingJobsFailed().catch((err) => {
+  // Tự động dọn ngay các job còn kẹt `processing` từ lần chạy trước (vì tiến trình mới khởi động không có worker cũ nào còn sống)
+  void jobStore.markStaleProcessingJobsFailed(0).catch((err) => {
     logger.warn("Stale job recovery check skipped", {
       reason: err instanceof Error ? err.message : String(err),
     });

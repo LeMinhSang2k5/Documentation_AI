@@ -107,12 +107,23 @@ export interface ParsedImport {
   namespace_import?: string;
 }
 
+export interface ParsedRouteMount {
+  /** Tiền tố đường dẫn được gắn vào sub-router (ví dụ: "/api/projects", "/v1") */
+  prefix: string;
+  /** Tên định danh biến router hoặc hàm factory tạo router (ví dụ: "projectsRouter", "createDocsRouter") */
+  target: string;
+  /** Đường dẫn module trực tiếp nếu gắn inline bằng require("./routes/projects") */
+  module_source?: string;
+}
+
 export interface ParsedFile {
   file_path: string;
   language?: string;
   has_syntax_error: boolean;
   imports: ParsedImport[];
   functions: ParsedFunction[];
+  /** Danh sách các lệnh mount router theo prefix (vd: app.use("/api/projects", projectsRouter)) */
+  route_mounts?: ParsedRouteMount[];
 }
 
 export interface DetectedProjectInfo {

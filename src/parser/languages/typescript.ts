@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { Node } from "web-tree-sitter";
-import type { ParsedFunction, ParsedImport } from "../../types/index.js";
+import type { ParsedFunction, ParsedImport, ParsedRouteMount } from "../../types/index.js";
 import type { ExtractedAstData, ImportResolveContext, LanguageAdapter } from "./types.js";
 
 const TS_JS_EXTENSIONS = [
@@ -279,6 +279,7 @@ function extractNestedFunctions(
   functions: ParsedFunction[]
 ): void {
   if (!bodyNode || bodyNode.type !== "statement_block") return;
+  const nestedMiddlewares: string[] = [];
 
   for (const stmt of bodyNode.namedChildren) {
     if (!stmt) continue;
@@ -321,6 +322,14 @@ function extractNestedFunctions(
           is_exported: false,
           raw_calls: extractRawCalls(nestedBody, false),
         });
+      }
+    } else if (stmt.type === "expression_statement") {
+      // Hỗ trợ trích xuất route định nghĩa bên trong hàm factory (vd: createProjectsRouter)
+      const expr = stmt.namedChildren.find((c): c is Node => c !== null);
+      if (expr && expr.type === "call_expression") {
+        if (!tryExtractExpressRoute(stmt, expr, functions, nestedMiddlewares, parentName)) {
+          tryExtractRouterUseMiddlewares(expr, nestedMiddlewares);
+        }
       }
     }
   }
@@ -870,6 +879,142 @@ function tryResolveCandidatePath(rawTarget: string, allFilePaths: Set<string>): 
   return null;
 }
 
+/**
+ * Trích xuất chuỗi đường dẫn tĩnh từ literal string hoặc template string không có biểu thức `${...}`.
+ */
+function extractStaticRouteString(node: Node | null): string | null {
+  if (!node) return null;
+  if (node.type === "string") {
+    return stripQuotes(node.text).trim();
+  }
+  if (node.type === "template_string" && !node.text.includes("${")) {
+    return stripQuotes(node.text).trim();
+  }
+  return null;
+}
+
+/**
+ * Quét toàn bộ AST của file để thu thập các lệnh mount sub-router theo tiền tố:
+ * - `app.use("/api/projects", projectsRouter)`
+ * - `app.use("/api/projects", requireAuth, projectsRouter)`
+ * - `app.use("/api/projects", require("./routes/projects"))`
+ * - `app.use("/api/v1/docs", createDocsRouter(jobStore, jobQueue))`
+ * - `const r = createDocsRouter(...); app.use("/api/v1/docs", r)`
+ */
+function extractRouteMounts(rootNode: Node): ParsedRouteMount[] {
+  const localAliases = new Map<string, { target: string; module_source?: string }>();
+  const mounts: ParsedRouteMount[] = [];
+  const seenKeys = new Set<string>();
+
+  // Bước 1: Thu thập ánh xạ biến cục bộ -> lời gọi factory hoặc require(...)
+  const aliasStack: Node[] = [rootNode];
+  while (aliasStack.length > 0) {
+    const current = aliasStack.pop();
+    if (!current) continue;
+
+    if (current.type === "variable_declarator") {
+      const nameNode = current.childForFieldName("name");
+      const valueNode = current.childForFieldName("value");
+      if (nameNode?.type === "identifier" && valueNode?.type === "call_expression") {
+        const calleeName = formatCallee(valueNode.childForFieldName("function"));
+        if (calleeName === "require") {
+          const reqArgs = valueNode.childForFieldName("arguments");
+          const firstReqArg = reqArgs?.namedChildren.find((c): c is Node => c !== null) ?? null;
+          const reqSource = extractStaticRouteString(firstReqArg);
+          if (reqSource) {
+            localAliases.set(nameNode.text, {
+              target: nameNode.text,
+              module_source: reqSource,
+            });
+          }
+        } else if (calleeName) {
+          localAliases.set(nameNode.text, { target: calleeName });
+        }
+      }
+    }
+
+    const children = current.namedChildren;
+    for (let i = children.length - 1; i >= 0; i -= 1) {
+      const child = children[i];
+      if (child) aliasStack.push(child);
+    }
+  }
+
+  // Bước 2: Tìm mọi lời gọi `<app|router>.use("<prefix>", ..., <routerTarget>)`
+  const stack: Node[] = [rootNode];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) continue;
+
+    if (current.type === "call_expression") {
+      const callee = current.childForFieldName("function");
+      const prop = callee?.type === "member_expression" ? callee.childForFieldName("property") : null;
+      if (prop?.text === "use") {
+        const argsNode = current.childForFieldName("arguments");
+        const namedArgs = argsNode?.namedChildren.filter((c): c is Node => c !== null) ?? [];
+        if (namedArgs.length >= 2) {
+          const rawPrefix = extractStaticRouteString(namedArgs[0] ?? null);
+          const lastArg = namedArgs[namedArgs.length - 1] ?? null;
+
+          if (
+            rawPrefix &&
+            rawPrefix.startsWith("/") &&
+            lastArg &&
+            lastArg.type !== "arrow_function" &&
+            lastArg.type !== "function_expression"
+          ) {
+            let resolvedTarget: string | null = null;
+            let moduleSource: string | undefined;
+
+            if (lastArg.type === "call_expression") {
+              const fnName = formatCallee(lastArg.childForFieldName("function"));
+              if (fnName === "require") {
+                const reqArgs = lastArg.childForFieldName("arguments");
+                const firstReqArg =
+                  reqArgs?.namedChildren.find((c): c is Node => c !== null) ?? null;
+                const reqSource = extractStaticRouteString(firstReqArg);
+                if (reqSource) {
+                  resolvedTarget = reqSource;
+                  moduleSource = reqSource;
+                }
+              } else if (fnName) {
+                resolvedTarget = fnName;
+              }
+            } else if (lastArg.type === "identifier" || lastArg.type === "member_expression") {
+              const rawTarget = formatCallee(lastArg);
+              if (rawTarget) {
+                const alias = localAliases.get(rawTarget);
+                resolvedTarget = alias ? alias.target : rawTarget;
+                moduleSource = alias?.module_source;
+              }
+            }
+
+            if (resolvedTarget) {
+              const dedupeKey = `${rawPrefix}::${resolvedTarget}::${moduleSource ?? ""}`;
+              if (!seenKeys.has(dedupeKey)) {
+                seenKeys.add(dedupeKey);
+                mounts.push({
+                  prefix: rawPrefix,
+                  target: resolvedTarget,
+                  ...(moduleSource ? { module_source: moduleSource } : {}),
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const children = current.namedChildren;
+    for (let i = children.length - 1; i >= 0; i -= 1) {
+      const child = children[i];
+      if (child) stack.push(child);
+    }
+  }
+
+  return mounts;
+}
+
 export const typescriptAdapter: LanguageAdapter = {
   id: "typescript",
 
@@ -883,7 +1028,12 @@ export const typescriptAdapter: LanguageAdapter = {
       collectTopLevelStatement(stmt, false, imports, functions, routerMiddlewares);
     }
 
-    return { imports, functions };
+    const routeMounts = extractRouteMounts(rootNode);
+    return {
+      imports,
+      functions,
+      ...(routeMounts.length > 0 ? { route_mounts: routeMounts } : {}),
+    };
   },
 
   resolveImportTarget({

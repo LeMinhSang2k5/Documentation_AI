@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { computeCallGraphPageRank } from "../parser/graphMetrics.js";
+import { computeCallGraphPageRank, sortNodesBottomUp } from "../parser/graphMetrics.js";
 import { groupFilesByBusinessFeature } from "../parser/featureGrouper.js";
 import type { CodeMapNode, DocItem, ParsedFile } from "../types/index.js";
 import { logger } from "../utils/logger.js";
@@ -33,6 +33,8 @@ export interface PlannedNodeBatch {
   tier: NodeBatchTier;
   nodes: CodeMapNode[];
   avgPageRank: number;
+  /** Ánh xạ node_id -> featureKey gốc (giữ nguyên phân nhóm khi gộp các lô nhỏ xuyên Feature) */
+  nodeFeatureKeys?: Record<string, string>;
 }
 
 export interface PlanNodeBatchesOptions {
@@ -162,6 +164,11 @@ export function planTopologicalNodeBatches(
 
   const complexityMap = buildNodeComplexityMap(parsedFiles);
   const pageRankMap = computeCallGraphPageRank(fullRepoCodeMap);
+  const bottomUpOrder = sortNodesBottomUp(fullRepoCodeMap);
+  const leafNodeSet = new Set<string>(bottomUpOrder.leafNodeIds);
+  const nodeRankMap = new Map<string, number>(
+    bottomUpOrder.orderedNodeIds.map((id, idx) => [id, idx])
+  );
   const totalNodes = Math.max(1, fullRepoCodeMap.length);
 
   // Tái sử dụng bộ gom Feature theo nghiệp vụ để các hàm liên quan nằm chung lô
@@ -177,16 +184,58 @@ export function planTopologicalNodeBatches(
     }
   }
 
+  const nodeToFeatureKey = new Map<string, string>();
   const nodesByFeature = new Map<string, CodeMapNode[]>();
   for (const node of codeMap) {
-    const fallbackKey = path.posix.dirname(node.file_path) === "." ? "root" : path.posix.dirname(node.file_path);
+    const fallbackKey =
+      path.posix.dirname(node.file_path) === "." ? "root" : path.posix.dirname(node.file_path);
     const featureKey = fileToFeature.get(node.file_path) ?? fallbackKey;
+    nodeToFeatureKey.set(node.node_id, featureKey);
     const list = nodesByFeature.get(featureKey) ?? [];
     list.push(node);
     nodesByFeature.set(featureKey, list);
   }
 
+  // Sắp xếp lá -> tầng trên theo sortNodesBottomUp (ưu tiên toàn bộ hàm lá trước rồi mới theo thứ hạng Tô-pô)
+  const byBottomUpAndLocation = (a: CodeMapNode, b: CodeMapNode) =>
+    (leafNodeSet.has(a.node_id) ? 0 : 1) - (leafNodeSet.has(b.node_id) ? 0 : 1) ||
+    (nodeRankMap.get(a.node_id) ?? Number.MAX_SAFE_INTEGER) -
+      (nodeRankMap.get(b.node_id) ?? Number.MAX_SAFE_INTEGER) ||
+    a.file_path.localeCompare(b.file_path) ||
+    a.start_line - b.start_line;
+
+  const computeAvgPageRank = (slice: CodeMapNode[]): number =>
+    Number(
+      (
+        slice.reduce(
+          (acc, n) => acc + (pageRankMap.get(n.node_id) ?? 1 / totalNodes) * totalNodes,
+          0
+        ) / slice.length
+      ).toFixed(4)
+    );
+
+  const buildMergedFeatureLabel = (slice: CodeMapNode[], prefix: string): string => {
+    const uniqueFeatures = Array.from(
+      new Set(slice.map((n) => nodeToFeatureKey.get(n.node_id) ?? "root"))
+    );
+    if (uniqueFeatures.length === 1) return uniqueFeatures[0]!;
+    const preview = uniqueFeatures.slice(0, 2).join(", ");
+    return uniqueFeatures.length > 2
+      ? `${prefix} (${preview} +${uniqueFeatures.length - 2})`
+      : `${prefix} (${preview})`;
+  };
+
+  const buildNodeFeatureKeysMap = (slice: CodeMapNode[]): Record<string, string> => {
+    const mapping: Record<string, string> = {};
+    for (const node of slice) {
+      mapping[node.node_id] = nodeToFeatureKey.get(node.node_id) ?? "root";
+    }
+    return mapping;
+  };
+
   const rawBatches: PlannedNodeBatch[] = [];
+  const pooledShortNodes: CodeMapNode[] = [];
+  const shortPoolThreshold = Math.max(2, Math.ceil(shortBatchSize / 2));
   let seq = 1;
 
   for (const [featureKey, featureNodes] of nodesByFeature.entries()) {
@@ -202,36 +251,104 @@ export function planTopologicalNodeBatches(
       }
     }
 
-    // Sắp xếp theo file và dòng để đọc mã nguồn liền mạch trong cùng 1 lô
-    const byLocation = (a: CodeMapNode, b: CodeMapNode) =>
-      a.file_path.localeCompare(b.file_path) || a.start_line - b.start_line;
-    coreNodes.sort(byLocation);
-    shortNodes.sort(byLocation);
+    coreNodes.sort(byBottomUpAndLocation);
+    shortNodes.sort(byBottomUpAndLocation);
 
     const pushChunks = (nodes: CodeMapNode[], tier: NodeBatchTier, size: number) => {
       for (let offset = 0; offset < nodes.length; offset += size) {
         const slice = nodes.slice(offset, offset + size);
-        const avgPageRank =
-          slice.reduce((acc, n) => acc + (pageRankMap.get(n.node_id) ?? 1 / totalNodes) * totalNodes, 0) /
-          slice.length;
         rawBatches.push({
           batchId: `batch_${seq++}`,
           featureKey,
           tier,
           nodes: slice,
-          avgPageRank: Number(avgPageRank.toFixed(4)),
+          avgPageRank: computeAvgPageRank(slice),
         });
       }
     };
 
-    pushChunks(shortNodes, "short", shortBatchSize);
+    // Gộp các mảnh lô `short` nhỏ (< 50% sức chứa lô) xuyên Feature để tránh tốn 1 request cho 1-4 hàm ngắn
+    if (shortNodes.length > 0 && shortNodes.length < shortPoolThreshold) {
+      pooledShortNodes.push(...shortNodes);
+    } else {
+      pushChunks(shortNodes, "short", shortBatchSize);
+    }
     pushChunks(coreNodes, "core", coreBatchSize);
   }
 
+  if (pooledShortNodes.length > 0) {
+    pooledShortNodes.sort(byBottomUpAndLocation);
+    for (let offset = 0; offset < pooledShortNodes.length; offset += shortBatchSize) {
+      const slice = pooledShortNodes.slice(offset, offset + shortBatchSize);
+      rawBatches.push({
+        batchId: `batch_${seq++}`,
+        featureKey: buildMergedFeatureLabel(slice, "Short Utilities"),
+        tier: "short",
+        nodes: slice,
+        avgPageRank: computeAvgPageRank(slice),
+        nodeFeatureKeys: buildNodeFeatureKeysMap(slice),
+      });
+    }
+  }
+
+  // Trên repo cỡ vừa/lớn (> 20 lô): gộp các lô `core` siêu nhỏ (1-2 hàm) KHÔNG gọi lẫn nhau để giảm số lượt gọi LLM
+  let packedBatches = rawBatches;
+  if (rawBatches.length > 20 && coreBatchSize >= 3) {
+    const keptBatches: PlannedNodeBatch[] = [];
+    const tinyCoreBatches: PlannedNodeBatch[] = [];
+
+    for (const batch of rawBatches) {
+      if (batch.tier === "core" && batch.nodes.length <= 2) {
+        tinyCoreBatches.push(batch);
+      } else {
+        keptBatches.push(batch);
+      }
+    }
+
+    if (tinyCoreBatches.length >= 2) {
+      const hasDirectEdge = (aNodes: CodeMapNode[], bNodes: CodeMapNode[]): boolean => {
+        const aIds = new Set(aNodes.map((n) => n.node_id));
+        const bIds = new Set(bNodes.map((n) => n.node_id));
+        return (
+          aNodes.some((n) => n.calls.some((c) => bIds.has(c))) ||
+          bNodes.some((n) => n.calls.some((c) => aIds.has(c)))
+        );
+      };
+
+      const bins: CodeMapNode[][] = [];
+      for (const tiny of tinyCoreBatches) {
+        let placed = false;
+        for (const bin of bins) {
+          if (bin.length + tiny.nodes.length <= coreBatchSize && !hasDirectEdge(bin, tiny.nodes)) {
+            bin.push(...tiny.nodes);
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) {
+          bins.push([...tiny.nodes]);
+        }
+      }
+
+      for (const bin of bins) {
+        bin.sort(byBottomUpAndLocation);
+        keptBatches.push({
+          batchId: `batch_${seq++}`,
+          featureKey: buildMergedFeatureLabel(bin, "Core Modules"),
+          tier: "core",
+          nodes: bin,
+          avgPageRank: computeAvgPageRank(bin),
+          nodeFeatureKeys: buildNodeFeatureKeysMap(bin),
+        });
+      }
+      packedBatches = keptBatches;
+    }
+  }
+
   // Nếu vượt trần maxNodeBatches: ưu tiên giữ các lô Core có PageRank cao trước, rồi mới tới Short
-  let selectedBatches = rawBatches;
-  if (maxNodeBatches !== undefined && maxNodeBatches > 0 && rawBatches.length > maxNodeBatches) {
-    selectedBatches = [...rawBatches]
+  let selectedBatches = packedBatches;
+  if (maxNodeBatches !== undefined && maxNodeBatches > 0 && packedBatches.length > maxNodeBatches) {
+    selectedBatches = [...packedBatches]
       .sort((a, b) => {
         if (a.tier !== b.tier) return a.tier === "core" ? -1 : 1;
         return b.avgPageRank - a.avgPageRank || a.batchId.localeCompare(b.batchId);
@@ -787,10 +904,11 @@ export async function generateNodeDocsInBatches(
 
     // Xử lý fallback an toàn cho các node vẫn còn sót/lỗi sau hết lượt Partial Retry
     for (const node of batch.nodes) {
+      const nodeFeatureKey = batch.nodeFeatureKeys?.[node.node_id] ?? batch.featureKey;
       const okEntry = acceptedInBatch.get(node.node_id);
       if (okEntry) {
         acceptedEntries.push({
-          featureKey: batch.featureKey,
+          featureKey: nodeFeatureKey,
           doc: okEntry.doc,
           summary: okEntry.summary,
         });
@@ -805,7 +923,7 @@ export async function generateNodeDocsInBatches(
           : { ...lastTry.doc, mermaid_diagram: null };
         summaryCache.set(node.node_id, lastTry.summary);
         acceptedEntries.push({
-          featureKey: batch.featureKey,
+          featureKey: nodeFeatureKey,
           doc: safeDoc,
           summary: lastTry.summary,
         });
@@ -819,7 +937,7 @@ export async function generateNodeDocsInBatches(
         const fallback = buildStaticFallbackNodeDoc(node, params.fullRepoCodeMap);
         summaryCache.set(node.node_id, fallback.summary);
         acceptedEntries.push({
-          featureKey: batch.featureKey,
+          featureKey: nodeFeatureKey,
           doc: fallback.doc,
           summary: fallback.summary,
         });

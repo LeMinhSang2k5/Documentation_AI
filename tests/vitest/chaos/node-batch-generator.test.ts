@@ -8,6 +8,7 @@ import {
   LLMClient,
   planTopologicalNodeBatches,
 } from "../../../src/ai_harness/index.js";
+import { selectDiverseGeminiFallbackModels } from "../../../src/ai_harness/llmClient.js";
 import type { CodeMapNode, ParsedFile } from "../../../src/types/index.js";
 
 describe("Per-Node Batched Documentation Generator (DOC_GRANULARITY=node)", () => {
@@ -639,5 +640,111 @@ describe("Per-Node Batched Documentation Generator (DOC_GRANULARITY=node)", () =
     } finally {
       await fs.rm(tmpRepo, { recursive: true, force: true });
     }
+  });
+
+  it("selectDiverseGeminiFallbackModels trộn cả flash-lite lẫn flash chuẩn và bỏ qua model đã 404", () => {
+    const available = [
+      "gemini-3.5-flash-lite",
+      "gemini-3.1-flash-lite-preview",
+      "gemini-3.1-flash-lite",
+      "gemini-2.5-flash-lite",
+      "gemini-flash-latest",
+      "gemini-2.5-flash",
+      "gemini-2.5-pro",
+      "gemini-2.5-flash-tts",
+    ];
+    const dead = new Set(["gemini-2.5-flash-lite"]);
+
+    const picked = selectDiverseGeminiFallbackModels(
+      available,
+      "gemini-3.5-flash-lite",
+      dead,
+      4
+    );
+
+    expect(picked).toHaveLength(4);
+    expect(picked).not.toContain("gemini-3.5-flash-lite");
+    expect(picked).not.toContain("gemini-2.5-flash-lite");
+    expect(picked).not.toContain("gemini-2.5-flash-tts");
+    // Bắt buộc chứa cả dòng flash chuẩn (không bị nhét toàn bộ là flash-lite)
+    expect(picked.some((m) => m.includes("flash") && !m.includes("flash-lite"))).toBe(true);
+    expect(picked.some((m) => m.includes("flash-lite"))).toBe(true);
+  });
+
+  it("sortNodesBottomUp xếp hàm lá lên lô trước trong cùng Feature và gộp các lô short lẻ xuyên Feature", () => {
+    const parsedFiles: ParsedFile[] = [
+      {
+        file_path: "src/auth/aController.ts",
+        language: "typescript",
+        has_syntax_error: false,
+        imports: [],
+        functions: [
+          { name: "ctrl1", kind: "function", start_line: 1, end_line: 10, params: [], is_exported: true, raw_calls: ["helper1"], cyclomatic_complexity: 3 },
+          { name: "ctrl2", kind: "function", start_line: 11, end_line: 20, params: [], is_exported: true, raw_calls: ["helper2"], cyclomatic_complexity: 3 },
+        ],
+      },
+      {
+        file_path: "src/auth/zHelper.ts",
+        language: "typescript",
+        has_syntax_error: false,
+        imports: [],
+        functions: [
+          { name: "helper1", kind: "function", start_line: 1, end_line: 10, params: [], is_exported: true, raw_calls: [], cyclomatic_complexity: 2 },
+          { name: "helper2", kind: "function", start_line: 11, end_line: 20, params: [], is_exported: true, raw_calls: [], cyclomatic_complexity: 2 },
+        ],
+      },
+      // 3 Feature nhỏ khác nhau mỗi nơi có 3 hàm short -> phải được gộp chung vào 1 lô short (9 hàm)
+      ...["alpha", "beta", "gamma"].map((name) => ({
+        file_path: `src/${name}/${name}Util.ts`,
+        language: "typescript",
+        has_syntax_error: false,
+        imports: [],
+        functions: [1, 2, 3].map((i) => ({
+          name: `get_${name}_${i}`,
+          kind: "function" as const,
+          start_line: i * 3,
+          end_line: i * 3 + 1,
+          params: [],
+          is_exported: true,
+          raw_calls: [],
+          cyclomatic_complexity: 1,
+        })),
+      })),
+    ];
+
+    const codeMap: CodeMapNode[] = [
+      { node_id: "fn_ctrl1", name: "ctrl1", file_path: "src/auth/aController.ts", start_line: 1, end_line: 10, calls: ["fn_helper1"] },
+      { node_id: "fn_ctrl2", name: "ctrl2", file_path: "src/auth/aController.ts", start_line: 11, end_line: 20, calls: ["fn_helper2"] },
+      { node_id: "fn_helper1", name: "helper1", file_path: "src/auth/zHelper.ts", start_line: 1, end_line: 10, calls: [] },
+      { node_id: "fn_helper2", name: "helper2", file_path: "src/auth/zHelper.ts", start_line: 11, end_line: 20, calls: [] },
+      ...["alpha", "beta", "gamma"].flatMap((name) =>
+        [1, 2, 3].map((i) => ({
+          node_id: `fn_${name}_${i}`,
+          name: `get_${name}_${i}`,
+          file_path: `src/${name}/${name}Util.ts`,
+          start_line: i * 3,
+          end_line: i * 3 + 1,
+          calls: [],
+        }))
+      ),
+    ];
+
+    const batches = planTopologicalNodeBatches(codeMap, codeMap, parsedFiles, {
+      coreBatchSize: 2,
+      shortBatchSize: 15,
+    });
+
+    // 1. Trong cùng Feature Auth: zHelper (lá) phải nằm ở lô TRƯỚC aController (cha) dù tên file đứng sau
+    const coreBatches = batches.filter((b) => b.tier === "core");
+    expect(coreBatches).toHaveLength(2);
+    expect(coreBatches[0]?.nodes.map((n) => n.node_id).sort()).toEqual(["fn_helper1", "fn_helper2"]);
+    expect(coreBatches[1]?.nodes.map((n) => n.node_id).sort()).toEqual(["fn_ctrl1", "fn_ctrl2"]);
+
+    // 2. 9 hàm short từ 3 Feature lẻ (alpha, beta, gamma) phải gộp gọn vào ĐÚNG 1 lô short
+    const shortBatches = batches.filter((b) => b.tier === "short");
+    expect(shortBatches).toHaveLength(1);
+    expect(shortBatches[0]?.nodes).toHaveLength(9);
+    expect(shortBatches[0]?.nodeFeatureKeys?.["fn_alpha_1"]).toBeDefined();
+    expect(shortBatches[0]?.nodeFeatureKeys?.["fn_gamma_3"]).toBeDefined();
   });
 });

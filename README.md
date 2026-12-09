@@ -1,24 +1,5 @@
 <div align="center">
 
-<img src="./doc/assets/logo.svg" alt="Code Documentation Generator Logo" width="108" height="108" />
-
-# Code Documentation Generator
-
-**Hệ thống đọc hiểu mã nguồn bằng Tree-sitter & AI Harness, tự động sinh tài liệu kỹ thuật kèm sơ đồ Mermaid và cung cấp qua HTTP API**
-
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](./tsconfig.json)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](./package.json)
-[![Express](https://img.shields.io/badge/Express-HTTP_API-000000?style=for-the-badge&logo=express&logoColor=white)](./src/api/routes.ts)
-[![Tree-sitter](https://img.shields.io/badge/Tree--sitter-WASM_AST-10B981?style=for-the-badge)](./src/parser/core.ts)
-[![Supabase](https://img.shields.io/badge/Supabase-Postgres_jsonb-3ECF8E?style=for-the-badge&logo=supabase&logoColor=white)](./supabase/schema.sql)
-[![Zod](https://img.shields.io/badge/Zod-Schema_Guard-3E67B1?style=for-the-badge)](./src/api/schemas.ts)
-
-[**Tổng quan**](#-tổng-quan) • [**Live Demo**](#-live-demo) • [**Kiến trúc**](#-kiến-trúc-hệ-thống) • [**Cài đặt nhanh**](#-cài-đặt--khởi-chạy-nhanh) • [**Đặc tả HTTP API**](#-giao-tiếp-http-api-nhóm-21--nhóm-22) • [**Cấu trúc dự án**](#-cấu-trúc-thư-mục-4-trụ-cột) • [**Kiểm thử**](#-kiểm-thử--postman)
-
-
-
-</div>
-
 ## 🎯 Tổng quan
 
 **Code Documentation Generator (Nhóm 2.1)** giải quyết bài toán tự động đọc hiểu các dự án phần mềm quy mô **30 – 100+ file** mà không bị vượt giới hạn ngữ cảnh (context window) của mô hình ngôn ngữ lớn, đồng thời **ngăn chặn ảo giác (hallucination)** bịa sai tên hàm và đảm bảo **sơ đồ Mermaid luôn vẽ thành công**.
@@ -27,12 +8,12 @@ Hệ thống vận hành theo nguyên tắc cốt lõi ***"Đo trước — Vi�
 
 ### 4 Trụ cột cốt lõi
 
-| Trụ cột | Thư mục | Chức năng chính |
-| :--- | :--- | :--- |
-| **1. HTTP API & Hybrid Storage** | [`src/api/`](./src/api) · [`src/storage/`](./src/storage) | Cung cấp 2 REST API bất đồng bộ (`202 Accepted` $\rightarrow$ Polling `200 OK`), xác thực `X-API-Key`, chống SSRF, lưu kết quả tại `data/jobs/<id>/result.json` và tự động backup/fallback trên **Supabase (`jsonb`)**. |
-| **2. Động cơ Tree-sitter** | [`src/parser/`](./src/parser) | Phân tích cú pháp AST đa ngôn ngữ (**TypeScript/TSX, Python, C#**) bằng `web-tree-sitter`, trích xuất chính xác danh sách hàm/lớp, tọa độ dòng (`start_line`, `end_line`) và đồ thị gọi hàm (`calls`). |
-| **3. AI Harness & Self-Check** | [`src/ai_harness/`](./src/ai_harness) | Quản lý System Prompt theo phiên bản (`v1` $\rightarrow$ `v3`), ép đầu ra JSON Schema, cấp **3 công cụ tra cứu (Tool Calling)** và chạy vòng lặp tự đối chiếu tên hàm với `code_map` + tự sửa lỗi cú pháp Mermaid (tối đa 3 lần). |
-| **4. Thực nghiệm & Đánh giá** | [`experiments/`](./experiments) · [`tests/`](./tests) | Đo lường thực nghiệm Phương án A vs. Phương án B trên các chỉ số: **Tỷ lệ ảo giác (%)**, **Tỷ lệ sơ đồ hiển thị thành công (%)** và **Mức tiết kiệm token khi cập nhật cục bộ (`changed_files`)**. |
+| Trụ cột                                | Thư mục                                                    | Chức năng chính                                                                                                                                                                                                                                                            |
+| :--------------------------------------- | :----------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1. HTTP API & Hybrid Storage**   | [`src/api/`](./src/api) · [`src/storage/`](./src/storage) | Cung cấp 2 REST API bất đồng bộ (`202 Accepted` $\rightarrow$ Polling `200 OK`), xác thực `X-API-Key`, chống SSRF, lưu kết quả tại `data/jobs/<id>/result.json` và tự động backup/fallback trên **Supabase (`jsonb`)**.                    |
+| **2. Động cơ Tree-sitter**      | [`src/parser/`](./src/parser)                               | Phân tích cú pháp AST đa ngôn ngữ (**TypeScript/TSX, Python, C#**) bằng `web-tree-sitter`, trích xuất chính xác danh sách hàm/lớp, tọa độ dòng (`start_line`, `end_line`) và đồ thị gọi hàm (`calls`).                                 |
+| **3. AI Harness & Self-Check**     | [`src/ai_harness/`](./src/ai_harness)                       | Quản lý System Prompt theo phiên bản (`v1` $\rightarrow$ `v3`), ép đầu ra JSON Schema, cấp **3 công cụ tra cứu (Tool Calling)** và chạy vòng lặp tự đối chiếu tên hàm với `code_map` + tự sửa lỗi cú pháp Mermaid (tối đa 3 lần). |
+| **4. Thực nghiệm & Đánh giá** | [`experiments/`](./experiments) · [`tests/`](./tests)     | Đo lường thực nghiệm Phương án A vs. Phương án B trên các chỉ số: **Tỷ lệ ảo giác (%)**, **Tỷ lệ sơ đồ hiển thị thành công (%)** và **Mức tiết kiệm token khi cập nhật cục bộ (`changed_files`)**.                    |
 
 ---
 
@@ -70,7 +51,8 @@ flowchart LR
 ## 🚀 Cài đặt & Khởi chạy nhanh
 
 ### 1. Yêu cầu môi trường
-- **Node.js** `>= 20.x` và **npm** `>= 10.x`
+
+- **Node.js** `>= 22.12` và **npm** `>= 10.x` *(yêu cầu bởi Vitest 5 & `@supabase/supabase-js`)*
 - **Git** CLI (phục vụ clone nông repository đầu vào)
 - **Supabase Project** riêng của Nhóm 2.1 *(không dùng chung Database với Nhóm 2.2)*
 
@@ -85,21 +67,34 @@ cp .env.example .env
 ```
 
 ### 3. Khởi tạo bảng trên Supabase
+
 Mở **Supabase Dashboard $\rightarrow$ SQL Editor**, dán toàn bộ nội dung file [`supabase/schema.sql`](./supabase/schema.sql) và nhấn **Run** để khởi tạo bảng `public.doc_jobs` (đã kích hoạt sẵn **Row Level Security**).
 
 ### 4. Cấu hình file `.env`
 
-| Biến môi trường | Bắt buộc | Mô tả |
-| :--- | :---: | :--- |
-| `PORT` | Không | Cổng chạy HTTP server (mặc định `3000`) |
-| `API_KEY` | **Có** | Khóa bí mật xác thực header `X-API-Key` giữa Nhóm 2.1 và Nhóm 2.2 |
-| `SUPABASE_URL` | **Có** | Project URL của Supabase (`https://<project-ref>.supabase.co`) |
-| `SUPABASE_SERVICE_ROLE_KEY` | **Có** | Secret key (`sb_secret_...` hoặc `service_role`) chỉ dùng ở phía server |
-| `LLM_PROVIDER` | Không | Nhà cung cấp mô hình cho AI Harness (`gemini` \| `openai` \| `mock`) |
-| `LLM_MODEL` | Không | Tên model cố định phục vụ sinh tài liệu & thực nghiệm |
-| `LLM_API_KEY` | Tùy chọn | API Key của dịch vụ Cloud LLM khi chạy chế độ thật |
+| Biến môi trường           |  Bắt buộc  | Mô tả                                                                                                                                              |
+| :---------------------------- | :-----------: | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PORT`                      |    Không    | Cổng chạy HTTP server (mặc định `3000`)                                                                                                       |
+| `API_KEY`                   | **Có** | Khóa bí mật xác thực header `X-API-Key` giữa Nhóm 2.1 và Nhóm 2.2                                                                         |
+| `SUPABASE_URL`              | **Có** | Project URL của Supabase (`https://<project-ref>.supabase.co`)                                                                                    |
+| `SUPABASE_SERVICE_ROLE_KEY` | **Có** | Secret key (`sb_secret_...` hoặc `service_role`) chỉ dùng ở phía server                                                                     |
+| `LLM_PROVIDER`              |    Không    | Nhà cung cấp LLM (`gemini` \| `openai` \| `mock`)                                                                                            |
+| `LLM_MODEL`                 |    Không    | Tên model cố định (VD: `gemini-3.5-flash-lite`, `gpt-4o-mini`)                                                                               |
+| `LLM_API_KEY`               |  Tùy chọn  | API Key của Gemini / OpenAI / OpenRouter khi chạy chế độ thật                                                                                  |
+| `LLM_BASE_URL`              |  Tùy chọn  | Endpoint tùy chỉnh khi dùng OpenAI-compatible (VD: `https://openrouter.ai/api/v1`)                                                              |
+| `LLM_TEMPERATURE`           |    Không    | Nhiệt độ sinh văn bản của LLM (mặc định `0` cho output ổn định; `0.2` nếu muốn văn phong tự nhiên hơn)                         |
+| `DOC_GRANULARITY`           |    Không    | Độ mịn tài liệu `documents[]`: `module` *(mặc định — 1 Feature = 1 doc)* hoặc `node` *(1 `node_id` = 1 doc cho RAG/Doc-Drift)* |
+| `DOC_GROUPING_MODE`         |    Không    | Cách gom nhóm module: `feature` *(theo Call Graph, mặc định)* hoặc `folder` *(theo thư mục)*                                         |
+| `MAX_AI_MODULES`            |    Không    | Số batch tối đa cho chế độ `module` (mặc định `8`; nên tăng lên `30–50` cho repo lớn)                                            |
+| `MAX_AI_NODE_BATCHES`       |    Không    | Số lô tối đa cho chế độ `node` (mặc định `40`; tăng lên `180–200` cho repo siêu lớn >1.000 hàm)                                |
+| `MAX_NODES_PER_DOC`         |    Không    | Số node `code_map` tối đa gửi trong 1 batch ở chế độ `module` (mặc định `60`)                                                       |
+| `AI_INTER_DOC_DELAY_MS`     |    Không    | Thời gian nghỉ (ms) giữa các lượt gọi LLM để tránh `429` Free Tier (mặc định `2500`)                                                |
+| `MAX_SOURCE_FILE_BYTES`     |    Không    | Giới hạn kích thước tối đa mỗi file nguồn nạp vào Tree-sitter (mặc định `1048576` = 1 MB)                                            |
+| `MAX_PENDING_JOBS`          |    Không    | Trần hàng đợi chờ `pendingQueue` trước khi API trả `503 QUEUE_OVERLOADED` (mặc định `50`)                                           |
 
 ### 5. Các lệnh chạy chính (`npm scripts`)
+
+#### Khởi chạy HTTP API Server
 
 ```bash
 # Chạy HTTP API server ở chế độ phát triển (tự động reload khi lưu file)
@@ -107,18 +102,69 @@ npm run dev
 
 # Chạy HTTP API server ở chế độ thường
 npm start
+```
+
+#### Kiểm tra & Kiểm thử tự động (Testing & Pre-push Gate)
+
+```bash
+# Lệnh kiểm tra tổng hợp BẮT BUỘC chạy trước khi push (typecheck + harness + parser hardening + V8 coverage)
+npm run verify:prepush
 
 # Kiểm tra chặt kiểu dữ liệu TypeScript toàn dự án (0 lỗi)
 npm run typecheck
 
-# Kiểm thử tự động toàn bộ 6 kịch bản HTTP API + lưu local + fallback Supabase
-npm run test:api
+# Chạy toàn bộ bộ kiểm thử Vitest (Unit, Chaos, API Blackbox & Pipeline Integration)
+npm test
 
-# Kiểm thử đơn vị cho bộ kiểm soát AI Harness & Mermaid verifier
+# Chạy Vitest ở chế độ watch khi phát triển theo TDD
+npm run test:watch
+
+# Chạy Vitest kèm báo cáo độ phủ V8 Coverage (ép ngưỡng chuẩn trong vitest.config.ts)
+npm run test:coverage
+
+# Kiểm thử bộ AI Harness, Mermaid parser thật & promptGuard chống Prompt Injection/XSS
 npm run test:harness
+
+# Kiểm thử parser hardening (chống Path Traversal/symlink & constructor resolution)
+npx tsx --test tests/parser-hardening.test.ts
+
+# Kiểm thử tự động các kịch bản HTTP API + lưu local + fallback Supabase
+npm run test:api
 
 # Chạy thử bộ phân tích Tree-sitter trích xuất hàm & tọa độ dòng trên file mẫu
 npm run parse:sample
+```
+
+#### Xem trước tài liệu (CLI Preview) & Xuất PDF
+
+```bash
+# Sinh trang HTML preview cho TẤT CẢ các job hiện có trong data/jobs/
+npm run preview -- generate
+
+# Sinh trang HTML preview cho 1 job cụ thể -> data/jobs/<job_id>/preview/index.html
+npm run preview -- generate <job_id>
+
+# Xuất file Markdown (.md) sang PDF chuẩn form dự án (khổ A4, không cần Puppeteer)
+npm run docs:pdf -- --input docs/QA_UAT_Specification.md
+```
+
+#### Thực nghiệm & Benchmark (Experiments)
+
+```bash
+# Khảo sát lỗi sơ đồ AI (Tuần 1)
+npm run week1:survey
+
+# Xuất file JSON mẫu theo hợp đồng cho Nhóm 2.2 (Tuần 1)
+npm run week1:sample-json
+
+# Chạy benchmark so sánh 3 phiên bản prompt v1 / v2 / v3 (Tuần 3)
+npm run week3:benchmark
+
+# Chạy nhanh benchmark prompt v1 / v2 / v3 ở chế độ offline (--mock)
+npm run benchmark:prompts
+
+# Xuất trọn gói kết quả phân tích dự án (result.json + metrics.json) cho Nhóm 2.2
+npm run week3:export-2-2
 ```
 
 ---
@@ -142,6 +188,7 @@ curl -i -X POST http://localhost:3000/api/v1/docs/analyze \
 ```
 
 **Phản hồi ngay lập tức (`202 Accepted`):**
+
 ```json
 {
   "job_id": "doc_job_1795539632750_8c0206",
@@ -186,19 +233,20 @@ curl -i http://localhost:3000/api/v1/docs/jobs/doc_job_1795539632750_8c0206 \
   ]
 }
 ```
+
 </details>
 
 ### Bảng mã trạng thái HTTP
 
-| Mã HTTP | Ý nghĩa | Cấu trúc trả về |
-| :---: | :--- | :--- |
-| `202` | Đã tiếp nhận job vào hàng đợi nền | `{ job_id, status: "processing" }` |
-| `200` | Trạng thái hiện tại của job | `processing` \| `done` (`code_map` + `documents`) \| `failed` (`error`) |
-| `400` | Dữ liệu đầu vào sai / URL vi phạm SSRF | `{ error: { code: "INVALID_INPUT", message } }` |
-| `401` | Thiếu hoặc sai `X-API-Key` | `{ error: { code: "UNAUTHORIZED", message } }` |
-| `404` | Không tìm thấy `job_id` | `{ error: { code: "JOB_NOT_FOUND", message } }` |
-| `429` | Vượt tần suất gọi theo `X-API-Key` | `{ error: { code: "RATE_LIMITED", message } }` + header `Retry-After` |
-| `503` | Hàng đợi `pendingQueue` đã đạt trần tối đa | `{ error: { code: "QUEUE_OVERLOADED", message } }` + header `Retry-After` |
+| Mã HTTP | Ý nghĩa                                              | Cấu trúc trả về                                                                 |
+| :------: | :----------------------------------------------------- | :---------------------------------------------------------------------------------- |
+| `202` | Đã tiếp nhận job vào hàng đợi nền             | `{ job_id, status: "processing" }`                                                |
+| `200` | Trạng thái hiện tại của job                       | `processing` \| `done` (`code_map` + `documents`) \| `failed` (`error`) |
+| `400` | Dữ liệu đầu vào sai / URL vi phạm SSRF           | `{ error: { code: "INVALID_INPUT", message } }`                                   |
+| `401` | Thiếu hoặc sai `X-API-Key`                         | `{ error: { code: "UNAUTHORIZED", message } }`                                    |
+| `404` | Không tìm thấy `job_id`                           | `{ error: { code: "JOB_NOT_FOUND", message } }`                                   |
+| `429` | Vượt tần suất gọi theo `X-API-Key`              | `{ error: { code: "RATE_LIMITED", message } }` + header `Retry-After`           |
+| `503` | Hàng đợi `pendingQueue` đã đạt trần tối đa | `{ error: { code: "QUEUE_OVERLOADED", message } }` + header `Retry-After`       |
 
 ---
 
@@ -232,7 +280,9 @@ code-doc-generator/
 ## 🧪 Kiểm thử & Postman
 
 ### 1. Bộ kiểm thử tự động (`npm run test:api`)
+
 Thực thi [`tests/run-verify.ts`](./tests/run-verify.ts) kết hợp [`verify-api.sh`](./.agent/skills/week1-http-api-verify/scripts/verify-api.sh), tự động kiểm chứng:
+
 - **TC1 / TC1b:** Chặn request thiếu hoặc sai `X-API-Key` (`401`).
 - **TC2:** Chặn tấn công SSRF (`http://localhost`, IP nội bộ, domain lạ) và path traversal `..` (`400`).
 - **TC3 $\rightarrow$ TC5:** Luồng bất đồng bộ `202 Accepted` $\rightarrow$ `200 processing` $\rightarrow$ `200 done` + đối chiếu toàn vẹn `source_node_ids` $\subseteq$ `code_map[].node_id`.
@@ -240,6 +290,7 @@ Thực thi [`tests/run-verify.ts`](./tests/run-verify.ts) kết hợp [`verify-a
 - **TC6:** Trả `404` cho `job_id` không tồn tại.
 
 ### 2. Kiểm thử trực quan bằng Postman
+
 1. Mở Postman $\rightarrow$ bấm **Import** và nạp 2 file trong [`tests/`](./tests):
    - [`tests/postman_collection.json`](./tests/postman_collection.json)
    - [`tests/postman_environment.example.json`](./tests/postman_environment.example.json) *(hoặc bản `.local.json` trên máy cá nhân)*
@@ -260,9 +311,9 @@ Thực thi [`tests/run-verify.ts`](./tests/run-verify.ts) kết hợp [`verify-a
 
 ## 🗺 Lộ trình phát triển (8 Tuần)
 
-- [x] **Tuần 1:** Khởi tạo kiến trúc 4 trụ cột, chốt `api-contract.md` với Nhóm 2.2, hoàn thiện HTTP API + Supabase backup, đọc thử AST bằng Tree-sitter & khảo sát lỗi sơ đồ AI.
-- [ ] **Tuần 2 – 3:** Hoàn thiện `code_map` chuẩn (đầy đủ tọa độ dòng & đồ thị gọi hàm `calls`) và luồng tổng hợp tài liệu theo tầng (hàm $\rightarrow$ module $\rightarrow$ kiến trúc).
-- [ ] **Tuần 4 – 5 (Mốc MVP):** Tích hợp hoàn chỉnh AI Harness (`v1` $\rightarrow$ `v3`, Tool Calling, Self-Check Loop), xuất `preview.html` và bàn giao API chạy thật trên dự án 30–50 file.
+- [X] **Tuần 1:** Khởi tạo kiến trúc 4 trụ cột, chốt `api-contract.md` với Nhóm 2.2, hoàn thiện HTTP API + Supabase backup, đọc thử AST bằng Tree-sitter & khảo sát lỗi sơ đồ AI.
+- [X] **Tuần 2 – 3:** Hoàn thiện `code_map` chuẩn (đầy đủ tọa độ dòng & đồ thị gọi hàm `calls`) và luồng tổng hợp tài liệu theo tầng (hàm $\rightarrow$ module $\rightarrow$ kiến trúc).
+- [X] **Tuần 4 – 5 (Mốc MVP):** Tích hợp hoàn chỉnh AI Harness (`v1` $\rightarrow$ `v3`, Tool Calling, Self-Check Loop), xuất `preview.html` và bàn giao API chạy thật trên dự án 30–50 file.
 - [ ] **Tuần 6:** Hoàn thiện cập nhật cục bộ theo `changed_files` và tích hợp end-to-end với Nhóm 2.2.
 - [ ] **Tuần 7 – 8:** Thực nghiệm trên 3–5 dự án mã nguồn mở thật, thống kê 3 chỉ số đánh giá và hoàn thiện báo cáo.
 

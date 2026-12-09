@@ -54,6 +54,8 @@ export interface JobQueue {
   isFull?(): boolean;
   /** Trả số lượng job đang chờ trong hàng đợi (phục vụ giám sát & kiểm thử). */
   getPendingCount?(): number;
+  /** Kiểm tra job_id hiện có thực sự đang chạy hoặc đang chờ trong hàng đợi RAM của tiến trình này không. */
+  hasJob?(jobId: string): boolean;
 }
 
 /** Cấu hình tùy chọn cho hàng đợi giả lập MockJobQueue. */
@@ -71,6 +73,7 @@ export interface MockJobQueueOptions {
 export class MockJobQueue implements JobQueue {
   private readonly delayMs: number;
   private readonly sampleFilePath: string;
+  private readonly activeJobIds = new Set<string>();
 
   constructor(
     private readonly jobStore: JobStore,
@@ -82,15 +85,22 @@ export class MockJobQueue implements JobQueue {
       options.sampleFilePath ?? path.resolve(process.cwd(), "src", "data", "sample-output.json");
   }
 
+  hasJob(jobId: string): boolean {
+    return this.activeJobIds.has(jobId);
+  }
+
   /**
    * Lên lịch chạy ngầm sau khoảng delayMs để mô phỏng trạng thái "processing" -> "done".
    * Gọi timer.unref() để bộ đếm giờ không giữ tiến trình test bị treo nếu test kết thúc sớm.
    */
   enqueue(jobId: string, payload: AnalyzeRequest): void {
     const startedAt = Date.now();
+    this.activeJobIds.add(jobId);
 
     const timer = setTimeout(() => {
-      void this.processMockJob(jobId, payload, startedAt);
+      void this.processMockJob(jobId, payload, startedAt).finally(() => {
+        this.activeJobIds.delete(jobId);
+      });
     }, this.delayMs);
 
     timer.unref?.();
@@ -823,6 +833,8 @@ export class TreeSitterJobQueue implements JobQueue {
   }> = [];
   /** Bộ đếm số job đang thực sự chạy song song tại thời điểm hiện tại. */
   private activeJobs = 0;
+  /** Tập mã job_id đang thực thi thực sự trong tiến trình hiện tại (dùng phát hiện job mồ côi sau restart). */
+  private readonly activeJobIds = new Set<string>();
 
   constructor(
     private readonly jobStore: JobStore,
@@ -884,6 +896,14 @@ export class TreeSitterJobQueue implements JobQueue {
     return this.pendingQueue.length;
   }
 
+  /** Kiểm tra job_id có đang chạy hoặc đang chờ trong hàng đợi RAM của tiến trình hiện tại hay không. */
+  hasJob(jobId: string): boolean {
+    return (
+      this.activeJobIds.has(jobId) ||
+      this.pendingQueue.some((item) => item.jobId === jobId)
+    );
+  }
+
   /**
    * Đưa job vào cuối hàng đợi FIFO (`pendingQueue`) và kích hoạt `drainQueue()` qua `setImmediate()`.
    * Đảm bảo Express trả ngay HTTP 202 Accepted mà không bị chặn; ném `QueueOverloadedError` nếu đầy hàng đợi.
@@ -914,7 +934,9 @@ export class TreeSitterJobQueue implements JobQueue {
       const next = this.pendingQueue.shift();
       if (!next) break;
       this.activeJobs += 1;
+      this.activeJobIds.add(next.jobId);
       void this.processRealJob(next.jobId, next.payload, next.startedAt).finally(() => {
+        this.activeJobIds.delete(next.jobId);
         this.activeJobs = Math.max(0, this.activeJobs - 1);
         this.drainQueue();
       });

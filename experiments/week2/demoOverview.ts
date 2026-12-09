@@ -20,6 +20,7 @@ async function main(): Promise<void> {
     PROJECT_ROOT,
     "experiments",
     "results",
+    "week1",
     "sample_for_group_2_2.json"
   );
   const rawSample = JSON.parse(await fs.readFile(samplePath, "utf-8")) as unknown;
@@ -69,6 +70,7 @@ async function main(): Promise<void> {
     PROJECT_ROOT,
     "experiments",
     "results",
+    "week2",
     "week2_overview_demo.json"
   );
   await writeJsonFile(outPath, validated);
@@ -77,6 +79,7 @@ async function main(): Promise<void> {
     PROJECT_ROOT,
     "experiments",
     "results",
+    "week2",
     "week2_overview_preview.md"
   );
   const previewMarkdown = buildOverviewPreviewMarkdown(overviewResult.document, {

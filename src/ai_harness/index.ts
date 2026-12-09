@@ -60,4 +60,14 @@ export {
   type PlanNodeBatchesOptions,
   type PlannedNodeBatch,
 } from "./nodeBatchGenerator.js";
+export {
+  detectOutputPromptLeakage,
+  detectPromptInjectionPatterns,
+  sanitizeDocItemOutput,
+  sanitizeMarkdownOutput,
+  sanitizeUntrustedSourceCode,
+  wrapUntrustedSourceCode,
+  type PromptInjectionScanResult,
+  type UntrustedSourceMeta,
+} from "./promptGuard.js";
 export * from "./harnessTypes.js";

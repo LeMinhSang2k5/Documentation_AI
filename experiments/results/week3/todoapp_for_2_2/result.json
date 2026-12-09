@@ -1,0 +1,2361 @@
+{
+  "job_id": "doc_job_week3_todoapp_full",
+  "status": "done",
+  "commit_sha": "58629bb3d8713716511c1c59263c3f8c86816474",
+  "code_map": [
+    {
+      "node_id": "fn_server_constants_default_settings_merge_settings",
+      "name": "mergeSettings",
+      "file_path": "server/constants/defaultSettings.js",
+      "start_line": 61,
+      "end_line": 71,
+      "calls": []
+    },
+    {
+      "node_id": "fn_server_index_get_api_health",
+      "name": "GET /api/health",
+      "file_path": "server/index.js",
+      "start_line": 26,
+      "end_line": 28,
+      "calls": []
+    },
+    {
+      "node_id": "fn_server_index_start_server",
+      "name": "startServer",
+      "file_path": "server/index.js",
+      "start_line": 48,
+      "end_line": 66,
+      "calls": []
+    },
+    {
+      "node_id": "fn_server_middleware_auth_require_auth",
+      "name": "requireAuth",
+      "file_path": "server/middleware/auth.js",
+      "start_line": 5,
+      "end_line": 19,
+      "calls": []
+    },
+    {
+      "node_id": "fn_server_models_user_user_schema_compare_password",
+      "name": "userSchema.comparePassword",
+      "file_path": "server/models/User.js",
+      "start_line": 20,
+      "end_line": 22,
+      "calls": []
+    },
+    {
+      "node_id": "fn_server_routes_auth_sign_token",
+      "name": "signToken",
+      "file_path": "server/routes/auth.js",
+      "start_line": 9,
+      "end_line": 11,
+      "calls": []
+    },
+    {
+      "node_id": "fn_server_routes_auth_ensure_database_ready",
+      "name": "ensureDatabaseReady",
+      "file_path": "server/routes/auth.js",
+      "start_line": 13,
+      "end_line": 19,
+      "calls": []
+    },
+    {
+      "node_id": "fn_server_routes_auth_post_register",
+      "name": "POST /register",
+      "file_path": "server/routes/auth.js",
+      "start_line": 22,
+      "end_line": 52,
+      "calls": [
+        "fn_server_routes_auth_ensure_database_ready",
+        "fn_server_routes_auth_sign_token"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_auth_post_login",
+      "name": "POST /login",
+      "file_path": "server/routes/auth.js",
+      "start_line": 55,
+      "end_line": 81,
+      "calls": [
+        "fn_server_routes_auth_ensure_database_ready",
+        "fn_server_models_user_user_schema_compare_password",
+        "fn_server_routes_auth_sign_token"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_folders_get",
+      "name": "GET /",
+      "file_path": "server/routes/folders.js",
+      "start_line": 10,
+      "end_line": 17,
+      "calls": [
+        "fn_server_middleware_auth_require_auth"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_folders_post",
+      "name": "POST /",
+      "file_path": "server/routes/folders.js",
+      "start_line": 20,
+      "end_line": 33,
+      "calls": [
+        "fn_server_middleware_auth_require_auth"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_folders_patch_id",
+      "name": "PATCH /:id",
+      "file_path": "server/routes/folders.js",
+      "start_line": 36,
+      "end_line": 47,
+      "calls": [
+        "fn_server_middleware_auth_require_auth"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_folders_delete_id",
+      "name": "DELETE /:id",
+      "file_path": "server/routes/folders.js",
+      "start_line": 50,
+      "end_line": 62,
+      "calls": [
+        "fn_server_middleware_auth_require_auth"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_projects_normalize_shared_with",
+      "name": "normalizeSharedWith",
+      "file_path": "server/routes/projects.js",
+      "start_line": 9,
+      "end_line": 26,
+      "calls": []
+    },
+    {
+      "node_id": "fn_server_routes_projects_get",
+      "name": "GET /",
+      "file_path": "server/routes/projects.js",
+      "start_line": 29,
+      "end_line": 36,
+      "calls": [
+        "fn_server_middleware_auth_require_auth"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_projects_post",
+      "name": "POST /",
+      "file_path": "server/routes/projects.js",
+      "start_line": 39,
+      "end_line": 64,
+      "calls": [
+        "fn_server_middleware_auth_require_auth",
+        "fn_server_routes_projects_normalize_shared_with"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_projects_patch_id",
+      "name": "PATCH /:id",
+      "file_path": "server/routes/projects.js",
+      "start_line": 67,
+      "end_line": 90,
+      "calls": [
+        "fn_server_middleware_auth_require_auth",
+        "fn_server_routes_projects_normalize_shared_with"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_projects_delete_id",
+      "name": "DELETE /:id",
+      "file_path": "server/routes/projects.js",
+      "start_line": 93,
+      "end_line": 102,
+      "calls": [
+        "fn_server_middleware_auth_require_auth"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_settings_get",
+      "name": "GET /",
+      "file_path": "server/routes/settings.js",
+      "start_line": 12,
+      "end_line": 23,
+      "calls": [
+        "fn_server_middleware_auth_require_auth",
+        "fn_server_constants_default_settings_merge_settings"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_settings_patch",
+      "name": "PATCH /",
+      "file_path": "server/routes/settings.js",
+      "start_line": 25,
+      "end_line": 49,
+      "calls": [
+        "fn_server_middleware_auth_require_auth",
+        "fn_server_constants_default_settings_merge_settings"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_settings_patch_account",
+      "name": "PATCH /account",
+      "file_path": "server/routes/settings.js",
+      "start_line": 51,
+      "end_line": 86,
+      "calls": [
+        "fn_server_middleware_auth_require_auth",
+        "fn_server_models_user_user_schema_compare_password"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_settings_get_export",
+      "name": "GET /export",
+      "file_path": "server/routes/settings.js",
+      "start_line": 88,
+      "end_line": 110,
+      "calls": [
+        "fn_server_middleware_auth_require_auth"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_tasks_get",
+      "name": "GET /",
+      "file_path": "server/routes/tasks.js",
+      "start_line": 10,
+      "end_line": 17,
+      "calls": [
+        "fn_server_middleware_auth_require_auth"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_tasks_post",
+      "name": "POST /",
+      "file_path": "server/routes/tasks.js",
+      "start_line": 20,
+      "end_line": 55,
+      "calls": [
+        "fn_server_middleware_auth_require_auth"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_tasks_patch_id",
+      "name": "PATCH /:id",
+      "file_path": "server/routes/tasks.js",
+      "start_line": 58,
+      "end_line": 93,
+      "calls": [
+        "fn_server_middleware_auth_require_auth"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_tasks_patch_id_toggle",
+      "name": "PATCH /:id/toggle",
+      "file_path": "server/routes/tasks.js",
+      "start_line": 96,
+      "end_line": 108,
+      "calls": [
+        "fn_server_middleware_auth_require_auth"
+      ]
+    },
+    {
+      "node_id": "fn_server_routes_tasks_delete_id",
+      "name": "DELETE /:id",
+      "file_path": "server/routes/tasks.js",
+      "start_line": 111,
+      "end_line": 119,
+      "calls": [
+        "fn_server_middleware_auth_require_auth"
+      ]
+    },
+    {
+      "node_id": "fn_src_api_client_get_token",
+      "name": "getToken",
+      "file_path": "src/api/client.js",
+      "start_line": 4,
+      "end_line": 6,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_api_client_request",
+      "name": "request",
+      "file_path": "src/api/client.js",
+      "start_line": 8,
+      "end_line": 34,
+      "calls": [
+        "fn_src_api_client_get_token"
+      ]
+    },
+    {
+      "node_id": "fn_src_api_client_api_get",
+      "name": "api.get",
+      "file_path": "src/api/client.js",
+      "start_line": 37,
+      "end_line": 37,
+      "calls": [
+        "fn_src_api_client_request"
+      ]
+    },
+    {
+      "node_id": "fn_src_api_client_api_post",
+      "name": "api.post",
+      "file_path": "src/api/client.js",
+      "start_line": 38,
+      "end_line": 38,
+      "calls": [
+        "fn_src_api_client_request"
+      ]
+    },
+    {
+      "node_id": "fn_src_api_client_api_patch",
+      "name": "api.patch",
+      "file_path": "src/api/client.js",
+      "start_line": 39,
+      "end_line": 39,
+      "calls": [
+        "fn_src_api_client_request"
+      ]
+    },
+    {
+      "node_id": "fn_src_api_client_api_delete",
+      "name": "api.delete",
+      "file_path": "src/api/client.js",
+      "start_line": 40,
+      "end_line": 40,
+      "calls": [
+        "fn_src_api_client_request"
+      ]
+    },
+    {
+      "node_id": "fn_src_api_client_save_auth",
+      "name": "saveAuth",
+      "file_path": "src/api/client.js",
+      "start_line": 43,
+      "end_line": 46,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_api_client_clear_auth",
+      "name": "clearAuth",
+      "file_path": "src/api/client.js",
+      "start_line": 48,
+      "end_line": 51,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_api_client_load_saved_auth",
+      "name": "loadSavedAuth",
+      "file_path": "src/api/client.js",
+      "start_line": 53,
+      "end_line": 62,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_app_app",
+      "name": "App",
+      "file_path": "src/App.jsx",
+      "start_line": 37,
+      "end_line": 440,
+      "calls": [
+        "fn_src_api_client_load_saved_auth",
+        "fn_src_hooks_use_settings_use_settings",
+        "fn_src_hooks_use_tasks_use_tasks",
+        "fn_src_hooks_use_projects_use_projects",
+        "fn_src_hooks_use_folders_use_folders",
+        "fn_src_app_app_get_task_project_id",
+        "fn_src_utils_dates_is_today",
+        "fn_src_components_landing_home_page_home_page",
+        "fn_src_components_auth_auth_gate_auth_gate",
+        "fn_src_components_layout_sidebar_sidebar",
+        "fn_src_components_layout_top_bar_top_bar",
+        "fn_src_components_layout_view_tabs_view_tabs",
+        "fn_src_app_app_render_view",
+        "fn_src_components_modals_settings_modal_settings_modal",
+        "fn_src_components_modals_project_modal_project_modal",
+        "fn_src_components_modals_folder_modal_folder_modal",
+        "fn_src_components_modals_share_project_modal_share_project_modal",
+        "fn_src_components_common_add_task_inline_add_task_inline",
+        "fn_src_app_app_handle_add_task"
+      ]
+    },
+    {
+      "node_id": "fn_src_app_app_get_task_project_id",
+      "name": "App.getTaskProjectId",
+      "file_path": "src/App.jsx",
+      "start_line": 96,
+      "end_line": 101,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_app_app_handle_add_task",
+      "name": "App.handleAddTask",
+      "file_path": "src/App.jsx",
+      "start_line": 127,
+      "end_line": 133,
+      "calls": [
+        "fn_src_hooks_use_tasks_use_tasks_add_task"
+      ]
+    },
+    {
+      "node_id": "fn_src_app_app_handle_save_settings",
+      "name": "App.handleSaveSettings",
+      "file_path": "src/App.jsx",
+      "start_line": 135,
+      "end_line": 165,
+      "calls": [
+        "fn_src_hooks_use_settings_use_settings_save_settings",
+        "fn_src_hooks_use_settings_use_settings_save_account"
+      ]
+    },
+    {
+      "node_id": "fn_src_app_app_handle_authenticated",
+      "name": "App.handleAuthenticated",
+      "file_path": "src/App.jsx",
+      "start_line": 167,
+      "end_line": 172,
+      "calls": [
+        "fn_src_api_client_save_auth"
+      ]
+    },
+    {
+      "node_id": "fn_src_app_app_handle_logout",
+      "name": "App.handleLogout",
+      "file_path": "src/App.jsx",
+      "start_line": 174,
+      "end_line": 180,
+      "calls": [
+        "fn_src_api_client_clear_auth"
+      ]
+    },
+    {
+      "node_id": "fn_src_app_app_handle_project_select",
+      "name": "App.handleProjectSelect",
+      "file_path": "src/App.jsx",
+      "start_line": 182,
+      "end_line": 193,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_app_app_handle_nav_change",
+      "name": "App.handleNavChange",
+      "file_path": "src/App.jsx",
+      "start_line": 195,
+      "end_line": 199,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_app_app_handle_delete_project",
+      "name": "App.handleDeleteProject",
+      "file_path": "src/App.jsx",
+      "start_line": 201,
+      "end_line": 205,
+      "calls": [
+        "fn_src_hooks_use_projects_use_projects_delete_project"
+      ]
+    },
+    {
+      "node_id": "fn_src_app_app_handle_delete_folder",
+      "name": "App.handleDeleteFolder",
+      "file_path": "src/App.jsx",
+      "start_line": 207,
+      "end_line": 209,
+      "calls": [
+        "fn_src_hooks_use_folders_use_folders_delete_folder"
+      ]
+    },
+    {
+      "node_id": "fn_src_app_app_handle_add_project",
+      "name": "App.handleAddProject",
+      "file_path": "src/App.jsx",
+      "start_line": 211,
+      "end_line": 213,
+      "calls": [
+        "fn_src_hooks_use_projects_use_projects_add_project"
+      ]
+    },
+    {
+      "node_id": "fn_src_app_app_handle_add_folder",
+      "name": "App.handleAddFolder",
+      "file_path": "src/App.jsx",
+      "start_line": 215,
+      "end_line": 217,
+      "calls": [
+        "fn_src_hooks_use_folders_use_folders_add_folder"
+      ]
+    },
+    {
+      "node_id": "fn_src_app_app_handle_open_share",
+      "name": "App.handleOpenShare",
+      "file_path": "src/App.jsx",
+      "start_line": 219,
+      "end_line": 226,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_app_app_render_with_insights",
+      "name": "App.renderWithInsights",
+      "file_path": "src/App.jsx",
+      "start_line": 261,
+      "end_line": 273,
+      "calls": [
+        "fn_src_components_insights_insights_panel_insights_panel"
+      ]
+    },
+    {
+      "node_id": "fn_src_app_app_render_view",
+      "name": "App.renderView",
+      "file_path": "src/App.jsx",
+      "start_line": 275,
+      "end_line": 333,
+      "calls": [
+        "fn_src_components_views_board_view_board_view",
+        "fn_src_app_app_render_with_insights",
+        "fn_src_components_views_calendar_view_calendar_view",
+        "fn_src_components_views_inbox_view_inbox_view",
+        "fn_src_components_views_today_view_today_view",
+        "fn_src_components_views_upcoming_view_upcoming_view",
+        "fn_src_components_views_filters_view_filters_view",
+        "fn_src_components_views_completed_view_completed_view",
+        "fn_src_components_views_all_tasks_view_all_tasks_view"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_auth_auth_gate_todoist_logo",
+      "name": "TodoistLogo",
+      "file_path": "src/components/auth/AuthGate.jsx",
+      "start_line": 4,
+      "end_line": 11,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_auth_auth_gate_api_error",
+      "name": "ApiError",
+      "file_path": "src/components/auth/AuthGate.jsx",
+      "start_line": 13,
+      "end_line": 16,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_auth_auth_gate_login_form",
+      "name": "LoginForm",
+      "file_path": "src/components/auth/AuthGate.jsx",
+      "start_line": 18,
+      "end_line": 65,
+      "calls": [
+        "fn_src_components_auth_auth_gate_api_error"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_auth_auth_gate_register_form",
+      "name": "RegisterForm",
+      "file_path": "src/components/auth/AuthGate.jsx",
+      "start_line": 67,
+      "end_line": 133,
+      "calls": [
+        "fn_src_components_auth_auth_gate_api_error"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_auth_auth_gate_auth_gate",
+      "name": "AuthGate",
+      "file_path": "src/components/auth/AuthGate.jsx",
+      "start_line": 135,
+      "end_line": 239,
+      "calls": [
+        "fn_src_components_auth_auth_gate_todoist_logo",
+        "fn_src_components_auth_auth_gate_login_form",
+        "fn_src_components_auth_auth_gate_register_form"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_auth_auth_gate_auth_gate_handle_login",
+      "name": "AuthGate.handleLogin",
+      "file_path": "src/components/auth/AuthGate.jsx",
+      "start_line": 146,
+      "end_line": 159,
+      "calls": [
+        "fn_src_api_client_api_post",
+        "fn_src_api_client_save_auth"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_auth_auth_gate_auth_gate_handle_register",
+      "name": "AuthGate.handleRegister",
+      "file_path": "src/components/auth/AuthGate.jsx",
+      "start_line": 161,
+      "end_line": 184,
+      "calls": [
+        "fn_src_api_client_api_post",
+        "fn_src_api_client_save_auth"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_board_board_card_board_card",
+      "name": "BoardCard",
+      "file_path": "src/components/board/BoardCard.jsx",
+      "start_line": 7,
+      "end_line": 50,
+      "calls": [
+        "fn_src_utils_dates_format_date",
+        "fn_src_utils_dates_is_past_date",
+        "fn_src_utils_dates_is_today"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_common_add_task_inline_add_task_inline",
+      "name": "AddTaskInline",
+      "file_path": "src/components/common/AddTaskInline.jsx",
+      "start_line": 6,
+      "end_line": 163,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_common_add_task_inline_add_task_inline_normalize_project_name",
+      "name": "AddTaskInline.normalizeProjectName",
+      "file_path": "src/components/common/AddTaskInline.jsx",
+      "start_line": 36,
+      "end_line": 42,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_common_add_task_inline_add_task_inline_handle_submit",
+      "name": "AddTaskInline.handleSubmit",
+      "file_path": "src/components/common/AddTaskInline.jsx",
+      "start_line": 44,
+      "end_line": 64,
+      "calls": [
+        "fn_src_components_common_add_task_inline_add_task_inline_normalize_project_name"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_common_avatar_avatar",
+      "name": "Avatar",
+      "file_path": "src/components/common/Avatar.jsx",
+      "start_line": 3,
+      "end_line": 12,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_common_task_item_task_item",
+      "name": "TaskItem",
+      "file_path": "src/components/common/TaskItem.jsx",
+      "start_line": 8,
+      "end_line": 155,
+      "calls": [
+        "fn_src_utils_dates_format_date",
+        "fn_src_utils_dates_is_past_date",
+        "fn_src_utils_dates_is_today",
+        "fn_src_components_common_avatar_avatar"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_insights_insights_panel_start_of_current_week",
+      "name": "startOfCurrentWeek",
+      "file_path": "src/components/insights/InsightsPanel.jsx",
+      "start_line": 8,
+      "end_line": 15,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_insights_insights_panel_get_week_index",
+      "name": "getWeekIndex",
+      "file_path": "src/components/insights/InsightsPanel.jsx",
+      "start_line": 17,
+      "end_line": 21,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_insights_insights_panel_get_initial",
+      "name": "getInitial",
+      "file_path": "src/components/insights/InsightsPanel.jsx",
+      "start_line": 23,
+      "end_line": 25,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_insights_insights_panel_sort_risk_tasks",
+      "name": "sortRiskTasks",
+      "file_path": "src/components/insights/InsightsPanel.jsx",
+      "start_line": 27,
+      "end_line": 32,
+      "calls": [
+        "fn_src_utils_dates_is_past_date",
+        "fn_src_utils_dates_is_today"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_insights_insights_panel_insights_panel",
+      "name": "InsightsPanel",
+      "file_path": "src/components/insights/InsightsPanel.jsx",
+      "start_line": 34,
+      "end_line": 211,
+      "calls": [
+        "fn_src_utils_dates_is_past_date",
+        "fn_src_utils_dates_is_today",
+        "fn_src_components_insights_insights_panel_start_of_current_week",
+        "fn_src_components_insights_insights_panel_get_week_index",
+        "fn_src_components_common_avatar_avatar",
+        "fn_src_components_insights_insights_panel_get_initial"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_landing_home_page_logo",
+      "name": "Logo",
+      "file_path": "src/components/landing/HomePage.jsx",
+      "start_line": 30,
+      "end_line": 37,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_landing_home_page_stars",
+      "name": "Stars",
+      "file_path": "src/components/landing/HomePage.jsx",
+      "start_line": 39,
+      "end_line": 45,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_landing_home_page_animated_words",
+      "name": "AnimatedWords",
+      "file_path": "src/components/landing/HomePage.jsx",
+      "start_line": 48,
+      "end_line": 59,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_landing_home_page_home_page",
+      "name": "HomePage",
+      "file_path": "src/components/landing/HomePage.jsx",
+      "start_line": 61,
+      "end_line": 433,
+      "calls": [
+        "fn_src_components_landing_home_page_logo",
+        "fn_src_components_landing_home_page_animated_words",
+        "fn_src_components_landing_home_page_stars"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_layout_sidebar_folder_row",
+      "name": "FolderRow",
+      "file_path": "src/components/layout/Sidebar.jsx",
+      "start_line": 36,
+      "end_line": 89,
+      "calls": [
+        "fn_src_components_layout_sidebar_project_row"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_layout_sidebar_project_row",
+      "name": "ProjectRow",
+      "file_path": "src/components/layout/Sidebar.jsx",
+      "start_line": 92,
+      "end_line": 118,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_layout_sidebar_project_section",
+      "name": "ProjectSection",
+      "file_path": "src/components/layout/Sidebar.jsx",
+      "start_line": 121,
+      "end_line": 179,
+      "calls": [
+        "fn_src_components_layout_sidebar_folder_row",
+        "fn_src_components_layout_sidebar_project_row"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_layout_sidebar_sidebar",
+      "name": "Sidebar",
+      "file_path": "src/components/layout/Sidebar.jsx",
+      "start_line": 182,
+      "end_line": 467,
+      "calls": [
+        "fn_src_utils_dates_is_past_date",
+        "fn_src_utils_dates_is_today",
+        "fn_src_components_layout_sidebar_sidebar_toggle_menu",
+        "fn_src_components_common_avatar_avatar",
+        "fn_src_components_layout_sidebar_sidebar_open_settings_tab",
+        "fn_src_components_layout_sidebar_sidebar_open_notification_target",
+        "fn_src_utils_dates_format_date",
+        "fn_src_components_layout_sidebar_sidebar_change_layout",
+        "fn_src_components_layout_sidebar_project_section"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_layout_sidebar_sidebar_toggle_menu",
+      "name": "Sidebar.toggleMenu",
+      "file_path": "src/components/layout/Sidebar.jsx",
+      "start_line": 241,
+      "end_line": 243,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_layout_sidebar_sidebar_open_settings_tab",
+      "name": "Sidebar.openSettingsTab",
+      "file_path": "src/components/layout/Sidebar.jsx",
+      "start_line": 245,
+      "end_line": 248,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_layout_sidebar_sidebar_open_notification_target",
+      "name": "Sidebar.openNotificationTarget",
+      "file_path": "src/components/layout/Sidebar.jsx",
+      "start_line": 250,
+      "end_line": 257,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_layout_sidebar_sidebar_change_layout",
+      "name": "Sidebar.changeLayout",
+      "file_path": "src/components/layout/Sidebar.jsx",
+      "start_line": 259,
+      "end_line": 262,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_layout_top_bar_top_bar",
+      "name": "TopBar",
+      "file_path": "src/components/layout/TopBar.jsx",
+      "start_line": 4,
+      "end_line": 36,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_layout_view_tabs_view_tabs",
+      "name": "ViewTabs",
+      "file_path": "src/components/layout/ViewTabs.jsx",
+      "start_line": 10,
+      "end_line": 25,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_modals_folder_modal_folder_modal",
+      "name": "FolderModal",
+      "file_path": "src/components/modals/FolderModal.jsx",
+      "start_line": 4,
+      "end_line": 83,
+      "calls": [
+        "fn_src_components_modals_folder_modal_folder_modal_handle_submit"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_folder_modal_folder_modal_handle_submit",
+      "name": "FolderModal.handleSubmit",
+      "file_path": "src/components/modals/FolderModal.jsx",
+      "start_line": 16,
+      "end_line": 28,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_modals_project_modal_project_modal",
+      "name": "ProjectModal",
+      "file_path": "src/components/modals/ProjectModal.jsx",
+      "start_line": 15,
+      "end_line": 145,
+      "calls": [
+        "fn_src_components_modals_project_modal_project_modal_handle_submit"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_project_modal_project_modal_reset_form",
+      "name": "ProjectModal.resetForm",
+      "file_path": "src/components/modals/ProjectModal.jsx",
+      "start_line": 28,
+      "end_line": 36,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_modals_project_modal_project_modal_handle_close",
+      "name": "ProjectModal.handleClose",
+      "file_path": "src/components/modals/ProjectModal.jsx",
+      "start_line": 38,
+      "end_line": 41,
+      "calls": [
+        "fn_src_components_modals_project_modal_project_modal_reset_form"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_project_modal_project_modal_handle_submit",
+      "name": "ProjectModal.handleSubmit",
+      "file_path": "src/components/modals/ProjectModal.jsx",
+      "start_line": 43,
+      "end_line": 56,
+      "calls": [
+        "fn_src_components_modals_project_modal_project_modal_reset_form"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_normalize_language",
+      "name": "normalizeLanguage",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 15,
+      "end_line": 17,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_get_locale_code",
+      "name": "getLocaleCode",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 664,
+      "end_line": 666,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_get_dictionary",
+      "name": "getDictionary",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 668,
+      "end_line": 671,
+      "calls": [
+        "fn_src_components_modals_settings_modal_get_locale_code"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_toggle",
+      "name": "Toggle",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 673,
+      "end_line": 684,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_settings_row",
+      "name": "SettingsRow",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 686,
+      "end_line": 696,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_field_select",
+      "name": "FieldSelect",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 698,
+      "end_line": 709,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_account",
+      "name": "PanelAccount",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 711,
+      "end_line": 760,
+      "calls": [
+        "fn_src_components_modals_settings_modal_settings_modal_t"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_general",
+      "name": "PanelGeneral",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 762,
+      "end_line": 807,
+      "calls": [
+        "fn_src_components_modals_settings_modal_settings_modal_t",
+        "fn_src_components_modals_settings_modal_field_select",
+        "fn_src_api_client_api_patch"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_theme",
+      "name": "PanelTheme",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 809,
+      "end_line": 828,
+      "calls": [
+        "fn_src_components_modals_settings_modal_settings_modal_t",
+        "fn_src_components_modals_settings_modal_field_select",
+        "fn_src_api_client_api_patch",
+        "fn_src_components_modals_settings_modal_settings_row",
+        "fn_src_components_modals_settings_modal_toggle"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_sidebar",
+      "name": "PanelSidebar",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 830,
+      "end_line": 845,
+      "calls": [
+        "fn_src_components_modals_settings_modal_settings_modal_t",
+        "fn_src_components_modals_settings_modal_settings_row",
+        "fn_src_components_modals_settings_modal_toggle",
+        "fn_src_api_client_api_patch"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_quick_add",
+      "name": "PanelQuickAdd",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 847,
+      "end_line": 862,
+      "calls": [
+        "fn_src_components_modals_settings_modal_settings_modal_t",
+        "fn_src_components_modals_settings_modal_settings_row",
+        "fn_src_components_modals_settings_modal_toggle",
+        "fn_src_api_client_api_patch"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_productivity",
+      "name": "PanelProductivity",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 864,
+      "end_line": 920,
+      "calls": [
+        "fn_src_components_modals_settings_modal_settings_modal_t",
+        "fn_src_components_modals_settings_modal_settings_row",
+        "fn_src_components_modals_settings_modal_toggle",
+        "fn_src_api_client_api_patch",
+        "fn_src_components_modals_settings_modal_panel_productivity_toggle_day"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_productivity_toggle_day",
+      "name": "PanelProductivity.toggleDay",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 865,
+      "end_line": 870,
+      "calls": [
+        "fn_src_api_client_api_patch"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_reminders",
+      "name": "PanelReminders",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 922,
+      "end_line": 944,
+      "calls": [
+        "fn_src_components_modals_settings_modal_settings_modal_t",
+        "fn_src_components_modals_settings_modal_field_select",
+        "fn_src_api_client_api_patch",
+        "fn_src_components_modals_settings_modal_settings_row",
+        "fn_src_components_modals_settings_modal_toggle"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_notifications",
+      "name": "PanelNotifications",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 946,
+      "end_line": 964,
+      "calls": [
+        "fn_src_components_modals_settings_modal_settings_modal_t",
+        "fn_src_components_modals_settings_modal_settings_row",
+        "fn_src_components_modals_settings_modal_toggle",
+        "fn_src_api_client_api_patch"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_backups",
+      "name": "PanelBackups",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 966,
+      "end_line": 1007,
+      "calls": [
+        "fn_src_components_modals_settings_modal_settings_modal_t",
+        "fn_src_components_modals_settings_modal_settings_row",
+        "fn_src_components_modals_settings_modal_toggle",
+        "fn_src_api_client_api_patch",
+        "fn_src_components_modals_settings_modal_field_select"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_backups_handle_export",
+      "name": "PanelBackups.handleExport",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 970,
+      "end_line": 981,
+      "calls": [
+        "fn_src_components_modals_settings_modal_settings_modal_t"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_integrations",
+      "name": "PanelIntegrations",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 1009,
+      "end_line": 1024,
+      "calls": [
+        "fn_src_components_modals_settings_modal_settings_modal_t",
+        "fn_src_components_modals_settings_modal_settings_row",
+        "fn_src_components_modals_settings_modal_toggle",
+        "fn_src_api_client_api_patch"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_calendars",
+      "name": "PanelCalendars",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 1026,
+      "end_line": 1057,
+      "calls": [
+        "fn_src_components_modals_settings_modal_settings_modal_t",
+        "fn_src_components_modals_settings_modal_field_select",
+        "fn_src_api_client_api_patch",
+        "fn_src_components_modals_settings_modal_settings_row",
+        "fn_src_components_modals_settings_modal_toggle"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_workspace_general",
+      "name": "PanelWorkspaceGeneral",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 1059,
+      "end_line": 1077,
+      "calls": [
+        "fn_src_components_modals_settings_modal_settings_modal_t",
+        "fn_src_api_client_api_patch",
+        "fn_src_components_modals_settings_modal_settings_row",
+        "fn_src_components_modals_settings_modal_toggle"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_workspace_people",
+      "name": "PanelWorkspacePeople",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 1079,
+      "end_line": 1119,
+      "calls": [
+        "fn_src_components_modals_settings_modal_settings_modal_t",
+        "fn_src_components_modals_settings_modal_panel_workspace_people_add_invite",
+        "fn_src_components_modals_settings_modal_panel_workspace_people_remove_invite"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_workspace_people_add_invite",
+      "name": "PanelWorkspacePeople.addInvite",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 1080,
+      "end_line": 1085,
+      "calls": [
+        "fn_src_api_client_api_patch"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_panel_workspace_people_remove_invite",
+      "name": "PanelWorkspacePeople.removeInvite",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 1087,
+      "end_line": 1089,
+      "calls": [
+        "fn_src_api_client_api_patch"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_settings_modal",
+      "name": "SettingsModal",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 1121,
+      "end_line": 1351,
+      "calls": [
+        "fn_src_data_settings_data_merge_client_settings",
+        "fn_src_components_modals_settings_modal_normalize_language",
+        "fn_src_components_modals_settings_modal_get_dictionary",
+        "fn_src_components_modals_settings_modal_settings_modal_t",
+        "fn_src_components_modals_settings_modal_settings_modal_render_panel"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_settings_modal_t",
+      "name": "SettingsModal.t",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 1166,
+      "end_line": 1166,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_settings_modal_patch_section",
+      "name": "SettingsModal.patchSection",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 1192,
+      "end_line": 1197,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_settings_modal_handle_update",
+      "name": "SettingsModal.handleUpdate",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 1199,
+      "end_line": 1214,
+      "calls": [
+        "fn_src_components_modals_settings_modal_settings_modal_t",
+        "fn_src_components_modals_settings_modal_normalize_language"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_settings_modal_handle_cancel",
+      "name": "SettingsModal.handleCancel",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 1216,
+      "end_line": 1233,
+      "calls": [
+        "fn_src_data_settings_data_merge_client_settings",
+        "fn_src_components_modals_settings_modal_normalize_language"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_settings_modal_settings_modal_render_panel",
+      "name": "SettingsModal.renderPanel",
+      "file_path": "src/components/modals/SettingsModal.jsx",
+      "start_line": 1235,
+      "end_line": 1274,
+      "calls": [
+        "fn_src_components_modals_settings_modal_panel_account",
+        "fn_src_components_modals_settings_modal_panel_general",
+        "fn_src_components_modals_settings_modal_settings_modal_patch_section",
+        "fn_src_components_modals_settings_modal_panel_theme",
+        "fn_src_components_modals_settings_modal_panel_sidebar",
+        "fn_src_components_modals_settings_modal_panel_quick_add",
+        "fn_src_components_modals_settings_modal_panel_productivity",
+        "fn_src_components_modals_settings_modal_panel_reminders",
+        "fn_src_components_modals_settings_modal_panel_notifications",
+        "fn_src_components_modals_settings_modal_panel_backups",
+        "fn_src_components_modals_settings_modal_panel_integrations",
+        "fn_src_components_modals_settings_modal_panel_calendars",
+        "fn_src_components_modals_settings_modal_panel_workspace_general",
+        "fn_src_components_modals_settings_modal_panel_workspace_people"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_share_project_modal_normalize_members",
+      "name": "normalizeMembers",
+      "file_path": "src/components/modals/ShareProjectModal.jsx",
+      "start_line": 4,
+      "end_line": 18,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_modals_share_project_modal_is_valid_email",
+      "name": "isValidEmail",
+      "file_path": "src/components/modals/ShareProjectModal.jsx",
+      "start_line": 20,
+      "end_line": 22,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_modals_share_project_modal_share_project_modal",
+      "name": "ShareProjectModal",
+      "file_path": "src/components/modals/ShareProjectModal.jsx",
+      "start_line": 24,
+      "end_line": 218,
+      "calls": [
+        "fn_src_components_modals_share_project_modal_normalize_members",
+        "fn_src_components_modals_share_project_modal_share_project_modal_add_member",
+        "fn_src_components_modals_share_project_modal_share_project_modal_update_role",
+        "fn_src_components_modals_share_project_modal_share_project_modal_remove_member"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_share_project_modal_share_project_modal_save_members",
+      "name": "ShareProjectModal.saveMembers",
+      "file_path": "src/components/modals/ShareProjectModal.jsx",
+      "start_line": 49,
+      "end_line": 62,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_modals_share_project_modal_share_project_modal_add_member",
+      "name": "ShareProjectModal.addMember",
+      "file_path": "src/components/modals/ShareProjectModal.jsx",
+      "start_line": 64,
+      "end_line": 87,
+      "calls": [
+        "fn_src_components_modals_share_project_modal_is_valid_email",
+        "fn_src_components_modals_share_project_modal_share_project_modal_save_members"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_share_project_modal_share_project_modal_update_role",
+      "name": "ShareProjectModal.updateRole",
+      "file_path": "src/components/modals/ShareProjectModal.jsx",
+      "start_line": 89,
+      "end_line": 94,
+      "calls": [
+        "fn_src_components_modals_share_project_modal_share_project_modal_save_members"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_share_project_modal_share_project_modal_remove_member",
+      "name": "ShareProjectModal.removeMember",
+      "file_path": "src/components/modals/ShareProjectModal.jsx",
+      "start_line": 96,
+      "end_line": 99,
+      "calls": [
+        "fn_src_components_modals_share_project_modal_share_project_modal_save_members"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_modals_share_project_modal_share_project_modal_copy_link",
+      "name": "ShareProjectModal.copyLink",
+      "file_path": "src/components/modals/ShareProjectModal.jsx",
+      "start_line": 101,
+      "end_line": 114,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_views_all_tasks_view_all_tasks_view",
+      "name": "AllTasksView",
+      "file_path": "src/components/views/AllTasksView.jsx",
+      "start_line": 6,
+      "end_line": 59,
+      "calls": [
+        "fn_src_components_common_task_item_task_item",
+        "fn_src_components_common_add_task_inline_add_task_inline"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_views_board_view_board_view",
+      "name": "BoardView",
+      "file_path": "src/components/views/BoardView.jsx",
+      "start_line": 8,
+      "end_line": 92,
+      "calls": [
+        "fn_src_utils_dates_is_today",
+        "fn_src_utils_dates_is_past_date",
+        "fn_src_utils_dates_is_future_date",
+        "fn_src_components_board_board_card_board_card",
+        "fn_src_components_common_add_task_inline_add_task_inline",
+        "fn_src_components_insights_insights_panel_insights_panel"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_views_calendar_view_task_color",
+      "name": "taskColor",
+      "file_path": "src/components/views/CalendarView.jsx",
+      "start_line": 25,
+      "end_line": 27,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_views_calendar_view_start_of_week",
+      "name": "startOfWeek",
+      "file_path": "src/components/views/CalendarView.jsx",
+      "start_line": 29,
+      "end_line": 40,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_views_calendar_view_add_days",
+      "name": "addDays",
+      "file_path": "src/components/views/CalendarView.jsx",
+      "start_line": 42,
+      "end_line": 46,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_views_calendar_view_is_same_day",
+      "name": "isSameDay",
+      "file_path": "src/components/views/CalendarView.jsx",
+      "start_line": 48,
+      "end_line": 54,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_views_calendar_view_parse_local_date",
+      "name": "parseLocalDate",
+      "file_path": "src/components/views/CalendarView.jsx",
+      "start_line": 56,
+      "end_line": 60,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_views_calendar_view_minutes_from_midnight",
+      "name": "minutesFromMidnight",
+      "file_path": "src/components/views/CalendarView.jsx",
+      "start_line": 62,
+      "end_line": 67,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_views_calendar_view_calendar_view",
+      "name": "CalendarView",
+      "file_path": "src/components/views/CalendarView.jsx",
+      "start_line": 69,
+      "end_line": 471,
+      "calls": [
+        "fn_src_components_views_calendar_view_start_of_week",
+        "fn_src_components_views_calendar_view_add_days",
+        "fn_src_components_views_calendar_view_minutes_from_midnight",
+        "fn_src_components_views_calendar_view_parse_local_date",
+        "fn_src_components_views_calendar_view_is_same_day",
+        "fn_src_components_views_calendar_view_task_color",
+        "fn_src_components_common_add_task_inline_add_task_inline",
+        "fn_src_components_views_calendar_view_pill_style"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_views_calendar_view_calendar_view_prev_week",
+      "name": "CalendarView.prevWeek",
+      "file_path": "src/components/views/CalendarView.jsx",
+      "start_line": 179,
+      "end_line": 179,
+      "calls": [
+        "fn_src_components_views_calendar_view_add_days"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_views_calendar_view_calendar_view_next_week",
+      "name": "CalendarView.nextWeek",
+      "file_path": "src/components/views/CalendarView.jsx",
+      "start_line": 180,
+      "end_line": 180,
+      "calls": [
+        "fn_src_components_views_calendar_view_add_days"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_views_calendar_view_calendar_view_go_today",
+      "name": "CalendarView.goToday",
+      "file_path": "src/components/views/CalendarView.jsx",
+      "start_line": 181,
+      "end_line": 181,
+      "calls": [
+        "fn_src_components_views_calendar_view_start_of_week"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_views_calendar_view_calendar_view_reset_controls",
+      "name": "CalendarView.resetControls",
+      "file_path": "src/components/views/CalendarView.jsx",
+      "start_line": 183,
+      "end_line": 189,
+      "calls": [
+        "fn_src_components_views_calendar_view_start_of_week"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_views_calendar_view_pill_style",
+      "name": "pillStyle",
+      "file_path": "src/components/views/CalendarView.jsx",
+      "start_line": 483,
+      "end_line": 495,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_views_completed_view_completed_view",
+      "name": "CompletedView",
+      "file_path": "src/components/views/CompletedView.jsx",
+      "start_line": 4,
+      "end_line": 37,
+      "calls": [
+        "fn_src_components_common_task_item_task_item"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_views_filters_view_filters_view",
+      "name": "FiltersView",
+      "file_path": "src/components/views/FiltersView.jsx",
+      "start_line": 13,
+      "end_line": 144,
+      "calls": [
+        "fn_src_components_views_filters_view_filters_view_select_filter",
+        "fn_src_components_common_task_item_task_item",
+        "fn_src_components_common_add_task_inline_add_task_inline"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_views_filters_view_filters_view_select_filter",
+      "name": "FiltersView.selectFilter",
+      "file_path": "src/components/views/FiltersView.jsx",
+      "start_line": 42,
+      "end_line": 46,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_views_inbox_view_inbox_view",
+      "name": "InboxView",
+      "file_path": "src/components/views/InboxView.jsx",
+      "start_line": 6,
+      "end_line": 66,
+      "calls": [
+        "fn_src_components_common_task_item_task_item",
+        "fn_src_components_common_add_task_inline_add_task_inline"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_views_list_view_list_view",
+      "name": "ListView",
+      "file_path": "src/components/views/ListView.jsx",
+      "start_line": 4,
+      "end_line": 66,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_views_today_view_today_view",
+      "name": "TodayView",
+      "file_path": "src/components/views/TodayView.jsx",
+      "start_line": 7,
+      "end_line": 74,
+      "calls": [
+        "fn_src_utils_dates_is_today",
+        "fn_src_components_common_task_item_task_item",
+        "fn_src_components_common_add_task_inline_add_task_inline"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_views_upcoming_view_start_of_week",
+      "name": "startOfWeek",
+      "file_path": "src/components/views/UpcomingView.jsx",
+      "start_line": 13,
+      "end_line": 24,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_views_upcoming_view_add_days",
+      "name": "addDays",
+      "file_path": "src/components/views/UpcomingView.jsx",
+      "start_line": 26,
+      "end_line": 30,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_views_upcoming_view_is_same_day",
+      "name": "isSameDay",
+      "file_path": "src/components/views/UpcomingView.jsx",
+      "start_line": 32,
+      "end_line": 36,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_views_upcoming_view_parse_local_date",
+      "name": "parseLocalDate",
+      "file_path": "src/components/views/UpcomingView.jsx",
+      "start_line": 38,
+      "end_line": 42,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_views_upcoming_view_minutes_from_midnight",
+      "name": "minutesFromMidnight",
+      "file_path": "src/components/views/UpcomingView.jsx",
+      "start_line": 44,
+      "end_line": 48,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_views_upcoming_view_task_color",
+      "name": "taskColor",
+      "file_path": "src/components/views/UpcomingView.jsx",
+      "start_line": 55,
+      "end_line": 55,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_components_views_upcoming_view_upcoming_view",
+      "name": "UpcomingView",
+      "file_path": "src/components/views/UpcomingView.jsx",
+      "start_line": 57,
+      "end_line": 301,
+      "calls": [
+        "fn_src_components_views_upcoming_view_start_of_week",
+        "fn_src_components_views_upcoming_view_add_days",
+        "fn_src_components_views_upcoming_view_is_same_day",
+        "fn_src_components_views_upcoming_view_parse_local_date",
+        "fn_src_components_views_upcoming_view_task_color",
+        "fn_src_components_common_add_task_inline_add_task_inline",
+        "fn_src_components_views_upcoming_view_minutes_from_midnight"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_views_upcoming_view_upcoming_view_prev_week",
+      "name": "UpcomingView.prevWeek",
+      "file_path": "src/components/views/UpcomingView.jsx",
+      "start_line": 127,
+      "end_line": 127,
+      "calls": [
+        "fn_src_components_views_upcoming_view_add_days"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_views_upcoming_view_upcoming_view_next_week",
+      "name": "UpcomingView.nextWeek",
+      "file_path": "src/components/views/UpcomingView.jsx",
+      "start_line": 128,
+      "end_line": 128,
+      "calls": [
+        "fn_src_components_views_upcoming_view_add_days"
+      ]
+    },
+    {
+      "node_id": "fn_src_components_views_upcoming_view_upcoming_view_go_today",
+      "name": "UpcomingView.goToday",
+      "file_path": "src/components/views/UpcomingView.jsx",
+      "start_line": 129,
+      "end_line": 129,
+      "calls": [
+        "fn_src_components_views_upcoming_view_start_of_week"
+      ]
+    },
+    {
+      "node_id": "fn_src_data_settings_data_merge_client_settings",
+      "name": "mergeClientSettings",
+      "file_path": "src/data/settingsData.js",
+      "start_line": 48,
+      "end_line": 55,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_data_settings_data_apply_theme_mode",
+      "name": "applyThemeMode",
+      "file_path": "src/data/settingsData.js",
+      "start_line": 57,
+      "end_line": 67,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_hooks_use_folders_use_folders",
+      "name": "useFolders",
+      "file_path": "src/hooks/useFolders.js",
+      "start_line": 4,
+      "end_line": 43,
+      "calls": [
+        "fn_src_hooks_use_folders_use_folders_reload"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_folders_use_folders_reload",
+      "name": "useFolders.reload",
+      "file_path": "src/hooks/useFolders.js",
+      "start_line": 9,
+      "end_line": 21,
+      "calls": [
+        "fn_src_api_client_api_get"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_folders_use_folders_add_folder",
+      "name": "useFolders.addFolder",
+      "file_path": "src/hooks/useFolders.js",
+      "start_line": 25,
+      "end_line": 29,
+      "calls": [
+        "fn_src_api_client_api_post"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_folders_use_folders_update_folder",
+      "name": "useFolders.updateFolder",
+      "file_path": "src/hooks/useFolders.js",
+      "start_line": 31,
+      "end_line": 35,
+      "calls": [
+        "fn_src_api_client_api_patch"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_folders_use_folders_delete_folder",
+      "name": "useFolders.deleteFolder",
+      "file_path": "src/hooks/useFolders.js",
+      "start_line": 37,
+      "end_line": 40,
+      "calls": [
+        "fn_src_api_client_api_delete"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_projects_use_projects",
+      "name": "useProjects",
+      "file_path": "src/hooks/useProjects.js",
+      "start_line": 4,
+      "end_line": 45,
+      "calls": [
+        "fn_src_hooks_use_projects_use_projects_reload"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_projects_use_projects_reload",
+      "name": "useProjects.reload",
+      "file_path": "src/hooks/useProjects.js",
+      "start_line": 9,
+      "end_line": 21,
+      "calls": [
+        "fn_src_api_client_api_get"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_projects_use_projects_add_project",
+      "name": "useProjects.addProject",
+      "file_path": "src/hooks/useProjects.js",
+      "start_line": 27,
+      "end_line": 31,
+      "calls": [
+        "fn_src_api_client_api_post"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_projects_use_projects_update_project",
+      "name": "useProjects.updateProject",
+      "file_path": "src/hooks/useProjects.js",
+      "start_line": 33,
+      "end_line": 37,
+      "calls": [
+        "fn_src_api_client_api_patch"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_projects_use_projects_delete_project",
+      "name": "useProjects.deleteProject",
+      "file_path": "src/hooks/useProjects.js",
+      "start_line": 39,
+      "end_line": 42,
+      "calls": [
+        "fn_src_api_client_api_delete"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_settings_use_settings",
+      "name": "useSettings",
+      "file_path": "src/hooks/useSettings.js",
+      "start_line": 5,
+      "end_line": 97,
+      "calls": [
+        "fn_src_data_settings_data_merge_client_settings",
+        "fn_src_hooks_use_settings_use_settings_reload"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_settings_use_settings_reload",
+      "name": "useSettings.reload",
+      "file_path": "src/hooks/useSettings.js",
+      "start_line": 12,
+      "end_line": 26,
+      "calls": [
+        "fn_src_api_client_api_get",
+        "fn_src_data_settings_data_merge_client_settings",
+        "fn_src_data_settings_data_apply_theme_mode"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_settings_use_settings_save_settings",
+      "name": "useSettings.saveSettings",
+      "file_path": "src/hooks/useSettings.js",
+      "start_line": 32,
+      "end_line": 47,
+      "calls": [
+        "fn_src_api_client_api_patch",
+        "fn_src_data_settings_data_merge_client_settings",
+        "fn_src_data_settings_data_apply_theme_mode"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_settings_use_settings_save_account",
+      "name": "useSettings.saveAccount",
+      "file_path": "src/hooks/useSettings.js",
+      "start_line": 49,
+      "end_line": 64,
+      "calls": [
+        "fn_src_api_client_api_patch",
+        "fn_src_api_client_save_auth"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_settings_use_settings_export_backup",
+      "name": "useSettings.exportBackup",
+      "file_path": "src/hooks/useSettings.js",
+      "start_line": 66,
+      "end_line": 82,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_hooks_use_tasks_use_tasks",
+      "name": "useTasks",
+      "file_path": "src/hooks/useTasks.js",
+      "start_line": 4,
+      "end_line": 51,
+      "calls": [
+        "fn_src_hooks_use_tasks_use_tasks_reload"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_tasks_use_tasks_reload",
+      "name": "useTasks.reload",
+      "file_path": "src/hooks/useTasks.js",
+      "start_line": 10,
+      "end_line": 22,
+      "calls": [
+        "fn_src_api_client_api_get"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_tasks_use_tasks_add_task",
+      "name": "useTasks.addTask",
+      "file_path": "src/hooks/useTasks.js",
+      "start_line": 28,
+      "end_line": 32,
+      "calls": [
+        "fn_src_api_client_api_post"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_tasks_use_tasks_toggle_task",
+      "name": "useTasks.toggleTask",
+      "file_path": "src/hooks/useTasks.js",
+      "start_line": 34,
+      "end_line": 37,
+      "calls": [
+        "fn_src_api_client_api_patch"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_tasks_use_tasks_update_task",
+      "name": "useTasks.updateTask",
+      "file_path": "src/hooks/useTasks.js",
+      "start_line": 39,
+      "end_line": 43,
+      "calls": [
+        "fn_src_api_client_api_patch"
+      ]
+    },
+    {
+      "node_id": "fn_src_hooks_use_tasks_use_tasks_delete_task",
+      "name": "useTasks.deleteTask",
+      "file_path": "src/hooks/useTasks.js",
+      "start_line": 45,
+      "end_line": 48,
+      "calls": [
+        "fn_src_api_client_api_delete"
+      ]
+    },
+    {
+      "node_id": "fn_src_utils_dates_pad2",
+      "name": "pad2",
+      "file_path": "src/utils/dates.js",
+      "start_line": 1,
+      "end_line": 3,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_utils_dates_to_date_key",
+      "name": "toDateKey",
+      "file_path": "src/utils/dates.js",
+      "start_line": 5,
+      "end_line": 17,
+      "calls": [
+        "fn_src_utils_dates_pad2"
+      ]
+    },
+    {
+      "node_id": "fn_src_utils_dates_today_key",
+      "name": "todayKey",
+      "file_path": "src/utils/dates.js",
+      "start_line": 19,
+      "end_line": 22,
+      "calls": [
+        "fn_src_utils_dates_pad2"
+      ]
+    },
+    {
+      "node_id": "fn_src_utils_dates_date_from_key",
+      "name": "dateFromKey",
+      "file_path": "src/utils/dates.js",
+      "start_line": 24,
+      "end_line": 29,
+      "calls": []
+    },
+    {
+      "node_id": "fn_src_utils_dates_is_today",
+      "name": "isToday",
+      "file_path": "src/utils/dates.js",
+      "start_line": 31,
+      "end_line": 35,
+      "calls": [
+        "fn_src_utils_dates_to_date_key",
+        "fn_src_utils_dates_today_key"
+      ]
+    },
+    {
+      "node_id": "fn_src_utils_dates_is_future_date",
+      "name": "isFutureDate",
+      "file_path": "src/utils/dates.js",
+      "start_line": 37,
+      "end_line": 41,
+      "calls": [
+        "fn_src_utils_dates_to_date_key",
+        "fn_src_utils_dates_today_key"
+      ]
+    },
+    {
+      "node_id": "fn_src_utils_dates_is_past_date",
+      "name": "isPastDate",
+      "file_path": "src/utils/dates.js",
+      "start_line": 43,
+      "end_line": 47,
+      "calls": [
+        "fn_src_utils_dates_to_date_key",
+        "fn_src_utils_dates_today_key"
+      ]
+    },
+    {
+      "node_id": "fn_src_utils_dates_format_date",
+      "name": "formatDate",
+      "file_path": "src/utils/dates.js",
+      "start_line": 49,
+      "end_line": 67,
+      "calls": [
+        "fn_src_utils_dates_to_date_key",
+        "fn_src_utils_dates_date_from_key",
+        "fn_src_utils_dates_is_today"
+      ]
+    },
+    {
+      "node_id": "fn_src_utils_dates_group_tasks_by_date",
+      "name": "groupTasksByDate",
+      "file_path": "src/utils/dates.js",
+      "start_line": 69,
+      "end_line": 84,
+      "calls": [
+        "fn_src_utils_dates_to_date_key"
+      ]
+    }
+  ],
+  "documents": [
+    {
+      "doc_id": "doc_overview",
+      "title": "Kiến trúc tổng quan hệ thống TodoAppCloud",
+      "path": "overview.md",
+      "specs": [
+        {
+          "key": "Tổng quan hệ thống",
+          "value": "TodoAppCloud là ứng dụng quản lý công việc (Task Management) toàn diện, hỗ trợ người dùng tổ chức dự án, thư mục và công việc với giao diện hiện đại, đồng bộ hóa dữ liệu thời gian thực giữa client và server."
+        },
+        {
+          "key": "Ngôn ngữ & Công nghệ",
+          "value": "Hệ thống sử dụng JavaScript làm ngôn ngữ chủ đạo, với backend xây dựng trên Express và Mongoose (MongoDB), frontend phát triển bằng React và Vite."
+        },
+        {
+          "key": "Các phân hệ / Module chính",
+          "value": "Hệ thống bao gồm các module cốt lõi: `doc_server` (entry point), `doc_feature_auth` (xác thực), `doc_feature_task` (quản lý công việc), `doc_feature_project` (quản lý dự án), `doc_feature_folder` (quản lý thư mục), `doc_feature_board` (Kanban view), `doc_feature_calendar` (lịch), và `doc_feature_setting` (cấu hình)."
+        },
+        {
+          "key": "Luồng tương tác liên Module",
+          "value": "Module `doc_feature_task` đóng vai trò trung tâm, tương tác chặt chẽ với `doc_feature_auth` để xác thực, `doc_feature_board` để hiển thị Kanban, và `doc_feature_calendar` để quản lý thời gian. Các module quản lý tài nguyên (`project`, `folder`, `setting`) đều phụ thuộc vào `doc_feature_auth` để đảm bảo tính bảo mật."
+        },
+        {
+          "key": "Điểm vào & Luồng dữ liệu chính",
+          "value": "Điểm khởi chạy là `server/index.js` (`fn_server_index_start_server`). Dữ liệu luân chuyển từ client thông qua các API endpoint được bảo vệ bởi `fn_server_middleware_auth_require_auth`, sau đó được xử lý bởi các controller tương ứng và lưu trữ vào MongoDB."
+        }
+      ],
+      "markdown": "## Tổng quan\nTodoAppCloud là một ứng dụng quản lý công việc đám mây được thiết kế để tối ưu hóa năng suất cá nhân và nhóm. Hệ thống cung cấp các công cụ mạnh mẽ để quản lý dự án, thư mục và công việc với giao diện người dùng trực quan.\n\n## Kiến trúc phân hệ\n- **Backend**: Sử dụng Express để định tuyến API và Mongoose để tương tác với MongoDB. Các module như `doc_feature_auth` đảm bảo tính bảo mật thông qua JWT.\n- **Frontend**: Sử dụng React với các custom hook (ví dụ: `useProjects`, `useFolders`, `useTasks`) để quản lý trạng thái cục bộ và đồng bộ dữ liệu với server.\n- **UI/UX**: Tích hợp các hiệu ứng hoạt họa mượt mà tại `doc_feature_home` và các view chuyên biệt như `doc_feature_board` (Kanban) và `doc_feature_calendar`.\n\n## Luồng tương tác chính\nNgười dùng thực hiện xác thực thông qua `doc_feature_auth`. Sau khi đăng nhập, các yêu cầu CRUD đối với công việc, dự án hoặc thư mục sẽ được gửi tới các route tương ứng. Module `doc_feature_task` đóng vai trò điều phối chính, kết nối dữ liệu từ các module khác để hiển thị trên các view như Board hoặc Calendar.",
+      "mermaid_diagram": "flowchart LR\nS[Server] --> A[Auth]\nS --> T[Task]\nS --> P[Project]\nS --> F[Folder]\nT --> A\nT --> B[Board]\nT --> C[Calendar]\nP --> A\nF --> A\nC --> T\nC --> B\nB --> T",
+      "source_node_ids": [
+        "fn_server_index_get_api_health",
+        "fn_server_index_start_server",
+        "fn_server_middleware_auth_require_auth",
+        "fn_server_models_user_user_schema_compare_password",
+        "fn_server_routes_auth_ensure_database_ready",
+        "fn_server_routes_auth_sign_token",
+        "fn_server_routes_auth_post_login",
+        "fn_server_routes_auth_post_register",
+        "fn_src_components_landing_home_page_animated_words",
+        "fn_src_components_landing_home_page_logo",
+        "fn_src_components_landing_home_page_stars",
+        "fn_src_components_landing_home_page_home_page",
+        "fn_server_routes_projects_delete_id",
+        "fn_server_routes_projects_get",
+        "fn_server_routes_projects_normalize_shared_with",
+        "fn_server_routes_projects_patch_id",
+        "fn_server_routes_projects_post",
+        "fn_src_components_modals_project_modal_project_modal_handle_submit",
+        "fn_src_components_modals_project_modal_project_modal",
+        "fn_src_hooks_use_projects_use_projects_add_project",
+        "fn_src_hooks_use_projects_use_projects_delete_project",
+        "fn_src_hooks_use_projects_use_projects_reload",
+        "fn_src_hooks_use_projects_use_projects",
+        "fn_src_hooks_use_projects_use_projects_update_project",
+        "fn_server_routes_folders_delete_id",
+        "fn_server_routes_folders_get",
+        "fn_server_routes_folders_patch_id",
+        "fn_server_routes_folders_post",
+        "fn_src_components_modals_folder_modal_folder_modal_handle_submit",
+        "fn_src_components_modals_folder_modal_folder_modal"
+      ]
+    },
+    {
+      "doc_id": "doc_server",
+      "title": "Tài liệu kỹ thuật module Server (server/index.js)",
+      "path": "modules/server.md",
+      "specs": [
+        {
+          "key": "Mục đích & Vai trò",
+          "value": "Module server/index.js đóng vai trò là điểm vào (entry point) chính của ứng dụng backend, quản lý việc khởi tạo HTTP server, cấu hình cổng lắng nghe và thiết lập kết nối cơ sở dữ liệu MongoDB thông qua thư viện Mongoose."
+        },
+        {
+          "key": "Giao diện & Tham số (Inputs/Outputs)",
+          "value": "Cung cấp endpoint HTTP `GET /api/health` trả về định dạng JSON gồm trạng thái hoạt động `{ ok: true, mongoState: number }`. Hàm `startServer()` không nhận tham số đầu vào và vận hành dựa trên các biến môi trường như **PORT** và **MONGODB_URI**."
+        },
+        {
+          "key": "Đặc tả chi tiết từng hàm",
+          "value": "Hàm `fn_server_index_get_api_health` xử lý request kiểm tra sức khỏe hệ thống bằng cách gọi **res.json()** trả về trạng thái kết nối **mongoose.connection.readyState**. Hàm `startServer` (`fn_server_index_start_server`) thực hiện lắng nghe cổng mạng bằng **app.listen()** và kết nối bất đồng bộ đến MongoDB nếu cấu hình **MONGODB_URI** hợp lệ."
+        },
+        {
+          "key": "Luồng gọi hàm & Phụ thuộc chéo",
+          "value": "Module phụ thuộc vào **express** app, thư viện ODM **mongoose**, biến môi trường **process.env.MONGODB_URI**, **PORT**, và cờ điều kiện **serveFrontend** để xác định chế độ chạy của server."
+        },
+        {
+          "key": "Kiểm tra hợp lệ & Xử lý lỗi",
+          "value": "Kiểm tra sự tồn tại của biến môi trường **MONGODB_URI** trước khi kết nối DB; bọc lệnh **mongoose.connect()** trong khối try-catch để bắt ngoại lệ kết nối thất bại và ghi log lỗi qua `console.error` mà không làm sập ứng dụng."
+        }
+      ],
+      "markdown": "## Tổng quan module\nTệp `server/index.js` là phân hệ quản lý máy chủ chính của ứng dụng, chịu trách nhiệm khởi động HTTP server cũng như thiết lập kết nối cơ sở dữ liệu MongoDB.\n\n## Chi tiết các hàm thực thi\n\n### 1. `GET /api/health` (`fn_server_index_get_api_health`)\n- **Đường dẫn**: `/api/health`\n- **Phương thức**: `GET`\n- **Mô tả**: Endpoint công khai dùng để kiểm tra trạng thái hoạt động của server và trạng thái kết nối của cơ sở dữ liệu MongoDB.\n- **Phản hồi**: Trả về một đối tượng JSON chứa `ok: true` và **mongoState** phản ánh giá trị **mongoose.connection.readyState** hiện tại.\n\n### 2. `startServer` (`fn_server_index_start_server`)\n- **Mô tả**: Hàm bất đồng bộ khởi chạy toàn bộ dịch vụ backend.\n- **Luồng xử lý**:\n  1. Gọi `app.listen(PORT, \"0.0.0.0\")` để mở cổng mạng cho ứng dụng.\n  2. Kiểm tra biến môi trường **MONGODB_URI**. Nếu chưa được thiết lập, hệ thống in cảnh báo **console.warn** và tiếp tục chạy ở chế độ không có cơ sở dữ liệu.\n  3. Nếu **MONGODB_URI** tồn tại, thực thi `await mongoose.connect(MONGODB_URI)` để kết nối cơ sở dữ liệu.\n  4. Xử lý ngoại lệ kết nối qua khối `try-catch` và ghi log lỗi chi tiết qua `console.error` nếu có lỗi xảy ra.",
+      "mermaid_diagram": "flowchart TD\n    A[\"Khởi chạy startServer()\"] --> B[\"Bắt đầu HTTP server app.listen(PORT)\"]\n    B --> C{\"Kiểm tra MONGODB_URI\"}\n    C -- \"Không tồn tại\" --> D[\"Cảnh báo console.warn và kết thúc\"]\n    C -- \"Tồn tại\" --> E[\"Thực hiện mongoose.connect(MONGODB_URI)\"]\n    E -- \"Thành công\" --> F[\"Log: MongoDB connected\"]\n    E -- \"Thất bại\" --> G[\"Bắt lỗi, log console.error\"]\n    \n    H[\"Client request GET /api/health\"] --> I[\"Endpoint trả về JSON\"]\n    I --> J[\"{ ok: true, mongoState: mongoose.connection.readyState }\"]",
+      "source_node_ids": [
+        "fn_server_index_get_api_health",
+        "fn_server_index_start_server"
+      ]
+    },
+    {
+      "doc_id": "doc_feature_auth",
+      "title": "Tài liệu Kỹ thuật Module Auth (Xác thực & Ủy quyền)",
+      "path": "modules/feature_auth.md",
+      "specs": [
+        {
+          "key": "Mục đích & Vai trò",
+          "value": "Cung cấp hệ thống đăng ký tài khoản mới, đăng nhập xác thực thông tin người dùng dựa trên JWT (JSON Web Token), và middleware bảo vệ các tuyến đường (routes) yêu cầu quyền truy cập."
+        },
+        {
+          "key": "Giao diện & Tham số (Inputs/Outputs)",
+          "value": "Các endpoint bao gồm `POST /register` (nhận **fullName**/**name**, **gmail**/**email**, **password**, **confirmPassword**, trả về HTTP 201 với **token** và **user**), `POST /login` (nhận **gmail**/**email**, **password**, trả về HTTP 200 với **token** và **user**), cùng middleware `requireAuth` xác thực HTTP Header `Authorization: Bearer <token>`."
+        },
+        {
+          "key": "Đặc tả chi tiết từng hàm",
+          "value": "Các hàm trong module gồm `ensureDatabaseReady` kiểm tra trạng thái kết nối Mongoose, `signToken` tạo JWT 7 ngày, `POST /register` kiểm tra ràng buộc & tạo user mới, `POST /login` xác thực mật khẩu qua bcrypt, và `requireAuth` giải mã token gán **req.user**."
+        },
+        {
+          "key": "Luồng gọi hàm & Phụ thuộc chéo",
+          "value": "`POST /login` và `POST /register` gọi `ensureDatabaseReady` và `signToken`, đồng thời tương tác với `User` model qua **User.findOne**, **User.create**, và `userSchema.comparePassword`. `requireAuth` độc lập sử dụng **jsonwebtoken** để xác thực."
+        },
+        {
+          "key": "Kiểm tra hợp lệ & Xử lý lỗi",
+          "value": "Kiểm tra kết nối database trả về HTTP 503 khi mất kết nối; validate thiếu trường trả về HTTP 400; xung đột email trả về HTTP 409; thông tin xác thực sai trả về HTTP 401; lỗi hệ thống chung trả về HTTP 500."
+        }
+      ],
+      "markdown": "## Tổng quan Module Auth\n\nModule `Auth` đóng vai trò cốt lõi trong việc quản lý danh tính và bảo mật phiên làm việc của người dùng ứng dụng. Module này bao gồm các thành phần chính:\n- **Middleware xác thực (`server/middleware/auth.js`)**: Cung cấp hàm `requireAuth` để bảo vệ các API riêng tư.\n- **Mô hình dữ liệu (`server/models/User.js`)**: Định nghĩa schema người dùng và phương thức `userSchema.comparePassword` so sánh mật khẩu mã hóa.\n- **Tuyến đường xác thực (`server/routes/auth.js`)**: Chứa các endpoint `POST /register`, `POST /login`, cùng các hàm hỗ trợ `ensureDatabaseReady` và `signToken`.\n\n---\n\n## Chi tiết các Thành phần & Hàm\n\n### 1. Middleware Xác thực (`server/middleware/auth.js`)\n- **`requireAuth(req, res, next)`**: (`node_id`: `fn_server_middleware_auth_require_auth`)\n  - Kiểm tra tiêu đề HTTP **Authorization** có bắt đầu bằng tiền tố **Bearer** hay không.\n  - Nếu thiếu hoặc không hợp lệ, phản hồi mã lỗi `401 Unauthorized` với thông báo `Authorization token required`.\n  - Trích xuất chuỗi token, sử dụng `jwt.verify(token, JWT_SECRET)` để giải mã.\n  - Nếu hợp lệ, gán thông tin `req.user = { id: payload.userId }` và gọi **next()** để chuyển tiếp request. Nếu token lỗi/hết hạn, trả về mã lỗi `401 Unauthorized` với thông báo `Invalid or expired token`.\n\n### 2. Mô hình Người dùng (`server/models/User.js`)\n- **`userSchema.comparePassword(candidate)`**: (`node_id`: `fn_server_models_user_user_schema_compare_password`)\n  - Phương thức instance giúp so sánh mật khẩu dạng văn bản thô **candidate** do người dùng nhập vào với mật khẩu đã băm (**this.password**) lưu trong database bằng thư viện **bcrypt.compare**.\n\n### 3. Tuyến đường và Tiện ích Xác thực (`server/routes/auth.js`)\n- **`signToken(userId)`**: (`node_id`: `fn_server_routes_auth_sign_token`)\n  - Tạo mã JWT chứa payload `{ userId }` với khóa bí mật **JWT_SECRET** và thời hạn hiệu lực là `7 ngày` (`expiresIn: '7d'`).\n- **`ensureDatabaseReady(res)`**: (`node_id`: `fn_server_routes_auth_ensure_database_ready`)\n  - Kiểm tra trạng thái kết nối Mongoose (`mongoose.connection.readyState === 1`).\n  - Nếu database chưa sẵn sàng, phản hồi ngay mã lỗi `503 Service Unavailable` và trả về `false`, ngược lại trả về `true`.\n- **`POST /register`**: (`node_id`: `fn_server_routes_auth_post_register`)\n  - Gọi `ensureDatabaseReady(res)` để kiểm tra kết nối CSDL.\n  - Lấy thông tin đầu vào (**fullName**/**name**, **gmail**/**email**, **password**, **confirmPassword**).\n  - Kiểm tra tính hợp lệ: các trường bắt buộc không được để trống (`400 Bad Request`), và **confirmPassword** phải khớp với **password** nếu được cung cấp.\n  - Chuẩn hóa email (**toLowerCase().trim()**) và kiểm tra sự tồn tại trong CSDL qua **User.findOne**. Nếu email đã được sử dụng, trả về lỗi `409 Conflict` (`Gmail already in use. Please log in.`).\n  - Tạo bản ghi người dùng mới qua **User.create**, tạo token qua `signToken`, và trả về kết quả thành công với mã `201 Created` kèm theo **token** và thông tin **user**.\n- **`POST /login`**: (`node_id`: `fn_server_routes_auth_post_login`)\n  - Gọi `ensureDatabaseReady(res)` kiểm tra kết nối CSDL.\n  - Nhận và validate **gmail**/**email** cùng **password** từ request body (`400 Bad Request` nếu thiếu).\n  - Tìm kiếm người dùng theo email đã chuẩn hóa qua **User.findOne**. Nếu không tìm thấy, trả về lỗi `401 Unauthorized` (`Invalid gmail or password`).\n  - Gọi `user.comparePassword(password)` để xác thực mật khẩu. Nếu không hợp lệ, trả về lỗi `401 Unauthorized`.\n  - Tạo token bằng `signToken` và trả về phản hồi thành công kèm theo **token** và **user**.\n\n---\n\n## Xử lý Ngoại lệ\nCác khối lệnh `try...catch` trong các endpoint đăng ký và đăng nhập đều bắt mọi ngoại lệ phát sinh trong quá trình thực thi và phản hồi mã lỗi `500 Internal Server Error` kèm theo thông điệp lỗi chi tiết.",
+      "mermaid_diagram": "sequenceDiagram\n    autonumber\n    participant Client\n    participant Router as \"Auth Routes\"\n    participant DB as \"MongoDB / User\"\n    participant Middleware as \"Auth Middleware\"\n\n    Note over Client, Router: Đăng ký tài khoản (POST /register)\n    Client->>Router: POST /register (fullName, gmail, password)\n    Router->>Router: ensureDatabaseReady()\n    alt Database không kết nối\n        Router-->>Client: HTTP 503 (Database not connected)\n    end\n    Router->>Router: Validate đầu vào & confirmPassword\n    Router->>DB: User.findOne(normalizedEmail)\n    alt Email đã tồn tại\n        DB-->>Router: existing user\n        Router-->>Client: HTTP 409 (Gmail already in use)\n    end\n    Router->>DB: User.create(...)\n    DB-->>Router: saved user instance\n    Router->>Router: signToken(user._id)\n    Router-->>Client: HTTP 201 ({ token, user })\n\n    Note over Client, Router: Đăng nhập (POST /login)\n    Client->>Router: POST /login (gmail, password)\n    Router->>Router: ensureDatabaseReady()\n    Router->>DB: User.findOne(email)\n    alt Không tìm thấy user hoặc sai mật khẩu\n        DB-->>Router: null / invalid\n        Router-->>Client: HTTP 401 (Invalid gmail or password)\n    end\n    Router->>DB: user.comparePassword(password)\n    DB-->>Router: boolean valid\n    Router->>Router: signToken(user._id)\n    Router-->>Client: HTTP 200 ({ token, user })\n\n    Note over Client, Middleware: Xác thực yêu cầu bảo vệ (requireAuth)\n    Client->>Middleware: Gửi request kèm Header \"Authorization: Bearer <token>\"\n    Middleware->>Middleware: jwt.verify(token, JWT_SECRET)\n    alt Token không hợp lệ hoặc hết hạn\n        Middleware-->>Client: HTTP 401 (Invalid or expired token)\n    end\n    Middleware->>Client: Gán req.user = { id: payload.userId } và next()",
+      "source_node_ids": [
+        "fn_server_middleware_auth_require_auth",
+        "fn_server_models_user_user_schema_compare_password",
+        "fn_server_routes_auth_ensure_database_ready",
+        "fn_server_routes_auth_sign_token",
+        "fn_server_routes_auth_post_login",
+        "fn_server_routes_auth_post_register"
+      ]
+    },
+    {
+      "doc_id": "doc_feature_home",
+      "title": "Tài liệu Kỹ thuật Feature: Home (HomePage & Dữ liệu Landing)",
+      "path": "modules/feature_home.md",
+      "specs": [
+        {
+          "key": "Mục đích & Vai trò",
+          "value": "Cung cấp giao diện trang chủ (Landing Page) hiện đại, trực quan cho ứng dụng TaskFlow với các hiệu ứng hoạt họa mượt mà (Luxury Loader, Parallax, Scroll Reveal) và cấu trúc hiển thị thông tin đa dạng từ tính năng, quy trình đến đánh giá khách hàng."
+        },
+        {
+          "key": "Giao diện & Tham số (Inputs/Outputs)",
+          "value": "Thành phần `HomePage` nhận vào các props **onLogin** (hàm xử lý khi bấm đăng nhập) và **onStartForFree** (hàm xử lý khi bấm bắt đầu miễn phí). Không trả về giá trị trực tiếp ngoài việc render cấu trúc JSX."
+        },
+        {
+          "key": "Đặc tả chi tiết từng hàm",
+          "value": "Bao gồm `Logo` (hiển thị thương hiệu TaskFlow), `Stars` (render số lượng sao đánh giá), `AnimatedWords` (chia nhỏ văn bản để tạo hiệu ứng chữ xuất hiện tuần tự), và `HomePage` (quản lý trạng thái scroll, loaded, hiệu ứng observer, parallax và toàn bộ các section giao diện)."
+        },
+        {
+          "key": "Luồng gọi hàm & Phụ thuộc chéo",
+          "value": "`HomePage` gọi trực tiếp các component con `Logo`, `Stars`, `AnimatedWords`. Sử dụng React hooks (**useState**, **useEffect**, **useRef**), kết hợp IntersectionObserver API và requestAnimationFrame để tối ưu hiệu năng scroll."
+        },
+        {
+          "key": "Kiểm tra hợp lệ & Xử lý lỗi",
+          "value": "Kiểm tra sự tồn tại của **stageRef** trước khi áp dụng phép biến đổi **transform**. Quản lý dọn dẹp bộ nhớ (cleanup) cho **setTimeout**, **IntersectionObserver**, và `scroll event listener` khi component unmount."
+        }
+      ],
+      "markdown": "## Tổng quan Module Home\n\nModule Home (`src/components/landing/HomePage.jsx`) chịu trách nhiệm xây dựng toàn bộ trải nghiệm trang chủ (Landing Page) cho nền tảng quản lý công việc TaskFlow. Trang chủ được thiết kế theo phong cách hiện đại với hiệu ứng thị giác cao cấp gồm loader sang trọng, hiệu ứng chữ động, hiệu ứng nổi khối (parallax) theo thời gian thực và cuộn mượt mà.\n\n## Chi tiết các thành phần\n\n### 1. `Logo`\n- **Mô tả**: Component hiển thị biểu tượng thương hiệu và tên ứng dụng **TaskFlow** với các lớp style tùy chỉnh (**hpx-logo**, **hpx-logo-mark**, **hpx-logo-word**).\n\n### 2. `Stars`\n- **Tham số**: **count** (mặc định `5`).\n- **Mô tả**: Render chuỗi ký tự sao đánh giá **\"★\".repeat(count)** kèm theo thuộc tính **aria-label** hỗ trợ khả năng tiếp cận (accessibility).\n\n### 3. `AnimatedWords`\n- **Tham số**: **text**, **start** (mặc định `0`), `step` (mặc định `70`).\n- **Mô tả**: Chia nhỏ chuỗi văn bản theo khoảng trắng và bọc từng từ trong thẻ **span** với biến CSS tùy chỉnh **--wd** để tạo hiệu ứng chuyển động hoạt họa xuất hiện liên tiếp.\n\n### 4. `HomePage`\n- **State & Refs**: \n  - **scrolled**: Theo dõi trạng thái cuộn trang vượt ngưỡng 10px để tinh chỉnh giao diện header (hiệu ứng kính mờ **is-scrolled**).\n  - **loaded**: Trạng thái hiển thị màn hình chờ (Luxury Loader), tự động tắt sau 1100ms.\n  - **stageRef**: Tham chiếu đến khung giao diện trung tâm để thực hiện hiệu ứng parallax, xoay 3D nhẹ và phóng to khi người dùng cuộn trang.\n- **Hiệu ứng & Vòng đời (Hooks)**:\n  - **Loader Timer**: Sử dụng **setTimeout** 1100ms để chuyển **loaded** thành `true`.\n  - **Scroll Reveal**: Sử dụng **IntersectionObserver** với ngưỡng `threshold: 0.12` để thêm lớp **hpx-in** cho các phần tử mang thuộc tính **data-reveal** khi lọt vào tầm nhìn.\n  - **Parallax & Scroll Handler**: Lắng nghe sự kiện **scroll** trên cửa sổ trình duyệt thông qua **requestAnimationFrame**, cập nhật biến CSS **--sy**, đồng thời tính toán độ dịch chuyển **translateY**, **rotateX**, và **scale** của **stageRef**.\n\n## Luồng xử lý giao diện\n\nCác section chính được bố trí tuần tự trong `HomePage`:\n1. **Luxury Loader**: Màn hình chờ mở đầu trang.\n2. **Header**: Thanh điều hướng dạng kính mờ (glassmorphism) tích hợp nút `Đăng nhập` và `Bắt đầu miễn phí`.\n3. **Hero Section**: Tiêu đề chính sử dụng `AnimatedWords`, phụ đề và các khối nổi (floating cards) đi kèm hiệu ứng parallax.\n4. **Logos Marquee**: Khu vực hiển thị các đối tác / báo chí nhắc đến TaskFlow.\n5. **Features (Bento Grid)**: Lưới tính năng nổi bật.\n6. **Showcase & Workflow**: Giới thiệu chi tiết cách hoạt động và khả năng đồng bộ đa thiết bị.\n7. **Stats & Use Cases**: Các số liệu thống kê ấn tượng và phân khúc khách hàng (cá nhân, nhóm).\n8. **Testimonials & Footer**: Đánh giá từ người dùng và chân trang đa cột.",
+      "mermaid_diagram": "sequenceDiagram\n    participant User as \"Người dùng\"\n    participant HomePage as \"HomePage Component\"\n    participant Loader as \"Trạng thái Tải\"\n    participant Hero as \"Khu vực Hero & Parallax\"\n    participant Actions as \"Hành động (onLogin / onStartForFree)\"\n\n    User->>HomePage: \"Mở trang Landing Page (Home)\"\n    HomePage->>Loader: \"Hiển thị hiệu ứng luxury loader (1100ms)\"\n    Loader-->>HomePage: \"Ẩn loader (loaded = true)\"\n    HomePage->>Hero: \"Kích hoạt IntersectionObserver và scroll event listener\"\n    User->>Hero: \"Cuộn trang (Scroll)\"\n    Hero->>Hero: \"Cập nhật CSS variable --sy và scale/rotate stageRef\"\n    User->>Actions: \"Click nút Đăng nhập hoặc Bắt đầu miễn phí\"\n    Actions-->>User: \"Gọi hàm callback tương ứng\"",
+      "source_node_ids": [
+        "fn_src_components_landing_home_page_animated_words",
+        "fn_src_components_landing_home_page_logo",
+        "fn_src_components_landing_home_page_stars",
+        "fn_src_components_landing_home_page_home_page"
+      ]
+    },
+    {
+      "doc_id": "doc_feature_project",
+      "title": "Tài liệu kỹ thuật Module Dự án (Project Feature)",
+      "path": "modules/feature_project.md",
+      "specs": [
+        {
+          "key": "Mục đích & Vai trò",
+          "value": "Module quản lý vòng đời dự án (Project), bao gồm các thao tác CRUD trên server, quản lý state phía client thông qua hook `useProjects` và giao diện nhập liệu `ProjectModal`."
+        },
+        {
+          "key": "Giao diện & Tham số (Inputs/Outputs)",
+          "value": "API nhận request JSON (name, color, view, type, folderId, sharedWith). Các endpoint yêu cầu xác thực qua `requireAuth` và trả về mã HTTP 200/201/204 hoặc 404/500."
+        },
+        {
+          "key": "Đặc tả chi tiết từng hàm",
+          "value": "Backend: `GET /`, `POST /`, `PATCH /:id`, `DELETE /:id` và `normalizeSharedWith`. Frontend: `useProjects` (reload, add, update, delete) và `ProjectModal` (handleSubmit, handleClose, resetForm)."
+        },
+        {
+          "key": "Luồng gọi hàm & Phụ thuộc chéo",
+          "value": "Giao diện `ProjectModal` gọi **onAdd** (từ `useProjects`), hook gọi API client, router xử lý logic nghiệp vụ và tương tác với Mongoose model **Project**."
+        },
+        {
+          "key": "Kiểm tra hợp lệ & Xử lý lỗi",
+          "value": "Validate tên dự án không rỗng (**!name.trim()**), chuẩn hóa danh sách chia sẻ qua `normalizeSharedWith`, kiểm tra quyền sở hữu qua **userId** và bắt lỗi ngoại lệ trả về status 400/404/500."
+        }
+      ],
+      "markdown": "## Tổng quan Module Project\n\nModule **Project** cung cấp khả năng quản lý dự án cho người dùng, hỗ trợ phân loại (cá nhân/nhóm), tùy chỉnh giao diện hiển thị và chia sẻ dự án.\n\n## Cấu trúc Thành phần\n\n### 1. Backend Routes (`server/routes/projects.js`)\n- `GET /`: Truy vấn danh sách dự án của người dùng hiện tại, sắp xếp theo thời gian tạo.\n- `POST /`: Tạo dự án mới, chuẩn hóa danh sách **sharedWith** và gán mã màu mặc định.\n- `PATCH /:id`: Cập nhật thông tin dự án, bao gồm cả việc chuẩn hóa lại danh sách chia sẻ.\n- `DELETE /:id`: Xóa dự án và thực hiện cascading xóa toàn bộ các task liên quan.\n- `normalizeSharedWith`: Hàm tiện ích chuẩn hóa dữ liệu thành viên chia sẻ (email, role, status).\n\n### 2. Frontend Hook (`src/hooks/useProjects.js`)\n- `useProjects`: Hook quản lý state `projects` và các phương thức thao tác API.\n- `useProjects.reload`: Tự động tải danh sách dự án khi người dùng xác thực.\n- `useProjects.addProject`: Gửi yêu cầu tạo dự án và cập nhật state cục bộ.\n- `useProjects.updateProject`: Cập nhật dữ liệu dự án qua API.\n- `useProjects.deleteProject`: Xóa dự án và cập nhật state.\n\n### 3. Giao diện Modal (`src/components/modals/ProjectModal.jsx`)\n- `ProjectModal`: Component hiển thị form tạo dự án.\n- `ProjectModal.handleSubmit`: Validate tên dự án và gọi hàm **onAdd** từ hook.\n- `ProjectModal.handleClose`: Đóng modal và reset form về trạng thái ban đầu.",
+      "mermaid_diagram": "sequenceDiagram\n    autonumber\n    actor User as Người dùng\n    participant UI as ProjectModal\n    participant Hook as useProjects\n    participant API as Projects Router\n    participant DB as MongoDB\n\n    User->>UI: Nhập thông tin và bấm Thêm\n    UI->>UI: handleSubmit() validate tên\n    UI->>Hook: addProject(projectData)\n    Hook->>API: POST /projects\n    API->>API: normalizeSharedWith()\n    API->>DB: Project.create()\n    DB-->>API: Trả về document mới\n    API-->>Hook: 201 Created\n    Hook->>UI: Cập nhật state projects\n    UI->>UI: Đóng modal và reset form\n    UI-->>User: Hiển thị dự án mới",
+      "source_node_ids": [
+        "fn_server_routes_projects_delete_id",
+        "fn_server_routes_projects_get",
+        "fn_server_routes_projects_normalize_shared_with",
+        "fn_server_routes_projects_patch_id",
+        "fn_server_routes_projects_post",
+        "fn_src_components_modals_project_modal_project_modal_handle_submit",
+        "fn_src_components_modals_project_modal_project_modal",
+        "fn_src_hooks_use_projects_use_projects_add_project",
+        "fn_src_hooks_use_projects_use_projects_delete_project",
+        "fn_src_hooks_use_projects_use_projects_reload",
+        "fn_src_hooks_use_projects_use_projects",
+        "fn_src_hooks_use_projects_use_projects_update_project"
+      ]
+    },
+    {
+      "doc_id": "doc_feature_folder",
+      "title": "Tài liệu kỹ thuật: Quản lý Thư mục (Folder Management)",
+      "path": "modules/feature_folder.md",
+      "specs": [
+        {
+          "key": "Mục đích & Vai trò",
+          "value": "Cung cấp khả năng quản lý thư mục (CRUD) cho người dùng, bao gồm tạo, liệt kê, cập nhật và xóa thư mục để tổ chức dữ liệu dự án."
+        },
+        {
+          "key": "Giao diện & Tham số (Inputs/Outputs)",
+          "value": "Các endpoint API nhận **req.body** (name, type, isCollapsed) và trả về JSON hoặc mã trạng thái HTTP (201, 204, 404, 500). Hook `useFolders` trả về object chứa state (folders, loading, error) và các hàm thao tác."
+        },
+        {
+          "key": "Đặc tả chi tiết từng hàm",
+          "value": "Server: `POST /` tạo thư mục mới; `GET /` lấy danh sách thư mục theo **userId**; `PATCH /:id` cập nhật thuộc tính; `DELETE /:id` xóa thư mục và giải phóng các dự án liên quan. Client: `FolderModal` xử lý nhập liệu; `useFolders` quản lý state cục bộ và đồng bộ với API."
+        },
+        {
+          "key": "Luồng gọi hàm & Phụ thuộc chéo",
+          "value": "UI (`FolderModal`) gọi `useFolders.addFolder` -> `api.post` -> `server/routes/folders.js` (POST /) -> **Folder** model. Mọi request đều yêu cầu xác thực qua `requireAuth`."
+        },
+        {
+          "key": "Kiểm tra hợp lệ & Xử lý lỗi",
+          "value": "Server kiểm tra **name** không rỗng và tồn tại của thư mục trước khi cập nhật/xóa. Client kiểm tra **name** trước khi gửi request và hiển thị thông báo lỗi từ API."
+        }
+      ],
+      "markdown": "## Tổng quan\nModule quản lý thư mục cho phép người dùng tổ chức công việc thông qua các thư mục cá nhân hoặc nhóm. Hệ thống bao gồm các thành phần từ giao diện người dùng, hook quản lý state đến các route API phía server.\n\n## Các thành phần chính\n\n### 1. Server Routes (`server/routes/folders.js`)\n- `POST /`: Tạo thư mục mới. Kiểm tra **name** không được để trống.\n- `GET /`: Lấy danh sách thư mục của người dùng hiện tại, sắp xếp theo **createdAt**.\n- `PATCH /:id`: Cập nhật các trường **name**, **type**, **isCollapsed**.\n- `DELETE /:id`: Xóa thư mục và cập nhật các dự án liên quan (đặt **folderId** về `null`).\n\n### 2. Client Hooks (`src/hooks/useFolders.js`)\n- `useFolders`: Hook chính quản lý state `folders`, **loading**, **error**. Cung cấp các hàm `addFolder`, `updateFolder`, `deleteFolder` và `reload` để đồng bộ dữ liệu.\n\n### 3. UI Components (`src/components/modals/FolderModal.jsx`)\n- `FolderModal`: Modal cho phép người dùng nhập tên và chọn loại thư mục. Sử dụng **onAdd** (thông qua `useFolders.addFolder`) để gửi dữ liệu lên server.\n\n## Luồng xử lý\nKhi người dùng thêm thư mục mới:\n1. Người dùng nhập thông tin vào `FolderModal`.\n2. `handleSubmit` kiểm tra tính hợp lệ của **name**.\n3. Gọi **onAdd** (từ `useFolders`).\n4. `useFolders` gọi `api.post` tới server.\n5. Server lưu vào DB và trả về object thư mục mới.\n6. `useFolders` cập nhật state cục bộ để UI tự động render lại.",
+      "mermaid_diagram": "sequenceDiagram\n    participant UI as FolderModal\n    participant Hook as useFolders\n    participant API as API Client\n    participant Server as Folder Routes\n    participant DB as MongoDB\n\n    UI->>Hook: addFolder({name, type})\n    Hook->>API: POST /folders\n    API->>Server: Request POST /\n    Server->>DB: Folder.create(...)\n    DB-->>Server: Created Folder\n    Server-->>API: 201 Created\n    API-->>Hook: Folder Object\n    Hook-->>UI: Update State",
+      "source_node_ids": [
+        "fn_server_routes_folders_delete_id",
+        "fn_server_routes_folders_get",
+        "fn_server_routes_folders_patch_id",
+        "fn_server_routes_folders_post",
+        "fn_src_components_modals_folder_modal_folder_modal_handle_submit",
+        "fn_src_components_modals_folder_modal_folder_modal",
+        "fn_src_hooks_use_folders_use_folders_add_folder",
+        "fn_src_hooks_use_folders_use_folders_delete_folder",
+        "fn_src_hooks_use_folders_use_folders_reload",
+        "fn_src_hooks_use_folders_use_folders",
+        "fn_src_hooks_use_folders_use_folders_update_folder"
+      ]
+    },
+    {
+      "doc_id": "doc_feature_setting",
+      "title": "Tài liệu kỹ thuật: Hệ thống Cài đặt (Settings Feature)",
+      "path": "modules/feature_setting.md",
+      "specs": [
+        {
+          "key": "Mục đích & Vai trò",
+          "value": "Quản lý cấu hình người dùng (Settings) và thông tin tài khoản (Account). Hệ thống cho phép người dùng tùy chỉnh giao diện, thông báo, năng suất, và đồng bộ hóa dữ liệu giữa client và server."
+        },
+        {
+          "key": "Giao diện & Tham số (Inputs/Outputs)",
+          "value": "Các endpoint nhận request JSON qua `PATCH /` (cập nhật settings) và `PATCH /account` (cập nhật thông tin cá nhân/mật khẩu). Trả về đối tượng settings đã merge hoặc thông tin user sau khi xử lý."
+        },
+        {
+          "key": "Đặc tả chi tiết từng hàm",
+          "value": "`mergeSettings` (server) thực hiện deep merge giữa cài đặt mặc định và cài đặt lưu trữ. `SettingsModal` quản lý state cục bộ (draft) trước khi gửi lên server. `useSettings` hook đóng vai trò trung gian điều phối API và cập nhật state toàn cục."
+        },
+        {
+          "key": "Luồng gọi hàm & Phụ thuộc chéo",
+          "value": "Client (`SettingsModal`) -> Hook (`useSettings`) -> API Client (`api.patch`) -> Server (`routes/settings.js`). Server sử dụng `mergeSettings` để đảm bảo tính nhất quán của cấu hình."
+        },
+        {
+          "key": "Kiểm tra hợp lệ & Xử lý lỗi",
+          "value": "Server kiểm tra xác thực (`require_auth`), validate mật khẩu hiện tại khi đổi mật khẩu, và kiểm tra trùng lặp email. Client hiển thị thông báo lỗi từ API và xử lý trạng thái loading/saving."
+        }
+      ],
+      "markdown": "## Tổng quan\nTính năng Settings cho phép người dùng tùy chỉnh trải nghiệm cá nhân. Dữ liệu được đồng bộ hóa giữa client và server thông qua các API RESTful.\n\n## Các thành phần chính\n- **Server**: `server/routes/settings.js` xử lý logic nghiệp vụ phía server, bao gồm merge cài đặt và xác thực tài khoản.\n- **Client API**: `src/api/client.js` cung cấp các phương thức `api.get`, `api.patch` để giao tiếp với server.\n- **UI**: `SettingsModal.jsx` là giao diện chính, sử dụng state cục bộ (**draft**) để người dùng chỉnh sửa trước khi lưu.\n- **State Management**: `useSettings.js` quản lý state toàn cục và đồng bộ hóa với server.\n\n## Luồng xử lý cập nhật\n1. Người dùng thay đổi cài đặt trong `SettingsModal`.\n2. `SettingsModal` cập nhật state **draft** cục bộ.\n3. Khi nhấn \"Update\", `SettingsModal` gọi **onSave** (từ `useSettings`).\n4. `useSettings` gọi `api.patch` gửi dữ liệu lên server.\n5. Server thực hiện `mergeSettings` và lưu vào DB.\n6. Server trả về dữ liệu mới, `useSettings` cập nhật state toàn cục và áp dụng các thay đổi (như theme mode).",
+      "mermaid_diagram": "sequenceDiagram\n    participant U as User\n    participant UI as SettingsModal\n    participant Hook as useSettings\n    participant API as api.client\n    participant Srv as \"Server (Settings Routes)\"\n\n    U->>UI: Mở Modal / Thay đổi cài đặt\n    UI->>UI: Cập nhật state cục bộ (draft)\n    U->>UI: Nhấn \"Update\"\n    UI->>Hook: Gọi onSave(draft)\n    Hook->>API: api.patch(\"/settings\", { settings: draft })\n    API->>Srv: PATCH /\n    Srv->>Srv: mergeSettings(user.settings)\n    Srv->>Srv: Lưu vào DB\n    Srv-->>API: Trả về settings mới\n    API-->>Hook: Trả về dữ liệu\n    Hook->>Hook: Cập nhật state toàn cục (setSettings)\n    Hook->>Hook: applyThemeMode()\n    Hook-->>UI: Hoàn tất",
+      "source_node_ids": [
+        "fn_server_constants_default_settings_merge_settings",
+        "fn_server_routes_settings_get",
+        "fn_server_routes_settings_patch",
+        "fn_server_routes_settings_patch_account",
+        "fn_src_api_client_request",
+        "fn_src_components_modals_settings_modal_panel_general",
+        "fn_src_components_modals_settings_modal_settings_modal_render_panel",
+        "fn_src_components_modals_settings_modal_settings_modal",
+        "fn_src_hooks_use_settings_use_settings_reload",
+        "fn_src_hooks_use_settings_use_settings_save_settings"
+      ]
+    },
+    {
+      "doc_id": "doc_feature_calendar",
+      "title": "Tài liệu Kỹ thuật: Module Lịch và Quản lý Chia sẻ Dự án",
+      "path": "modules/feature_calendar.md",
+      "specs": [
+        {
+          "key": "Mục đích & Vai trò",
+          "value": "Cung cấp giao diện trực quan để quản lý công việc theo thời gian (CalendarView, UpcomingView) và quản lý quyền truy cập dự án (ShareProjectModal)."
+        },
+        {
+          "key": "Giao diện & Tham số (Inputs/Outputs)",
+          "value": "Các view nhận vào `tasks`, `projects`, **activeProject** và các hàm callback như **onToggle**, **onAdd**, **onDelete**. `ShareProjectModal` nhận **project** và **onUpdate** để đồng bộ dữ liệu."
+        },
+        {
+          "key": "Đặc tả chi tiết từng hàm",
+          "value": "`CalendarView` xử lý logic hiển thị lưới thời gian, sắp xếp công việc (thông minh/ưu tiên/giờ). `UpcomingView` nhóm công việc theo ngày. `ShareProjectModal` quản lý danh sách thành viên, validate email và cập nhật quyền (viewer/editor)."
+        },
+        {
+          "key": "Luồng gọi hàm & Phụ thuộc chéo",
+          "value": "`App.renderView` điều phối việc khởi tạo các view dựa trên **viewMode**. Các view gọi `handleAddTask` từ `App` để thêm công việc mới. `ShareProjectModal` gọi **onUpdate** để lưu thay đổi lên server."
+        },
+        {
+          "key": "Kiểm tra hợp lệ & Xử lý lỗi",
+          "value": "Sử dụng `isValidEmail` để kiểm tra định dạng email. Các thao tác bất đồng bộ (API) được bọc trong `try-catch` với trạng thái **saving** và **error** để hiển thị thông báo cho người dùng."
+        }
+      ],
+      "markdown": "## Tổng quan Module Lịch và Chia sẻ\n\nModule này bao gồm các thành phần giao diện chính để hiển thị công việc theo thời gian và quản lý cộng tác dự án.\n\n### 1. CalendarView (`src/components/views/CalendarView.jsx`)\n- **Chức năng**: Hiển thị công việc dưới dạng lưới tuần (Time Grid).\n- **Logic chính**:\n  - **useMemo** được sử dụng để tính toán **days** (dựa trên **weekStartsOn** và **showWeekends**).\n  - **sortTasks**: Sắp xếp công việc theo chiến lược \"Thông minh\" (thời gian trước, ưu tiên sau), \"Theo giờ\", hoặc \"Theo ưu tiên\".\n  - **allDayTasks** & **timedTasks**: Phân loại công việc dựa trên thuộc tính **dueTime**.\n- **Điều khiển**: Cung cấp các nút điều hướng tuần (prev/next) và bảng điều khiển (panel) để thay đổi cài đặt hiển thị ngay tại chỗ.\n\n### 2. UpcomingView (`src/components/views/UpcomingView.jsx`)\n- **Chức năng**: Hiển thị danh sách công việc sắp tới.\n- **Logic**: Tương tự `CalendarView` nhưng tập trung vào việc nhóm công việc theo ngày và hỗ trợ chuyển đổi giữa chế độ xem Tuần/Tháng.\n\n### 3. ShareProjectModal (`src/components/modals/ShareProjectModal.jsx`)\n- **Chức năng**: Quản lý danh sách thành viên được chia sẻ dự án.\n- **Các thao tác**:\n  - `addMember`: Validate email và thêm vào danh sách.\n  - `updateRole`: Thay đổi quyền (viewer/editor).\n  - `removeMember`: Xóa thành viên khỏi dự án.\n  - `copyLink`: Sao chép URL dự án vào clipboard.\n\n### 4. Tích hợp trong App\n- `App.renderView` là điểm trung tâm, nhận các cài đặt từ **settings.calendars** để truyền xuống các view, đảm bảo tính nhất quán về cấu hình (ví dụ: ngày bắt đầu tuần).",
+      "mermaid_diagram": "sequenceDiagram\n    participant App\n    participant CalendarView\n    participant UpcomingView\n    participant ShareProjectModal\n\n    App->>CalendarView: Render (tasks, settings)\n    CalendarView->>CalendarView: Calculate days, sort tasks\n    CalendarView->>App: onAdd (handleAddTask)\n    \n    App->>UpcomingView: Render (tasks, settings)\n    UpcomingView->>UpcomingView: Group tasks by day\n    \n    App->>ShareProjectModal: Render (project, onUpdate)\n    ShareProjectModal->>ShareProjectModal: addMember/updateRole\n    ShareProjectModal->>App: onUpdate (save changes)",
+      "source_node_ids": [
+        "fn_src_components_views_calendar_view_calendar_view",
+        "fn_src_components_views_upcoming_view_upcoming_view",
+        "fn_src_components_modals_share_project_modal_share_project_modal",
+        "fn_src_app_app_render_view"
+      ]
+    },
+    {
+      "doc_id": "doc_src_components",
+      "title": "Tài liệu kỹ thuật: ListView Component",
+      "path": "modules/src_components.md",
+      "specs": [
+        {
+          "key": "Mục đích & Vai trò",
+          "value": "Thành phần giao diện (UI Component) chịu trách nhiệm hiển thị danh sách các công việc (tasks), quản lý trạng thái chọn (selection) và hiển thị các trạng thái tải dữ liệu hoặc lỗi."
+        },
+        {
+          "key": "Giao diện & Tham số (Inputs)",
+          "value": "Nhận vào các props: 'tasks' (Array), 'selectedTask' (ID), 'onSelectTask' (Function), 'isLoading' (Boolean, mặc định false), 'errorMessage' (String)."
+        },
+        {
+          "key": "Đặc tả chi tiết hàm 'ListView'",
+          "value": "Hàm thực hiện tính toán số lượng công việc chưa hoàn thành (pendingCount), render danh sách task dưới dạng các nút bấm, hiển thị các meta-data (thời gian, tag, số lượng comment) và xử lý sự kiện click chọn task."
+        },
+        {
+          "key": "Luồng gọi hàm & Phụ thuộc",
+          "value": "Component sử dụng các icon từ thư viện ngoài (Calendar, Hash, MessageCircle, Plus) và gọi hàm callback 'onSelectTask' từ component cha khi người dùng tương tác."
+        },
+        {
+          "key": "Kiểm tra hợp lệ & Xử lý lỗi",
+          "value": "Hiển thị thông báo lỗi nếu 'errorMessage' tồn tại và không đang trong trạng thái tải; sử dụng điều kiện render để xử lý trạng thái 'isLoading' từ MongoDB."
+        }
+      ],
+      "markdown": "## Tổng quan\n`ListView` là một thành phần React dùng để hiển thị danh sách công việc trong giao diện người dùng. Nó hỗ trợ hiển thị trạng thái tải dữ liệu, thông báo lỗi và danh sách các task với đầy đủ thông tin chi tiết.\n\n## Chi tiết hàm `ListView`\n- **Tham số đầu vào:**\n  - `tasks`: Mảng các đối tượng công việc.\n  - **selectedTask**: ID của công việc đang được chọn.\n  - **onSelectTask**: Hàm callback được gọi khi người dùng click vào một task.\n  - **isLoading**: Trạng thái tải dữ liệu.\n  - **errorMessage**: Thông báo lỗi nếu có.\n\n- **Logic xử lý:**\n  - Tính toán **pendingCount** bằng cách lọc các task có thuộc tính **done** là `false`.\n  - Render danh sách task bằng phương thức `.map()`, áp dụng class CSS **selected** nếu task đang được chọn.\n  - Hiển thị các chip meta-data (thời gian, tag, comment) nếu dữ liệu tương ứng tồn tại trong đối tượng task.\n\n## Luồng xử lý dữ liệu\nComponent nhận dữ liệu từ props và render trực tiếp. Khi người dùng tương tác với một task, hàm **onSelectTask** được kích hoạt để cập nhật trạng thái ở cấp cha.",
+      "mermaid_diagram": "flowchart TD\n    A[ListView Component] --> B{Trạng thái}\n    B -->|isLoading| C[Hiển thị Loading]\n    B -->|errorMessage| D[Hiển thị Lỗi]\n    B -->|tasks| E[Render Danh sách Task]\n    E --> F[Task Item]\n    F -->|onClick| G[\"onSelectTask(id)\"]",
+      "source_node_ids": [
+        "fn_src_components_views_list_view_list_view"
+      ]
+    },
+    {
+      "doc_id": "doc_feature_task",
+      "title": "Tài liệu Kỹ thuật: Hệ thống Quản lý Công việc (Task Feature)",
+      "path": "modules/feature_task.md",
+      "specs": [
+        {
+          "key": "Mục đích & Vai trò",
+          "value": "Module Task cung cấp khả năng quản lý công việc toàn diện, bao gồm tạo, cập nhật, đánh dấu hoàn thành và xóa công việc. Hệ thống đồng bộ hóa trạng thái giữa giao diện người dùng (React) và cơ sở dữ liệu (MongoDB) thông qua RESTful API."
+        },
+        {
+          "key": "Giao diện & Tham số (Inputs/Outputs)",
+          "value": "Các endpoint nhận JSON payload (title, note, project, priority, dueDate, etc.) và trả về mã HTTP 200/201 cho thành công, 400 cho lỗi dữ liệu đầu vào, 404 nếu không tìm thấy task, và 500 cho lỗi server."
+        },
+        {
+          "key": "Đặc tả chi tiết từng hàm",
+          "value": "Hàm `POST /` xử lý tạo task mới với validation title; `PATCH /:id` cập nhật linh hoạt các trường; `useTasks` là custom hook quản lý state cục bộ và đồng bộ với server qua các hàm `addTask`, `toggleTask`, `updateTask`, `deleteTask`."
+        },
+        {
+          "key": "Luồng gọi hàm & Phụ thuộc chéo",
+          "value": "Giao diện (ví dụ: `AllTasksView`) gọi `useTasks` để lấy dữ liệu và thực hiện hành động. `useTasks` gọi `api` client, sau đó `api` gửi request tới `server/routes/tasks.js`. Server tương tác với **Task** model để truy vấn/cập nhật DB."
+        },
+        {
+          "key": "Kiểm tra hợp lệ & Xử lý lỗi",
+          "value": "Server kiểm tra quyền sở hữu task (**userId**), validate dữ liệu bắt buộc (**title**), và kiểm tra sự tồn tại của **projectId** trước khi lưu. Client hiển thị thông báo lỗi từ server thông qua state **error** trong `useTasks`."
+        }
+      ],
+      "markdown": "## Tổng quan\nModule Task là cốt lõi của ứng dụng, cho phép người dùng tổ chức công việc hàng ngày. Hệ thống được xây dựng theo kiến trúc Client-Server với React ở frontend và Express/MongoDB ở backend.\n\n## Các thành phần chính\n\n### Backend (server/routes/tasks.js)\n- `POST /`: Tạo mới task. Kiểm tra **title** không rỗng, xác thực **projectId** nếu được cung cấp.\n- `PATCH /:id`: Cập nhật thông tin task. Hỗ trợ chuyển đổi trạng thái **done** và tự động cập nhật **completedAt**.\n\n### Frontend (src/hooks/useTasks.js)\n- `useTasks`: Custom hook quản lý danh sách task. Cung cấp các phương thức `addTask`, `toggleTask`, `updateTask`, `deleteTask` để tương tác với API và cập nhật state React ngay lập tức (optimistic UI).\n\n### Giao diện (src/components/views/)\n- `TaskItem`: Hiển thị chi tiết một task, bao gồm các metadata (ngày tháng, dự án, độ ưu tiên). Hỗ trợ hiển thị đặc biệt cho các task dạng \"meeting\".\n- `AllTasksView`: View tổng hợp hiển thị danh sách các task chưa hoàn thành, tích hợp `AddTaskInline` để tạo nhanh task mới.",
+      "mermaid_diagram": "sequenceDiagram\n    participant UI as \"Client (React)\"\n    participant Hook as \"useTasks\"\n    participant API as \"API Client\"\n    participant Server as \"Express Server\"\n    participant DB as \"MongoDB\"\n\n    UI->>Hook: addTask(data)\n    Hook->>API: POST /tasks\n    API->>Server: Request\n    Server->>DB: Task.create()\n    DB-->>Server: Saved Task\n    Server-->>API: 201 Created\n    API-->>Hook: Response Data\n    Hook-->>UI: Update State (tasks)",
+      "source_node_ids": [
+        "fn_server_routes_tasks_delete_id",
+        "fn_server_routes_tasks_get",
+        "fn_server_routes_tasks_patch_id",
+        "fn_server_routes_tasks_patch_id_toggle",
+        "fn_server_routes_tasks_post",
+        "fn_src_components_common_avatar_avatar",
+        "fn_src_components_views_filters_view_filters_view_select_filter",
+        "fn_src_hooks_use_tasks_use_tasks_add_task",
+        "fn_src_hooks_use_tasks_use_tasks_delete_task",
+        "fn_src_hooks_use_tasks_use_tasks_reload",
+        "fn_src_hooks_use_tasks_use_tasks",
+        "fn_src_hooks_use_tasks_use_tasks_toggle_task",
+        "fn_src_hooks_use_tasks_use_tasks_update_task",
+        "fn_src_components_common_task_item_task_item",
+        "fn_src_components_views_all_tasks_view_all_tasks_view",
+        "fn_src_components_views_completed_view_completed_view",
+        "fn_src_components_views_filters_view_filters_view",
+        "fn_src_components_views_inbox_view_inbox_view",
+        "fn_src_components_views_today_view_today_view"
+      ]
+    },
+    {
+      "doc_id": "doc_feature_board",
+      "title": "Tài liệu kỹ thuật: Feature Board",
+      "path": "modules/feature_board.md",
+      "specs": [
+        {
+          "key": "Mục đích & Vai trò",
+          "value": "Module Board cung cấp giao diện quản lý công việc theo cột (Kanban), bao gồm hiển thị thẻ công việc, thêm mới nhanh và phân tích dữ liệu dự án."
+        },
+        {
+          "key": "Giao diện & Tham số (Inputs/Outputs)",
+          "value": "BoardView nhận danh sách `tasks`, `projects`, **activeProject** và các hàm callback **onAdd**, **onToggle**, **onDelete**. AddTaskInline nhận **defaultProject**, `projects` và trả về object công việc mới qua **onAdd**."
+        },
+        {
+          "key": "Đặc tả chi tiết từng hàm",
+          "value": "`BoardView` quản lý trạng thái cột và render danh sách. `AddTaskInline` xử lý form nhập liệu với logic chuẩn hóa tên dự án. `InsightsPanel` tính toán metrics (tiến độ, rủi ro, hoàn thành) dựa trên danh sách task."
+        },
+        {
+          "key": "Luồng gọi hàm & Phụ thuộc chéo",
+          "value": "BoardView gọi BoardCard để hiển thị thẻ, AddTaskInline để thêm mới và InsightsPanel để hiển thị phân tích. Các tiện ích trong `src/utils/dates.js` được sử dụng xuyên suốt để xử lý định dạng ngày tháng và phân loại task."
+        },
+        {
+          "key": "Kiểm tra hợp lệ & Xử lý lỗi",
+          "value": "AddTaskInline validate **title** trước khi submit và xử lý lỗi bất đồng bộ qua `try/catch`. `toDateKey` trong `dates.js` đảm bảo tính nhất quán của định dạng ngày tháng trước khi so sánh."
+        }
+      ],
+      "markdown": "## Tổng quan Feature Board\n\nFeature Board là trung tâm điều khiển công việc, cho phép người dùng xem, thêm và phân tích tiến độ công việc trong các dự án.\n\n### Các thành phần chính\n\n- **`BoardView`**: Thành phần cha quản lý cấu trúc cột (Cần làm, Sắp tới, Đã xong) và điều phối việc hiển thị `InsightsPanel`.\n- **`AddTaskInline`**: Form nhập liệu nhanh, hỗ trợ chọn dự án, mức ưu tiên và ngày đến hạn.\n- **`BoardCard`**: Hiển thị chi tiết từng công việc, bao gồm trạng thái quá hạn và nhãn dự án.\n- **`InsightsPanel`**: Bảng điều khiển phân tích, tính toán các chỉ số sức khỏe dự án, tiến độ hoàn thành và các công việc rủi ro.\n\n### Luồng xử lý dữ liệu\n\n1. **Phân loại Task**: `BoardView` sử dụng các hàm `isToday`, `isPastDate`, `isFutureDate` từ `src/utils/dates.js` để phân nhóm task vào các cột tương ứng.\n2. **Thêm mới**: Khi người dùng submit `AddTaskInline`, hàm `handleSubmit` thực hiện chuẩn hóa tên dự án thông qua `normalizeProjectName` trước khi gọi callback **onAdd**.\n3. **Phân tích**: `InsightsPanel` sử dụng **useMemo** để tính toán các chỉ số như **completionRate**, **riskTasks** (dựa trên độ ưu tiên và ngày quá hạn) và **weekBars** (biểu đồ hoàn thành tuần).\n\n### Tiện ích Ngày tháng (`src/utils/dates.js`)\n\nCác hàm tiện ích này đóng vai trò cốt lõi trong việc đảm bảo tính nhất quán của dữ liệu thời gian:\n- `toDateKey`: Chuyển đổi mọi định dạng ngày tháng về chuỗi `YYYY-MM-DD`.\n- `formatDate`: Định dạng ngày tháng hiển thị thân thiện (Hôm nay, Ngày mai, hoặc thứ/ngày/tháng).\n- `groupTasksByDate`: Nhóm danh sách task theo khóa ngày tháng.",
+      "mermaid_diagram": "sequenceDiagram\n    participant User\n    participant BoardView\n    participant AddTaskInline\n    participant InsightsPanel\n    participant BoardCard\n\n    User->>BoardView: Click \"Thêm công việc\"\n    BoardView->>AddTaskInline: Render form\n    User->>AddTaskInline: Nhập dữ liệu & Submit\n    AddTaskInline->>AddTaskInline: handleSubmit()\n    AddTaskInline->>BoardView: Gọi onAdd()\n    BoardView->>BoardView: Cập nhật danh sách tasks\n    BoardView->>BoardCard: Render lại danh sách\n    BoardView->>InsightsPanel: Cập nhật metrics (nếu hiển thị)",
+      "source_node_ids": [
+        "fn_src_components_common_add_task_inline_add_task_inline",
+        "fn_src_components_common_add_task_inline_add_task_inline_handle_submit",
+        "fn_src_components_insights_insights_panel_insights_panel",
+        "fn_src_utils_dates_to_date_key",
+        "fn_src_utils_dates_group_tasks_by_date",
+        "fn_src_utils_dates_format_date",
+        "fn_src_components_board_board_card_board_card",
+        "fn_src_components_views_board_view_board_view"
+      ]
+    }
+  ]
+}

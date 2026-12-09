@@ -1,9 +1,10 @@
 import type { Node } from "web-tree-sitter";
-import type { ParsedFunction, ParsedImport } from "../../types/index.js";
+import type { ParsedFunction, ParsedImport, ParsedRouteMount } from "../../types/index.js";
 
 export interface ExtractedAstData {
   imports: ParsedImport[];
   functions: ParsedFunction[];
+  route_mounts?: ParsedRouteMount[];
 }
 
 export interface ImportResolveContext {

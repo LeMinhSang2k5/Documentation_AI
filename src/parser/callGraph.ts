@@ -132,9 +132,165 @@ function createNodeId(filePath: string, fnName: string, usedIds: Set<string>): s
   return uniqueId;
 }
 
+const HTTP_ROUTE_NAME_RE =
+  /^(?:([A-Za-z_$][\w$.]*)\.)?(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|ALL)\s+(\/.*)$/;
+
+/**
+ * Nối tiền tố mount của router (vd: "/api/projects") với đường dẫn route cục bộ (vd: "/", "/:id").
+ * Tránh lặp dấu gạch chéo kép "//" hoặc bỏ sót tiền tố gốc.
+ */
+function joinRoutePrefix(prefix: string, routePath: string): string {
+  const cleanPrefix = prefix.trim().replace(/\/+$/, "");
+  const cleanRoute = routePath.trim();
+  if (!cleanPrefix) {
+    return cleanRoute || "/";
+  }
+  if (!cleanRoute || cleanRoute === "/") {
+    return cleanPrefix;
+  }
+  return `${cleanPrefix}/${cleanRoute.replace(/^\/+/, "")}`;
+}
+
+/**
+ * Áp tiền tố mount vào tên node HTTP Route (vd: "GET /" + "/api/projects" -> "GET /api/projects").
+ * Chỉ áp dụng cho node route gốc (`is_exported = true`), không làm sai lệch hàm thường hoặc hàm lồng.
+ */
+function applyMountPrefixToRouteName(fn: ParsedFunction, mountPrefix: string): string {
+  if (!fn.is_exported || !mountPrefix || mountPrefix === "/") {
+    return fn.name;
+  }
+  const match = HTTP_ROUTE_NAME_RE.exec(fn.name);
+  if (!match) {
+    return fn.name;
+  }
+  const [, ownerPrefix, method, routePath] = match;
+  if (!method || !routePath) {
+    return fn.name;
+  }
+  const fullPath = joinRoutePrefix(mountPrefix, routePath);
+  return ownerPrefix ? `${ownerPrefix}.${method} ${fullPath}` : `${method} ${fullPath}`;
+}
+
+/**
+ * Suy luận tiền tố mount đầy đủ cho từng file sub-router trong toàn repo dựa trên `route_mounts` và `imports`.
+ * Hỗ trợ nhiều tầng mount lồng nhau (`app.use("/api", apiRouter)` -> `router.use("/projects", projectsRouter)`),
+ * router factory (`app.use("/api/v1/docs", createDocsRouter(...))`), inline `require(...)` và barrel re-export.
+ */
+function computeFileMountPrefixes(
+  parsedFiles: ParsedFile[],
+  allFilePaths: Set<string>,
+  fileMap: Map<string, ParsedFile>,
+  pathAliases?: Record<string, string[]>
+): Map<string, string> {
+  const incomingMount = new Map<string, { parentFile: string; prefix: string }>();
+
+  function resolveImportPath(fromFilePath: string, importSource: string): string | null {
+    try {
+      const adapter = getAdapterForFile(fromFilePath);
+      return (
+        adapter.resolveImportTarget?.({
+          fromFilePath,
+          importSource,
+          allFilePaths,
+          pathAliases,
+        }) ?? null
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  function hasOwnRoutesOrMounts(file: ParsedFile): boolean {
+    if (file.route_mounts && file.route_mounts.length > 0) return true;
+    return file.functions.some((fn) => fn.is_exported && HTTP_ROUTE_NAME_RE.test(fn.name));
+  }
+
+  for (const file of parsedFiles) {
+    if (!file.route_mounts || file.route_mounts.length === 0) continue;
+
+    for (const mount of file.route_mounts) {
+      let targetFile: string | null = null;
+      let exportedLookupName: string | null = null;
+
+      if (mount.module_source) {
+        targetFile = resolveImportPath(file.file_path, mount.module_source);
+      } else {
+        const parts = mount.target.split(".");
+        const rootId = parts[0];
+        const memberId = parts[1];
+        if (rootId) {
+          for (const imp of file.imports) {
+            if (imp.imported_names.includes(rootId)) {
+              targetFile = resolveImportPath(file.file_path, imp.source);
+              exportedLookupName = imp.aliases?.[rootId] ?? rootId;
+              break;
+            }
+            if (imp.default_import === rootId || imp.namespace_import === rootId) {
+              targetFile = resolveImportPath(file.file_path, imp.source);
+              exportedLookupName = memberId ?? null;
+              break;
+            }
+          }
+        }
+      }
+
+      // Hỗ trợ 1 bước xuyên qua barrel file (`export { projectsRouter } from "./projects"`)
+      if (targetFile && exportedLookupName) {
+        const candidateFile = fileMap.get(targetFile);
+        if (candidateFile && !hasOwnRoutesOrMounts(candidateFile)) {
+          for (const reImp of candidateFile.imports) {
+            if (reImp.imported_names.includes(exportedLookupName)) {
+              const forwarded = resolveImportPath(candidateFile.file_path, reImp.source);
+              if (forwarded) {
+                targetFile = forwarded;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (targetFile && targetFile !== file.file_path && !incomingMount.has(targetFile)) {
+        incomingMount.set(targetFile, {
+          parentFile: file.file_path,
+          prefix: mount.prefix,
+        });
+      }
+    }
+  }
+
+  const resolvedPrefixCache = new Map<string, string>();
+  function resolveFullPrefix(filePath: string, visiting = new Set<string>()): string {
+    const cached = resolvedPrefixCache.get(filePath);
+    if (cached !== undefined) return cached;
+    if (visiting.has(filePath)) return "";
+
+    const incoming = incomingMount.get(filePath);
+    if (!incoming) {
+      resolvedPrefixCache.set(filePath, "");
+      return "";
+    }
+
+    visiting.add(filePath);
+    const parentPrefix = resolveFullPrefix(incoming.parentFile, visiting);
+    visiting.delete(filePath);
+
+    const combined = joinRoutePrefix(parentPrefix, incoming.prefix);
+    resolvedPrefixCache.set(filePath, combined);
+    return combined;
+  }
+
+  for (const filePath of incomingMount.keys()) {
+    resolveFullPrefix(filePath);
+  }
+
+  return resolvedPrefixCache;
+}
+
 interface IndexedFunction {
   nodeId: string;
   filePath: string;
+  displayName: string;
   fn: ParsedFunction;
 }
 
@@ -148,6 +304,13 @@ export function buildCodeMap(
 ): CodeMapNode[] {
   const usedIds = new Set<string>();
   const allFilePaths = new Set(parsedFiles.map((file) => file.file_path));
+  const fileMap = new Map(parsedFiles.map((file) => [file.file_path, file]));
+  const mountPrefixByFile = computeFileMountPrefixes(
+    parsedFiles,
+    allFilePaths,
+    fileMap,
+    options.pathAliases
+  );
 
   const indexedAll: IndexedFunction[] = [];
   const byFile = new Map<string, IndexedFunction[]>();
@@ -156,12 +319,15 @@ export function buildCodeMap(
 
   for (const file of parsedFiles) {
     const fileItems: IndexedFunction[] = [];
+    const mountPrefix = mountPrefixByFile.get(file.file_path) ?? "";
 
     for (const fn of file.functions) {
-      const nodeId = createNodeId(file.file_path, fn.name, usedIds);
+      const displayName = applyMountPrefixToRouteName(fn, mountPrefix);
+      const nodeId = createNodeId(file.file_path, displayName, usedIds);
       const item: IndexedFunction = {
         nodeId,
         filePath: file.file_path,
+        displayName,
         fn,
       };
       indexedAll.push(item);
@@ -185,8 +351,6 @@ export function buildCodeMap(
 
     byFile.set(file.file_path, fileItems);
   }
-
-  const fileMap = new Map(parsedFiles.map((file) => [file.file_path, file]));
 
   // Cache phân giải đường dẫn import 1 lần cho mỗi file thay vì chạy lại cho từng lời gọi hàm
   const resolvedImportsByFile = new Map<
@@ -377,7 +541,7 @@ export function buildCodeMap(
 
     return {
       node_id: item.nodeId,
-      name: item.fn.name,
+      name: item.displayName,
       file_path: item.filePath,
       start_line: item.fn.start_line,
       end_line: item.fn.end_line,

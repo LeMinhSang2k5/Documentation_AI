@@ -55,12 +55,34 @@ export function createDocsController(jobStore: JobStore, jobQueue: JobQueue) {
           changed_files: payload.changed_files,
         });
         if (reusable) {
-          res.status(202).json({
-            job_id: reusable.job_id,
-            status: reusable.status,
-            deduplicated: true,
-          });
-          return;
+          // Chống kẹt job mồ côi: nếu DB còn trạng thái "processing" từ tiến trình server cũ đã tắt
+          // nhưng hàng đợi RAM hiện tại không hề có job này -> đánh dấu failed và chạy job mới ngay
+          const isOrphanProcessing =
+            reusable.status === "processing" &&
+            typeof jobQueue.hasJob === "function" &&
+            !jobQueue.hasJob(reusable.job_id);
+
+          if (isOrphanProcessing) {
+            try {
+              await jobStore.update(reusable.job_id, {
+                status: "failed",
+                error: {
+                  code: "JOB_INTERRUPTED",
+                  message:
+                    "Previous worker process stopped before job completed; starting a new job.",
+                },
+              });
+            } catch {
+              // Không chặn tạo job mới nếu cập nhật bản ghi mồ côi gặp lỗi tạm thời
+            }
+          } else {
+            res.status(202).json({
+              job_id: reusable.job_id,
+              status: reusable.status,
+              deduplicated: true,
+            });
+            return;
+          }
         }
       }
 

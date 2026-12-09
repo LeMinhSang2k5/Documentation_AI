@@ -30,7 +30,23 @@ export interface LLMClientConfig {
   model?: string;
   apiKey?: string;
   baseUrl?: string;
+  /** Nhiệt độ sinh văn bản của LLM (mặc định 0 để output ổn định nhất quán giữa các lần chạy) */
+  temperature?: number;
   metrics?: MetricsTracker;
+}
+
+function resolveTemperature(explicit?: number): number {
+  if (typeof explicit === "number" && Number.isFinite(explicit) && explicit >= 0 && explicit <= 2) {
+    return explicit;
+  }
+  const envRaw = process.env.LLM_TEMPERATURE?.trim();
+  if (envRaw !== undefined && envRaw !== "") {
+    const parsed = Number(envRaw);
+    if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 2) {
+      return parsed;
+    }
+  }
+  return 0;
 }
 
 export class LLMClient {
@@ -38,13 +54,17 @@ export class LLMClient {
   private activeModel: string;
   private readonly apiKey: string;
   private readonly baseUrl?: string;
+  private readonly temperature: number;
   private readonly metrics?: MetricsTracker;
+  /** Danh sách model đã trả 404 NOT_FOUND trong phiên hiện tại (tránh gọi lại vô ích) */
+  private readonly unavailableModels = new Set<string>();
 
   constructor(config: LLMClientConfig = {}) {
     const envProvider = (process.env.LLM_PROVIDER ?? "mock").toLowerCase() as LLMProviderName;
     this.provider = config.provider ?? envProvider;
     this.apiKey = config.apiKey ?? process.env.LLM_API_KEY ?? "";
     this.baseUrl = config.baseUrl ?? (process.env.LLM_BASE_URL || undefined);
+    this.temperature = resolveTemperature(config.temperature);
     this.metrics = config.metrics;
 
     const defaultModel =
@@ -94,13 +114,27 @@ export class LLMClient {
     startTime: number
   ): Promise<LLMGenerateResponse> {
     const ai = new GoogleGenAI({ apiKey: this.apiKey });
-    const candidateModels: string[] = [this.activeModel];
+    const candidateModels: string[] = [];
+    if (!this.unavailableModels.has(this.activeModel)) {
+      candidateModels.push(this.activeModel);
+    }
     let discoveredFallbacks = false;
     let lastError: unknown;
 
+    // Nếu model đang hoạt động đã bị đánh dấu 404 trước đó -> tìm model khả dụng ngay
+    if (candidateModels.length === 0) {
+      discoveredFallbacks = true;
+      const fallbacks = await discoverAvailableGeminiFlashModels(
+        this.apiKey,
+        this.activeModel,
+        this.unavailableModels
+      );
+      candidateModels.push(...(fallbacks.length > 0 ? fallbacks : [this.activeModel]));
+    }
+
     for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
       const targetModel = candidateModels[mIdx];
-      if (!targetModel) continue;
+      if (!targetModel || this.unavailableModels.has(targetModel)) continue;
       const maxAttempts = 2;
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -124,8 +158,13 @@ export class LLMClient {
           const isModelNotFound =
             /"code":\s*404|NOT_FOUND|no longer available/i.test(errText);
 
+          if (isModelNotFound) {
+            // Đưa ngay model trả 404 (vd gemini-2.5-flash-lite đã ngừng cấp) vào blacklist của phiên
+            this.unavailableModels.add(targetModel);
+          }
+
           if (isOverloadedOrRateLimited && attempt < maxAttempts) {
-            const delayMs = attempt * 3000;
+            const delayMs = attempt * 4000;
             logger.warn("Gemini server busy (503/429), retrying automatically", {
               model: targetModel,
               retry_in_seconds: delayMs / 1000,
@@ -138,14 +177,16 @@ export class LLMClient {
             discoveredFallbacks = true;
             const fallbacks = await discoverAvailableGeminiFlashModels(
               this.apiKey,
-              targetModel
+              targetModel,
+              this.unavailableModels
             );
-            if (fallbacks.length > 0) {
+            const freshFallbacks = fallbacks.filter((m) => !candidateModels.includes(m));
+            if (freshFallbacks.length > 0) {
               logger.warn("Switching to fallback Gemini models", {
                 from_model: targetModel,
-                candidates: fallbacks,
+                candidates: freshFallbacks,
               });
-              candidateModels.push(...fallbacks);
+              candidateModels.push(...freshFallbacks);
             }
           }
           break;
@@ -177,7 +218,7 @@ export class LLMClient {
         contents: request.userPrompt,
         config: {
           systemInstruction: request.systemPrompt,
-          temperature: 0.2,
+          temperature: this.temperature,
           httpOptions: { timeout: 45_000 },
           ...(request.expectJsonSchema
             ? {
@@ -226,7 +267,7 @@ export class LLMClient {
         contents,
         config: {
           systemInstruction: request.systemPrompt,
-          temperature: 0.2,
+          temperature: this.temperature,
           httpOptions: { timeout: 45_000 },
           tools: [{ functionDeclarations: HARNESS_GEMINI_TOOL_DECLARATIONS }],
         },
@@ -295,7 +336,7 @@ export class LLMClient {
         contents,
         config: {
           systemInstruction: request.systemPrompt,
-          temperature: 0.2,
+          temperature: this.temperature,
           httpOptions: { timeout: 45_000 },
           responseMimeType: "application/json",
           responseJsonSchema: activeJsonSchema,
@@ -364,7 +405,7 @@ export class LLMClient {
         this.apiKey,
         {
           model: this.activeModel,
-          temperature: 0.2,
+          temperature: this.temperature,
           messages,
           ...(includeTools ? { tools: HARNESS_OPENAI_TOOLS } : {}),
           ...(!includeTools && request.expectJsonSchema
@@ -449,7 +490,7 @@ export class LLMClient {
         this.apiKey,
         {
           model: this.activeModel,
-          temperature: 0.2,
+          temperature: this.temperature,
           messages,
           response_format: { type: "json_object" },
         }
@@ -505,8 +546,11 @@ export class LLMClient {
           callNames.length > 0
             ? `Gọi tới ${callNames.map((n) => `\`${n}\``).join(", ")}.`
             : "Thực thi xử lý nội bộ và trả kết quả trực tiếp.";
+        const promptRequiresMermaid = new RegExp(
+          `"node_id"\\s*:\\s*"${node.node_id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[\\s\\S]{0,400}"require_mermaid"\\s*:\\s*true`
+        ).test(request.userPrompt);
         const mermaidDiagram =
-          node.calls.length >= 2
+          node.calls.length >= 2 || promptRequiresMermaid
             ? buildCleanMockMermaid([
                 node,
                 ...(request.toolContext?.codeMap.filter((x) => node.calls.includes(x.node_id)) ?? []),
@@ -816,13 +860,74 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * Chọn tối đa 4 model Gemini fallback đa dạng dòng (kết hợp cả `flash-lite` và `flash` tiêu chuẩn)
+ * để tránh tình trạng cả 4 ứng viên đều thuộc cụm `flash-lite` đang quá tải 503/429 hoặc dính model 404.
+ */
+export function selectDiverseGeminiFallbackModels(
+  availableModelIds: string[],
+  currentModel: string,
+  unavailableModels: ReadonlySet<string> = new Set(),
+  limit = 4
+): string[] {
+  const eligible = Array.from(new Set(availableModelIds)).filter(
+    (id) =>
+      id.startsWith("gemini-") &&
+      id !== currentModel &&
+      !unavailableModels.has(id) &&
+      !/tts|image|vision|embedding|aqa|robotics|computer-use|live/i.test(id) &&
+      /flash|pro/i.test(id)
+  );
+
+  const flashLite = eligible
+    .filter((id) => id.includes("flash-lite"))
+    .sort((a, b) => b.localeCompare(a));
+  const standardFlash = eligible
+    .filter((id) => id.includes("flash") && !id.includes("flash-lite"))
+    .sort((a, b) => b.localeCompare(a));
+  const proModels = eligible
+    .filter((id) => !id.includes("flash"))
+    .sort((a, b) => b.localeCompare(a));
+
+  const picked: string[] = [];
+  const pushUnique = (items: string[], maxCount: number) => {
+    let added = 0;
+    for (const item of items) {
+      if (picked.length >= limit || added >= maxCount) break;
+      if (!picked.includes(item)) {
+        picked.push(item);
+        added += 1;
+      }
+    }
+  };
+
+  // Khi model hiện tại là flash-lite bị 503/429 -> ưu tiên 1 flash-lite mới nhất + 2 flash chuẩn + 1 dự phòng
+  // Khi model hiện tại là flash chuẩn -> ưu tiên 2 flash chuẩn + 2 flash-lite
+  if (currentModel.includes("flash-lite")) {
+    pushUnique(flashLite, 1);
+    pushUnique(standardFlash, 2);
+    pushUnique(flashLite, 2);
+    pushUnique(proModels, 1);
+  } else {
+    pushUnique(standardFlash, 2);
+    pushUnique(flashLite, 2);
+    pushUnique(proModels, 1);
+  }
+
+  // Lấp đầy slot còn trống nếu nguồn nào ít model
+  pushUnique([...standardFlash, ...flashLite, ...proModels], limit);
+  return picked.slice(0, limit);
+}
+
 async function discoverAvailableGeminiFlashModels(
   apiKey: string,
-  excludeModel: string
+  excludeModel: string,
+  unavailableModels: ReadonlySet<string> = new Set()
 ): Promise<string[]> {
   try {
     const resp = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
       headers: { "x-goog-api-key": apiKey },
+      signal: AbortSignal.timeout(10_000),
     });
     if (!resp.ok) return [];
 
@@ -830,27 +935,11 @@ async function discoverAvailableGeminiFlashModels(
       models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
     };
 
-    const models = (data.models ?? [])
+    const modelIds = (data.models ?? [])
       .filter((m) => (m.supportedGenerationMethods ?? []).includes("generateContent"))
-      .map((m) => (m.name ?? "").replace(/^models\//, ""))
-      .filter(
-        (id) =>
-          id.startsWith("gemini-") &&
-          id !== excludeModel &&
-          !/tts|image|vision|embedding|aqa|robotics|computer-use|live/i.test(id) &&
-          /flash|pro/i.test(id)
-      );
+      .map((m) => (m.name ?? "").replace(/^models\//, ""));
 
-    models.sort((a, b) => {
-      const rank = (name: string): number => {
-        if (name.includes("flash-lite")) return 0;
-        if (name.includes("flash")) return 1;
-        return 2;
-      };
-      return rank(a) - rank(b) || b.localeCompare(a);
-    });
-
-    return models.slice(0, 4);
+    return selectDiverseGeminiFallbackModels(modelIds, excludeModel, unavailableModels, 4);
   } catch {
     return [];
   }

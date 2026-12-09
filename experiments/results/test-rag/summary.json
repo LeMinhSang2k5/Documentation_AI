@@ -1,0 +1,1351 @@
+[
+  {
+    "run": "todo-module-1",
+    "mode": "module",
+    "model": "gemini-3.5-flash-lite",
+    "job_id": "doc_job_1796576523011_133061",
+    "status": "done",
+    "http_status": 200,
+    "repo_url": "https://github.com/LeMinhSang2k5/TodoAppCloud",
+    "requested_commit": "58629bb3d8713716511c1c59263c3f8c86816474",
+    "resolved_commit": "58629bb3d8713716511c1c59263c3f8c86816474",
+    "delay_ms": 8000,
+    "wall_ms": 252436,
+    "metrics_summary": {
+      "totalCalls": 15,
+      "promptTokens": 435781,
+      "completionTokens": 28742,
+      "totalTokens": 464523,
+      "totalHallucinatedSymbolsBeforeRetry": 0,
+      "totalReferencedSymbolsBeforeRetry": 171,
+      "hallucinationRateBeforePercent": 0,
+      "totalHallucinatedSymbols": 0,
+      "totalReferencedSymbols": 171,
+      "hallucinationRatePercent": 0,
+      "diagramsChecked": 13,
+      "diagramsValidBeforeRetry": 13,
+      "diagramsValidAfterRetry": 13,
+      "mermaidSuccessBeforePercent": 100,
+      "mermaidSuccessAfterPercent": 100
+    },
+    "frameworks": [
+      "Express",
+      "Mongoose",
+      "React",
+      "Vite"
+    ],
+    "coverage": {
+      "code_map_nodes": 188,
+      "documents": 13,
+      "content_documents": 12,
+      "claimed_nodes": 120,
+      "claimed_percent": 63.83,
+      "named_nodes": 108,
+      "named_percent": 57.45,
+      "invalid_source_node_ids": 0,
+      "content_chars": 46462,
+      "chars_per_code_map_node": 247,
+      "static_fallback_docs": 0
+    },
+    "first_draft": {
+      "docs": 13,
+      "referenced_symbols": 189,
+      "hallucinated_symbols": 1,
+      "hallucination_percent": 0.53,
+      "hallucinated_list": [
+        "IntersectionObserver.disconnect"
+      ],
+      "docs_with_hallucination": 1,
+      "real_diagrams": 13,
+      "valid_diagrams": 13,
+      "valid_diagram_percent": 100,
+      "unparsable_calls": 0
+    },
+    "final": {
+      "docs": 12,
+      "referenced_symbols": 167,
+      "hallucinated_symbols": 0,
+      "hallucination_percent": 0,
+      "hallucinated_list": [],
+      "docs_with_hallucination": 0,
+      "real_diagrams": 12,
+      "valid_diagrams": 12,
+      "valid_diagram_percent": 100
+    },
+    "cost": {
+      "llm_calls": 15,
+      "http_requests": 48,
+      "http_429": 0,
+      "http_503": 1,
+      "http_timeout_or_network": 0,
+      "models_served": [
+        "gemini-3.5-flash-lite"
+      ],
+      "prompt_tokens": 435781,
+      "cached_prompt_tokens": 195791,
+      "completion_tokens": 28742,
+      "thought_tokens": 0,
+      "wall_seconds": 252,
+      "llm_busy_seconds": 142
+    },
+    "tools": {
+      "by_name": {
+        "doc_ma_nguon_ham": 14,
+        "kiem_tra_cu_phap_so_do": 18
+      },
+      "node_source_reads": 91,
+      "distinct_nodes_read": 84,
+      "reads_already_in_prompt": 0
+    },
+    "contract": {
+      "schema_ok": true,
+      "schema_issues": [],
+      "api_equals_result_json": true,
+      "markdown_with_mermaid_fence": 0,
+      "duplicate_doc_ids": 0,
+      "duplicate_paths": 0
+    }
+  },
+  {
+    "run": "todo-module-2",
+    "mode": "module",
+    "model": "gemini-3.5-flash-lite",
+    "job_id": "doc_job_1796580226566_8b37aa",
+    "status": "failed",
+    "error": {
+      "code": "JOB_PROCESSING_FAILED",
+      "message": "{\"error\":{\"code\":429,\"message\":\"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 13h56m8.261425923s.\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.Help\",\"links\":[{\"description\":\"Learn more about Gemini API quotas\",\"url\":\"https://aistudio.google.com/docs/rate-limits\"}]},{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"description\":\"Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\",\"quotaMetric\":\"generativelanguage.googleapis.com/generate_content_free_tier_requests\",\"quotaId\":\"GenerateRequestsPerDayPerProjectPerModel-FreeTier\",\"quotaDimensions\":{\"location\":\"global\",\"model\":\"gemini-3.5-flash-lite\"},\"quotaValue\":\"500\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"50168s\"}]}}"
+    },
+    "http_status": 200,
+    "repo_url": "https://github.com/LeMinhSang2k5/TodoAppCloud",
+    "requested_commit": "58629bb3d8713716511c1c59263c3f8c86816474",
+    "delay_ms": 8000,
+    "wall_ms": 6044,
+    "cost": {
+      "llm_calls": 1,
+      "http_requests": 2,
+      "http_429": 2,
+      "http_503": 0,
+      "http_timeout_or_network": 0,
+      "models_served": [],
+      "prompt_tokens": 0,
+      "cached_prompt_tokens": 0,
+      "completion_tokens": 0,
+      "thought_tokens": 0,
+      "wall_seconds": 6,
+      "llm_busy_seconds": 1
+    }
+  },
+  {
+    "run": "todo-node-1",
+    "mode": "node",
+    "model": "gemini-3.5-flash-lite",
+    "job_id": "doc_job_1796576786263_d12707",
+    "status": "done",
+    "http_status": 200,
+    "repo_url": "https://github.com/LeMinhSang2k5/TodoAppCloud",
+    "requested_commit": "58629bb3d8713716511c1c59263c3f8c86816474",
+    "resolved_commit": "58629bb3d8713716511c1c59263c3f8c86816474",
+    "delay_ms": 8000,
+    "wall_ms": 958955,
+    "metrics_summary": {
+      "totalCalls": 56,
+      "promptTokens": 491474,
+      "completionTokens": 175088,
+      "totalTokens": 666562,
+      "totalHallucinatedSymbolsBeforeRetry": 1,
+      "totalReferencedSymbolsBeforeRetry": 586,
+      "hallucinationRateBeforePercent": 0.17,
+      "totalHallucinatedSymbols": 1,
+      "totalReferencedSymbols": 586,
+      "hallucinationRatePercent": 0.17,
+      "diagramsChecked": 188,
+      "diagramsValidBeforeRetry": 171,
+      "diagramsValidAfterRetry": 188,
+      "mermaidSuccessBeforePercent": 90.96,
+      "mermaidSuccessAfterPercent": 100
+    },
+    "frameworks": [
+      "Express",
+      "Mongoose",
+      "React",
+      "Vite"
+    ],
+    "coverage": {
+      "code_map_nodes": 188,
+      "documents": 189,
+      "content_documents": 188,
+      "claimed_nodes": 188,
+      "claimed_percent": 100,
+      "named_nodes": 188,
+      "named_percent": 100,
+      "invalid_source_node_ids": 0,
+      "content_chars": 130626,
+      "chars_per_code_map_node": 695,
+      "static_fallback_docs": 0
+    },
+    "first_draft": {
+      "docs": 188,
+      "referenced_symbols": 577,
+      "hallucinated_symbols": 0,
+      "hallucination_percent": 0,
+      "hallucinated_list": [],
+      "docs_with_hallucination": 0,
+      "real_diagrams": 89,
+      "valid_diagrams": 72,
+      "valid_diagram_percent": 80.9,
+      "unparsable_calls": 0
+    },
+    "final": {
+      "docs": 188,
+      "referenced_symbols": 586,
+      "hallucinated_symbols": 0,
+      "hallucination_percent": 0,
+      "hallucinated_list": [],
+      "docs_with_hallucination": 0,
+      "real_diagrams": 86,
+      "valid_diagrams": 86,
+      "valid_diagram_percent": 100
+    },
+    "cost": {
+      "llm_calls": 56,
+      "http_requests": 125,
+      "http_429": 0,
+      "http_503": 4,
+      "http_timeout_or_network": 0,
+      "models_served": [
+        "gemini-3.5-flash-lite"
+      ],
+      "prompt_tokens": 507642,
+      "cached_prompt_tokens": 3820,
+      "completion_tokens": 184094,
+      "thought_tokens": 0,
+      "wall_seconds": 959,
+      "llm_busy_seconds": 629
+    },
+    "tools": {
+      "by_name": {
+        "kiem_tra_cu_phap_so_do": 5
+      },
+      "node_source_reads": 0,
+      "distinct_nodes_read": 0,
+      "reads_already_in_prompt": 0
+    },
+    "node_batches": {
+      "batches": 39,
+      "retries": [
+        {
+          "target": "Feature: Task",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 5,
+          "prompt_tokens": 11239,
+          "completion_tokens": 4853,
+          "first_prompt_tokens": 8924,
+          "first_completion_tokens": 5637
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 3,
+          "prompt_tokens": 8382,
+          "completion_tokens": 3259,
+          "first_prompt_tokens": 9760,
+          "first_completion_tokens": 6235
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 6601,
+          "completion_tokens": 1253,
+          "first_prompt_tokens": 9760,
+          "first_completion_tokens": 6235
+        },
+        {
+          "target": "Feature: Project",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 12067,
+          "completion_tokens": 1680,
+          "first_prompt_tokens": 7758,
+          "first_completion_tokens": 4160
+        },
+        {
+          "target": "Feature: Folder",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 6749,
+          "completion_tokens": 1365,
+          "first_prompt_tokens": 8936,
+          "first_completion_tokens": 4746
+        },
+        {
+          "target": "Feature: Project",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 8523,
+          "completion_tokens": 1545,
+          "first_prompt_tokens": 11440,
+          "first_completion_tokens": 5548
+        },
+        {
+          "target": "Feature: Project",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 8477,
+          "completion_tokens": 1563,
+          "first_prompt_tokens": 11440,
+          "first_completion_tokens": 5548
+        },
+        {
+          "target": "server",
+          "attempt": 1,
+          "batch_nodes": 1,
+          "retried_nodes": 1,
+          "prompt_tokens": 3918,
+          "completion_tokens": 1430,
+          "first_prompt_tokens": 3504,
+          "first_completion_tokens": 1438
+        },
+        {
+          "target": "server",
+          "attempt": 2,
+          "batch_nodes": 1,
+          "retried_nodes": 1,
+          "prompt_tokens": 3665,
+          "completion_tokens": 1294,
+          "first_prompt_tokens": 3504,
+          "first_completion_tokens": 1438
+        },
+        {
+          "target": "Feature: Board",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 7961,
+          "completion_tokens": 1298,
+          "first_prompt_tokens": 7068,
+          "first_completion_tokens": 3630
+        },
+        {
+          "target": "Feature: Board",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 11050,
+          "completion_tokens": 1460,
+          "first_prompt_tokens": 13936,
+          "first_completion_tokens": 5583
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 5808,
+          "completion_tokens": 996,
+          "first_prompt_tokens": 7317,
+          "first_completion_tokens": 3096
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 2,
+          "prompt_tokens": 9186,
+          "completion_tokens": 2282,
+          "first_prompt_tokens": 10681,
+          "first_completion_tokens": 4436
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 13019,
+          "completion_tokens": 989,
+          "first_prompt_tokens": 15450,
+          "first_completion_tokens": 4866
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 9410,
+          "completion_tokens": 1405,
+          "first_prompt_tokens": 11022,
+          "first_completion_tokens": 3835
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 8925,
+          "completion_tokens": 1445,
+          "first_prompt_tokens": 11022,
+          "first_completion_tokens": 3835
+        }
+      ]
+    },
+    "contract": {
+      "schema_ok": true,
+      "schema_issues": [],
+      "api_equals_result_json": true,
+      "markdown_with_mermaid_fence": 0,
+      "duplicate_doc_ids": 0,
+      "duplicate_paths": 0
+    }
+  },
+  {
+    "run": "todo-node-2",
+    "mode": "node",
+    "model": "gemini-3.5-flash-lite",
+    "job_id": "doc_job_1796579444351_4f2f22",
+    "status": "done",
+    "http_status": 200,
+    "repo_url": "https://github.com/LeMinhSang2k5/TodoAppCloud",
+    "requested_commit": "58629bb3d8713716511c1c59263c3f8c86816474",
+    "resolved_commit": "58629bb3d8713716511c1c59263c3f8c86816474",
+    "delay_ms": 8000,
+    "wall_ms": 721374,
+    "metrics_summary": {
+      "totalCalls": 23,
+      "promptTokens": 166231,
+      "completionTokens": 71995,
+      "totalTokens": 238226,
+      "totalHallucinatedSymbolsBeforeRetry": 0,
+      "totalReferencedSymbolsBeforeRetry": 199,
+      "hallucinationRateBeforePercent": 0,
+      "totalHallucinatedSymbols": 0,
+      "totalReferencedSymbols": 199,
+      "hallucinationRatePercent": 0,
+      "diagramsChecked": 188,
+      "diagramsValidBeforeRetry": 178,
+      "diagramsValidAfterRetry": 188,
+      "mermaidSuccessBeforePercent": 94.68,
+      "mermaidSuccessAfterPercent": 100
+    },
+    "frameworks": [
+      "Express",
+      "Mongoose",
+      "React",
+      "Vite"
+    ],
+    "coverage": {
+      "code_map_nodes": 188,
+      "documents": 189,
+      "content_documents": 188,
+      "claimed_nodes": 188,
+      "claimed_percent": 100,
+      "named_nodes": 188,
+      "named_percent": 100,
+      "invalid_source_node_ids": 0,
+      "content_chars": 88579,
+      "chars_per_code_map_node": 471,
+      "static_fallback_docs": 109
+    },
+    "first_draft": {
+      "docs": 72,
+      "referenced_symbols": 174,
+      "hallucinated_symbols": 0,
+      "hallucination_percent": 0,
+      "hallucinated_list": [],
+      "docs_with_hallucination": 0,
+      "real_diagrams": 35,
+      "valid_diagrams": 25,
+      "valid_diagram_percent": 71.43,
+      "unparsable_calls": 21
+    },
+    "final": {
+      "docs": 188,
+      "referenced_symbols": 529,
+      "hallucinated_symbols": 0,
+      "hallucination_percent": 0,
+      "hallucinated_list": [],
+      "docs_with_hallucination": 0,
+      "real_diagrams": 37,
+      "valid_diagrams": 37,
+      "valid_diagram_percent": 100
+    },
+    "cost": {
+      "llm_calls": 83,
+      "http_requests": 170,
+      "http_429": 121,
+      "http_503": 0,
+      "http_timeout_or_network": 0,
+      "models_served": [
+        "gemini-3.5-flash-lite"
+      ],
+      "prompt_tokens": 170813,
+      "cached_prompt_tokens": 0,
+      "completion_tokens": 74554,
+      "thought_tokens": 0,
+      "wall_seconds": 721,
+      "llm_busy_seconds": 220
+    },
+    "tools": {
+      "by_name": {
+        "kiem_tra_cu_phap_so_do": 2
+      },
+      "node_source_reads": 0,
+      "distinct_nodes_read": 0,
+      "reads_already_in_prompt": 0
+    },
+    "node_batches": {
+      "batches": 39,
+      "retries": [
+        {
+          "target": "Feature: Task",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 5,
+          "prompt_tokens": 11568,
+          "completion_tokens": 5162,
+          "first_prompt_tokens": 9264,
+          "first_completion_tokens": 6262
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 4,
+          "prompt_tokens": 9443,
+          "completion_tokens": 4277,
+          "first_prompt_tokens": 9552,
+          "first_completion_tokens": 5654
+        },
+        {
+          "target": "Feature: Folder",
+          "attempt": 1,
+          "batch_nodes": 5,
+          "retried_nodes": 1,
+          "prompt_tokens": 5321,
+          "completion_tokens": 1121,
+          "first_prompt_tokens": 7272,
+          "first_completion_tokens": 3482
+        },
+        {
+          "target": "src/components/views",
+          "attempt": 1,
+          "batch_nodes": 1,
+          "retried_nodes": 1,
+          "prompt_tokens": 5017,
+          "completion_tokens": 1107
+        },
+        {
+          "target": "Feature: Board",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6,
+          "prompt_tokens": 11371,
+          "completion_tokens": 3651
+        },
+        {
+          "target": "Feature: Board",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Board",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Board",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Board",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Task",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Task",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Task",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Task",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 1,
+          "batch_nodes": 5,
+          "retried_nodes": 5
+        },
+        {
+          "target": "Feature: Setting",
+          "attempt": 2,
+          "batch_nodes": 5,
+          "retried_nodes": 5
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 6
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 1,
+          "batch_nodes": 2,
+          "retried_nodes": 2
+        },
+        {
+          "target": "Feature: Calendar",
+          "attempt": 2,
+          "batch_nodes": 2,
+          "retried_nodes": 2
+        }
+      ]
+    },
+    "contract": {
+      "schema_ok": true,
+      "schema_issues": [],
+      "api_equals_result_json": true,
+      "markdown_with_mermaid_fence": 0,
+      "duplicate_doc_ids": 0,
+      "duplicate_paths": 0
+    }
+  },
+  {
+    "run": "mono-module-1",
+    "mode": "module",
+    "model": "gemini-3.5-flash-lite",
+    "job_id": "doc_job_1796577805903_22288d",
+    "status": "done",
+    "http_status": 200,
+    "repo_url": "https://github.com/cording12/next-fast-turbo",
+    "requested_commit": "0b135d79b59a1b347ad3659924f09564cb7b24b7",
+    "resolved_commit": "0b135d79b59a1b347ad3659924f09564cb7b24b7",
+    "delay_ms": 8000,
+    "wall_ms": 222580,
+    "metrics_summary": {
+      "totalCalls": 14,
+      "promptTokens": 244072,
+      "completionTokens": 22788,
+      "totalTokens": 266860,
+      "totalHallucinatedSymbolsBeforeRetry": 0,
+      "totalReferencedSymbolsBeforeRetry": 85,
+      "hallucinationRateBeforePercent": 0,
+      "totalHallucinatedSymbols": 0,
+      "totalReferencedSymbols": 85,
+      "hallucinationRatePercent": 0,
+      "diagramsChecked": 13,
+      "diagramsValidBeforeRetry": 13,
+      "diagramsValidAfterRetry": 13,
+      "mermaidSuccessBeforePercent": 100,
+      "mermaidSuccessAfterPercent": 100
+    },
+    "frameworks": [
+      "FastAPI",
+      "Next.js",
+      "React",
+      "Tailwind CSS"
+    ],
+    "coverage": {
+      "code_map_nodes": 99,
+      "documents": 14,
+      "content_documents": 13,
+      "claimed_nodes": 51,
+      "claimed_percent": 51.52,
+      "named_nodes": 51,
+      "named_percent": 51.52,
+      "invalid_source_node_ids": 0,
+      "content_chars": 38151,
+      "chars_per_code_map_node": 385,
+      "static_fallback_docs": 0
+    },
+    "first_draft": {
+      "docs": 13,
+      "referenced_symbols": 100,
+      "hallucinated_symbols": 0,
+      "hallucination_percent": 0,
+      "hallucinated_list": [],
+      "docs_with_hallucination": 0,
+      "real_diagrams": 13,
+      "valid_diagrams": 13,
+      "valid_diagram_percent": 100,
+      "unparsable_calls": 0
+    },
+    "final": {
+      "docs": 13,
+      "referenced_symbols": 85,
+      "hallucinated_symbols": 0,
+      "hallucination_percent": 0,
+      "hallucinated_list": [],
+      "docs_with_hallucination": 0,
+      "real_diagrams": 13,
+      "valid_diagrams": 13,
+      "valid_diagram_percent": 100
+    },
+    "cost": {
+      "llm_calls": 14,
+      "http_requests": 39,
+      "http_429": 0,
+      "http_503": 0,
+      "http_timeout_or_network": 0,
+      "models_served": [
+        "gemini-3.5-flash-lite"
+      ],
+      "prompt_tokens": 244072,
+      "cached_prompt_tokens": 73247,
+      "completion_tokens": 22788,
+      "thought_tokens": 0,
+      "wall_seconds": 223,
+      "llm_busy_seconds": 115
+    },
+    "tools": {
+      "by_name": {
+        "doc_ma_nguon_ham": 10,
+        "kiem_tra_cu_phap_so_do": 15
+      },
+      "node_source_reads": 59,
+      "distinct_nodes_read": 50,
+      "reads_already_in_prompt": 0
+    },
+    "contract": {
+      "schema_ok": true,
+      "schema_issues": [],
+      "api_equals_result_json": true,
+      "markdown_with_mermaid_fence": 0,
+      "duplicate_doc_ids": 0,
+      "duplicate_paths": 0
+    }
+  },
+  {
+    "run": "mono-module-2",
+    "mode": "module",
+    "model": "gemini-3.5-flash-lite",
+    "job_id": "doc_job_1796579176082_1c370e",
+    "status": "done",
+    "http_status": 200,
+    "repo_url": "https://github.com/cording12/next-fast-turbo",
+    "requested_commit": "0b135d79b59a1b347ad3659924f09564cb7b24b7",
+    "resolved_commit": "0b135d79b59a1b347ad3659924f09564cb7b24b7",
+    "delay_ms": 8000,
+    "wall_ms": 207450,
+    "metrics_summary": {
+      "totalCalls": 15,
+      "promptTokens": 270527,
+      "completionTokens": 25456,
+      "totalTokens": 295983,
+      "totalHallucinatedSymbolsBeforeRetry": 0,
+      "totalReferencedSymbolsBeforeRetry": 110,
+      "hallucinationRateBeforePercent": 0,
+      "totalHallucinatedSymbols": 0,
+      "totalReferencedSymbols": 110,
+      "hallucinationRatePercent": 0,
+      "diagramsChecked": 13,
+      "diagramsValidBeforeRetry": 13,
+      "diagramsValidAfterRetry": 13,
+      "mermaidSuccessBeforePercent": 100,
+      "mermaidSuccessAfterPercent": 100
+    },
+    "frameworks": [
+      "FastAPI",
+      "Next.js",
+      "React",
+      "Tailwind CSS"
+    ],
+    "coverage": {
+      "code_map_nodes": 99,
+      "documents": 14,
+      "content_documents": 13,
+      "claimed_nodes": 60,
+      "claimed_percent": 60.61,
+      "named_nodes": 55,
+      "named_percent": 55.56,
+      "invalid_source_node_ids": 0,
+      "content_chars": 39874,
+      "chars_per_code_map_node": 403,
+      "static_fallback_docs": 0
+    },
+    "first_draft": {
+      "docs": 13,
+      "referenced_symbols": 117,
+      "hallucinated_symbols": 1,
+      "hallucination_percent": 0.85,
+      "hallucinated_list": [
+        "pydantic.BaseModel"
+      ],
+      "docs_with_hallucination": 1,
+      "real_diagrams": 13,
+      "valid_diagrams": 13,
+      "valid_diagram_percent": 100,
+      "unparsable_calls": 0
+    },
+    "final": {
+      "docs": 13,
+      "referenced_symbols": 110,
+      "hallucinated_symbols": 0,
+      "hallucination_percent": 0,
+      "hallucinated_list": [],
+      "docs_with_hallucination": 0,
+      "real_diagrams": 13,
+      "valid_diagrams": 13,
+      "valid_diagram_percent": 100
+    },
+    "cost": {
+      "llm_calls": 15,
+      "http_requests": 41,
+      "http_429": 0,
+      "http_503": 0,
+      "http_timeout_or_network": 0,
+      "models_served": [
+        "gemini-3.5-flash-lite"
+      ],
+      "prompt_tokens": 270527,
+      "cached_prompt_tokens": 79296,
+      "completion_tokens": 25456,
+      "thought_tokens": 0,
+      "wall_seconds": 207,
+      "llm_busy_seconds": 100
+    },
+    "tools": {
+      "by_name": {
+        "doc_ma_nguon_ham": 10,
+        "kiem_tra_cu_phap_so_do": 15
+      },
+      "node_source_reads": 52,
+      "distinct_nodes_read": 47,
+      "reads_already_in_prompt": 0
+    },
+    "contract": {
+      "schema_ok": true,
+      "schema_issues": [],
+      "api_equals_result_json": true,
+      "markdown_with_mermaid_fence": 0,
+      "duplicate_doc_ids": 0,
+      "duplicate_paths": 0
+    }
+  },
+  {
+    "run": "mono-node-1",
+    "mode": "node",
+    "model": "gemini-3.5-flash-lite",
+    "job_id": "doc_job_1796578089537_00c844",
+    "status": "done",
+    "http_status": 200,
+    "repo_url": "https://github.com/cording12/next-fast-turbo",
+    "requested_commit": "0b135d79b59a1b347ad3659924f09564cb7b24b7",
+    "resolved_commit": "0b135d79b59a1b347ad3659924f09564cb7b24b7",
+    "delay_ms": 8000,
+    "wall_ms": 514043,
+    "metrics_summary": {
+      "totalCalls": 35,
+      "promptTokens": 241259,
+      "completionTokens": 87626,
+      "totalTokens": 328885,
+      "totalHallucinatedSymbolsBeforeRetry": 0,
+      "totalReferencedSymbolsBeforeRetry": 259,
+      "hallucinationRateBeforePercent": 0,
+      "totalHallucinatedSymbols": 0,
+      "totalReferencedSymbols": 259,
+      "hallucinationRatePercent": 0,
+      "diagramsChecked": 99,
+      "diagramsValidBeforeRetry": 93,
+      "diagramsValidAfterRetry": 99,
+      "mermaidSuccessBeforePercent": 93.94,
+      "mermaidSuccessAfterPercent": 100
+    },
+    "frameworks": [
+      "FastAPI",
+      "Next.js",
+      "React",
+      "Tailwind CSS"
+    ],
+    "coverage": {
+      "code_map_nodes": 99,
+      "documents": 100,
+      "content_documents": 99,
+      "claimed_nodes": 99,
+      "claimed_percent": 100,
+      "named_nodes": 99,
+      "named_percent": 100,
+      "invalid_source_node_ids": 0,
+      "content_chars": 64469,
+      "chars_per_code_map_node": 651,
+      "static_fallback_docs": 0
+    },
+    "first_draft": {
+      "docs": 99,
+      "referenced_symbols": 259,
+      "hallucinated_symbols": 0,
+      "hallucination_percent": 0,
+      "hallucinated_list": [],
+      "docs_with_hallucination": 0,
+      "real_diagrams": 37,
+      "valid_diagrams": 31,
+      "valid_diagram_percent": 83.78,
+      "unparsable_calls": 0
+    },
+    "final": {
+      "docs": 99,
+      "referenced_symbols": 259,
+      "hallucinated_symbols": 0,
+      "hallucination_percent": 0,
+      "hallucinated_list": [],
+      "docs_with_hallucination": 0,
+      "real_diagrams": 37,
+      "valid_diagrams": 37,
+      "valid_diagram_percent": 100
+    },
+    "cost": {
+      "llm_calls": 35,
+      "http_requests": 77,
+      "http_429": 0,
+      "http_503": 1,
+      "http_timeout_or_network": 0,
+      "models_served": [
+        "gemini-3.5-flash-lite"
+      ],
+      "prompt_tokens": 245297,
+      "cached_prompt_tokens": 0,
+      "completion_tokens": 90035,
+      "thought_tokens": 0,
+      "wall_seconds": 514,
+      "llm_busy_seconds": 299
+    },
+    "tools": {
+      "by_name": {
+        "kiem_tra_cu_phap_so_do": 6
+      },
+      "node_source_reads": 0,
+      "distinct_nodes_read": 0,
+      "reads_already_in_prompt": 0
+    },
+    "node_batches": {
+      "batches": 26,
+      "retries": [
+        {
+          "target": "Feature: Demo Goal",
+          "attempt": 1,
+          "batch_nodes": 1,
+          "retried_nodes": 1,
+          "prompt_tokens": 4018,
+          "completion_tokens": 1015,
+          "first_prompt_tokens": 3246,
+          "first_completion_tokens": 870
+        },
+        {
+          "target": "apps/web/lib/api/client/core",
+          "attempt": 1,
+          "batch_nodes": 5,
+          "retried_nodes": 1,
+          "prompt_tokens": 5957,
+          "completion_tokens": 1165,
+          "first_prompt_tokens": 7906,
+          "first_completion_tokens": 4036
+        },
+        {
+          "target": "apps/web/app/settings",
+          "attempt": 1,
+          "batch_nodes": 1,
+          "retried_nodes": 1,
+          "prompt_tokens": 3538,
+          "completion_tokens": 450,
+          "first_prompt_tokens": 2757,
+          "first_completion_tokens": 429
+        },
+        {
+          "target": "Feature: User",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 8983,
+          "completion_tokens": 1961,
+          "first_prompt_tokens": 7232,
+          "first_completion_tokens": 3451
+        },
+        {
+          "target": "Feature: User",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 3,
+          "prompt_tokens": 9360,
+          "completion_tokens": 3331,
+          "first_prompt_tokens": 10407,
+          "first_completion_tokens": 5758
+        },
+        {
+          "target": "Feature: User",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 7069,
+          "completion_tokens": 1180,
+          "first_prompt_tokens": 10407,
+          "first_completion_tokens": 5758
+        },
+        {
+          "target": "Feature: Demo Goal",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 8381,
+          "completion_tokens": 1553,
+          "first_prompt_tokens": 10973,
+          "first_completion_tokens": 4932
+        },
+        {
+          "target": "Feature: Demo Goal",
+          "attempt": 2,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 8516,
+          "completion_tokens": 1708,
+          "first_prompt_tokens": 10973,
+          "first_completion_tokens": 4932
+        }
+      ]
+    },
+    "contract": {
+      "schema_ok": true,
+      "schema_issues": [],
+      "api_equals_result_json": true,
+      "markdown_with_mermaid_fence": 0,
+      "duplicate_doc_ids": 0,
+      "duplicate_paths": 0
+    }
+  },
+  {
+    "run": "mono-node-2",
+    "mode": "node",
+    "model": "gemini-3.5-flash-lite",
+    "job_id": "doc_job_1796578664266_f19b44",
+    "status": "done",
+    "http_status": 200,
+    "repo_url": "https://github.com/cording12/next-fast-turbo",
+    "requested_commit": "0b135d79b59a1b347ad3659924f09564cb7b24b7",
+    "resolved_commit": "0b135d79b59a1b347ad3659924f09564cb7b24b7",
+    "delay_ms": 8000,
+    "wall_ms": 450831,
+    "metrics_summary": {
+      "totalCalls": 32,
+      "promptTokens": 216812,
+      "completionTokens": 80551,
+      "totalTokens": 297363,
+      "totalHallucinatedSymbolsBeforeRetry": 0,
+      "totalReferencedSymbolsBeforeRetry": 235,
+      "hallucinationRateBeforePercent": 0,
+      "totalHallucinatedSymbols": 0,
+      "totalReferencedSymbols": 235,
+      "hallucinationRatePercent": 0,
+      "diagramsChecked": 99,
+      "diagramsValidBeforeRetry": 95,
+      "diagramsValidAfterRetry": 99,
+      "mermaidSuccessBeforePercent": 95.96,
+      "mermaidSuccessAfterPercent": 100
+    },
+    "frameworks": [
+      "FastAPI",
+      "Next.js",
+      "React",
+      "Tailwind CSS"
+    ],
+    "coverage": {
+      "code_map_nodes": 99,
+      "documents": 100,
+      "content_documents": 99,
+      "claimed_nodes": 99,
+      "claimed_percent": 100,
+      "named_nodes": 99,
+      "named_percent": 100,
+      "invalid_source_node_ids": 0,
+      "content_chars": 63134,
+      "chars_per_code_map_node": 638,
+      "static_fallback_docs": 0
+    },
+    "first_draft": {
+      "docs": 99,
+      "referenced_symbols": 241,
+      "hallucinated_symbols": 0,
+      "hallucination_percent": 0,
+      "hallucinated_list": [],
+      "docs_with_hallucination": 0,
+      "real_diagrams": 31,
+      "valid_diagrams": 27,
+      "valid_diagram_percent": 87.1,
+      "unparsable_calls": 0
+    },
+    "final": {
+      "docs": 99,
+      "referenced_symbols": 235,
+      "hallucinated_symbols": 0,
+      "hallucination_percent": 0,
+      "hallucinated_list": [],
+      "docs_with_hallucination": 0,
+      "real_diagrams": 31,
+      "valid_diagrams": 31,
+      "valid_diagram_percent": 100
+    },
+    "cost": {
+      "llm_calls": 32,
+      "http_requests": 69,
+      "http_429": 0,
+      "http_503": 0,
+      "http_timeout_or_network": 0,
+      "models_served": [
+        "gemini-3.5-flash-lite"
+      ],
+      "prompt_tokens": 216812,
+      "cached_prompt_tokens": 2022,
+      "completion_tokens": 80551,
+      "thought_tokens": 0,
+      "wall_seconds": 451,
+      "llm_busy_seconds": 239
+    },
+    "tools": {
+      "by_name": {
+        "kiem_tra_cu_phap_so_do": 6
+      },
+      "node_source_reads": 0,
+      "distinct_nodes_read": 0,
+      "reads_already_in_prompt": 0
+    },
+    "node_batches": {
+      "batches": 26,
+      "retries": [
+        {
+          "target": "Feature: Demo Goal",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 6166,
+          "completion_tokens": 1049,
+          "first_prompt_tokens": 8600,
+          "first_completion_tokens": 4407
+        },
+        {
+          "target": "Feature: Demo Goal",
+          "attempt": 1,
+          "batch_nodes": 1,
+          "retried_nodes": 1,
+          "prompt_tokens": 3867,
+          "completion_tokens": 679,
+          "first_prompt_tokens": 3169,
+          "first_completion_tokens": 865
+        },
+        {
+          "target": "apps/web/lib/api/client/core",
+          "attempt": 1,
+          "batch_nodes": 5,
+          "retried_nodes": 1,
+          "prompt_tokens": 6069,
+          "completion_tokens": 1362,
+          "first_prompt_tokens": 7789,
+          "first_completion_tokens": 4029
+        },
+        {
+          "target": "apps/api/src/api",
+          "attempt": 1,
+          "batch_nodes": 1,
+          "retried_nodes": 1,
+          "prompt_tokens": 3837,
+          "completion_tokens": 1413,
+          "first_prompt_tokens": 3509,
+          "first_completion_tokens": 1384
+        },
+        {
+          "target": "Feature: User",
+          "attempt": 1,
+          "batch_nodes": 6,
+          "retried_nodes": 1,
+          "prompt_tokens": 12990,
+          "completion_tokens": 2235,
+          "first_prompt_tokens": 7272,
+          "first_completion_tokens": 3511
+        }
+      ]
+    },
+    "contract": {
+      "schema_ok": true,
+      "schema_issues": [],
+      "api_equals_result_json": true,
+      "markdown_with_mermaid_fence": 0,
+      "duplicate_doc_ids": 0,
+      "duplicate_paths": 0
+    }
+  }
+]

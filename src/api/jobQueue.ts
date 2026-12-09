@@ -29,6 +29,19 @@ import { fileExists, readJsonFile } from "../utils/fileIO.js";
 import { cloneGithubRepository } from "../utils/gitClient.js";
 import { logger } from "../utils/logger.js";
 
+/** Số lượng job chờ mặc định tối đa trong pendingQueue trước khi từ chối 503 (SEC-03). */
+export const DEFAULT_MAX_PENDING_JOBS = 50;
+
+/**
+ * Lỗi ném ra khi hàng đợi chờ `pendingQueue` đã đạt trần tối đa (chống DoS RAM).
+ */
+export class QueueOverloadedError extends Error {
+  constructor(public readonly maxQueueSize: number) {
+    super(`Analysis job queue is full (max pending jobs: ${maxQueueSize})`);
+    this.name = "QueueOverloadedError";
+  }
+}
+
 /**
  * Giao diện chuẩn (Interface) cho hàng đợi xử lý tác vụ chạy ngầm.
  * Controller chỉ phụ thuộc vào interface này (Dependency Inversion) để dễ dàng
@@ -37,6 +50,10 @@ import { logger } from "../utils/logger.js";
 export interface JobQueue {
   /** Đẩy 1 job vào tiến trình chạy nền bất đồng bộ (tuyệt đối không block HTTP response 202). */
   enqueue(jobId: string, payload: AnalyzeRequest): void;
+  /** Kiểm tra hàng đợi chờ đã đạt trần tối đa hay chưa (controller gọi trước jobStore.create). */
+  isFull?(): boolean;
+  /** Trả số lượng job đang chờ trong hàng đợi (phục vụ giám sát & kiểm thử). */
+  getPendingCount?(): number;
 }
 
 /** Cấu hình tùy chọn cho hàng đợi giả lập MockJobQueue. */
@@ -181,6 +198,8 @@ export interface TreeSitterJobQueueOptions {
   interDocDelayMs?: number;
   /** Số lượng job được phép chạy nền đồng thời trong hàng đợi FIFO (mặc định: 2 hoặc MAX_CONCURRENT_JOBS). */
   maxConcurrency?: number;
+  /** Trần số lượng job tối đa được phép xếp hàng chờ trong pendingQueue trước khi trả 503 (mặc định: 50 hoặc MAX_PENDING_JOBS). */
+  maxQueueSize?: number;
   /**
    * Độ mịn tài liệu đầu ra trong `documents[]` (mặc định: "module" hoặc đọc từ biến môi trường DOC_GRANULARITY):
    * - "module": 1 Feature/Module = 1 DocItem (mặc định, giữ nguyên hành vi cũ).
@@ -790,6 +809,8 @@ export class TreeSitterJobQueue implements JobQueue {
   private readonly maxNodesPerDoc: number;
   private readonly interDocDelayMs: number;
   private readonly maxConcurrency: number;
+  /** Trần số lượng job chờ tối đa trong `pendingQueue` để chống tràn RAM khi bị spam (SEC-03). */
+  private readonly maxQueueSize: number;
   /** Chế độ độ mịn tài liệu: mặc định "module"; chỉ chuyển sang "node" khi cấu hình DOC_GRANULARITY=node */
   private readonly docGranularity: "module" | "node";
   /** Giới hạn số lô gọi LLM tối đa cho chế độ sinh theo từng node_id */
@@ -836,6 +857,12 @@ export class TreeSitterJobQueue implements JobQueue {
       options.maxConcurrency > 0
         ? options.maxConcurrency
         : parsePositiveInt(process.env.MAX_CONCURRENT_JOBS, 2);
+    this.maxQueueSize =
+      options.maxQueueSize !== undefined &&
+      Number.isInteger(options.maxQueueSize) &&
+      options.maxQueueSize > 0
+        ? options.maxQueueSize
+        : parsePositiveInt(process.env.MAX_PENDING_JOBS, DEFAULT_MAX_PENDING_JOBS);
     const envGranularity = (process.env.DOC_GRANULARITY ?? "").trim().toLowerCase();
     this.docGranularity =
       options.docGranularity ?? (envGranularity === "node" ? "node" : "module");
@@ -847,11 +874,29 @@ export class TreeSitterJobQueue implements JobQueue {
         : parsePositiveInt(process.env.MAX_AI_NODE_BATCHES, 40);
   }
 
+  /** Kiểm tra `pendingQueue` đã đạt trần `maxQueueSize` hay chưa. */
+  isFull(): boolean {
+    return this.pendingQueue.length >= this.maxQueueSize;
+  }
+
+  /** Trả số lượng job hiện đang chờ trong `pendingQueue`. */
+  getPendingCount(): number {
+    return this.pendingQueue.length;
+  }
+
   /**
    * Đưa job vào cuối hàng đợi FIFO (`pendingQueue`) và kích hoạt `drainQueue()` qua `setImmediate()`.
-   * Đảm bảo Express trả ngay HTTP 202 Accepted mà không bị chặn.
+   * Đảm bảo Express trả ngay HTTP 202 Accepted mà không bị chặn; ném `QueueOverloadedError` nếu đầy hàng đợi.
    */
   enqueue(jobId: string, payload: AnalyzeRequest): void {
+    if (this.isFull()) {
+      logger.warn("Pending job queue limit reached, rejecting job enqueue", {
+        job_id: jobId,
+        pending_count: this.pendingQueue.length,
+        max_queue_size: this.maxQueueSize,
+      });
+      throw new QueueOverloadedError(this.maxQueueSize);
+    }
     const startedAt = Date.now();
     this.pendingQueue.push({ jobId, payload, startedAt });
     setImmediate(() => {

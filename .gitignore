@@ -19,7 +19,7 @@ output/
 .agent/
 doc/week1/
 review/http-api/
-
+code-map
 # Logs & OS files
 *.log
 .DS_Store

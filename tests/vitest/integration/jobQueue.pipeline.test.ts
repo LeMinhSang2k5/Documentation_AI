@@ -21,6 +21,7 @@ vi.mock("../../../src/utils/gitClient.js", async () => {
 import {
   groupFilesForDocumentation,
   MockJobQueue,
+  QueueOverloadedError,
   TreeSitterJobQueue,
 } from "../../../src/api/jobQueue.js";
 import { createApiKeyRateLimiter } from "../../../src/api/rateLimit.js";
@@ -378,5 +379,45 @@ export function loginUser(email: string, pass: string) {
     const fnDocs = docs.slice(1);
     expect(fnDocs.every((d) => d.path.startsWith("functions/"))).toBe(true);
     expect(fnDocs.every((d) => d.source_node_ids.length === 1)).toBe(true);
+  });
+
+  it("SEC-03: TreeSitterJobQueue giới hạn trần pendingQueue (maxQueueSize) và ném QueueOverloadedError khi quá tải", async () => {
+    // Giữ job đầu tiên chạy chậm để kiểm chứng trạng thái đầy hàng đợi chờ
+    let releaseClone!: () => void;
+    const cloneGate = new Promise<void>((resolve) => {
+      releaseClone = resolve;
+    });
+    mockCloneGithubRepository.mockImplementation(async () => {
+      await cloneGate;
+      throw new Error("Stopped after capacity check");
+    });
+
+    const queue = new TreeSitterJobQueue(store, fileStorage, {
+      reposBaseDir: reposDir,
+      llmProvider: "mock",
+      maxConcurrency: 1,
+      maxQueueSize: 2,
+      interDocDelayMs: 0,
+    });
+
+    const payload = {
+      repo_url: "https://github.com/example/overload-test",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+    };
+
+    expect(queue.isFull()).toBe(false);
+    queue.enqueue("doc_job_cap_1", payload);
+    queue.enqueue("doc_job_cap_2", payload);
+
+    expect(queue.getPendingCount()).toBe(2);
+    expect(queue.isFull()).toBe(true);
+
+    // Job thứ 3 đẩy đồng bộ khi pendingQueue đã đạt trần 2 -> bị chặn ngay lập tức
+    expect(() => queue.enqueue("doc_job_cap_3", payload)).toThrow(QueueOverloadedError);
+
+    releaseClone();
+    await new Promise((r) => setTimeout(r, 40));
   });
 });

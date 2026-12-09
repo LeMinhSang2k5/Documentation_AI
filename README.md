@@ -197,6 +197,8 @@ curl -i http://localhost:3000/api/v1/docs/jobs/doc_job_1795539632750_8c0206 \
 | `400` | Dữ liệu đầu vào sai / URL vi phạm SSRF | `{ error: { code: "INVALID_INPUT", message } }` |
 | `401` | Thiếu hoặc sai `X-API-Key` | `{ error: { code: "UNAUTHORIZED", message } }` |
 | `404` | Không tìm thấy `job_id` | `{ error: { code: "JOB_NOT_FOUND", message } }` |
+| `429` | Vượt tần suất gọi theo `X-API-Key` | `{ error: { code: "RATE_LIMITED", message } }` + header `Retry-After` |
+| `503` | Hàng đợi `pendingQueue` đã đạt trần tối đa | `{ error: { code: "QUEUE_OVERLOADED", message } }` + header `Retry-After` |
 
 ---
 
@@ -249,8 +251,10 @@ Thực thi [`tests/run-verify.ts`](./tests/run-verify.ts) kết hợp [`verify-a
 
 - **Timing-Safe Auth:** So sánh `X-API-Key` bằng `crypto.timingSafeEqual` để chống timing attack.
 - **Chống SSRF & Path Traversal:** Chỉ chấp nhận URL `https://github.com/<owner>/<repo>`; kiểm tra chặt `job_id` (`^[a-zA-Z0-9_-]+$`) và `changed_files` trước khi thao tác đĩa cứng.
-- **Không thực thi mã lạ:** Chỉ đọc tĩnh mã nguồn bằng Tree-sitter, tuyệt đối không chạy `npm install` hay script bên trong repository đầu vào.
+- **Không thực thi mã lạ & Git Defense-in-Depth:** Chỉ đọc tĩnh mã nguồn bằng Tree-sitter, tuyệt đối không chạy `npm install` hay script bên trong repository đầu vào; lệnh `git clone/fetch/checkout` khóa chặt `core.symlinks=false`, vô hiệu hóa `core.hooksPath`, chặn `protocol.file.allow=never` và dùng `--no-recurse-submodules`.
+- **Chống DoS tài nguyên & OWASP Headers:** Tự động bỏ qua file mã nguồn vượt ngưỡng an toàn (mặc định 1 MB, `MAX_SOURCE_FILE_BYTES`) trước khi nạp vào Tree-sitter WASM; giới hạn trần hàng đợi chờ `pendingQueue` (mặc định 50 job, `MAX_PENDING_JOBS`, quá tải trả `503 QUEUE_OVERLOADED`); gắn đầy đủ OWASP HTTP Security Headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`).
 - **Bảo vệ khóa bí mật:** Logger tự động ẩn các trường nhạy cảm (`x-api-key`, `authorization`, `supabase_service_role_key`); bảng `doc_jobs` bật **Row Level Security (RLS)** chặn truy cập công khai.
+- **Lưu ý mở rộng Production (Rate Limiter):** Bộ giới hạn tần suất theo `X-API-Key` hiện lưu trạng thái trong RAM (phù hợp mô hình đồ án 1 server); khi scale đa instance sẽ chuyển backend đếm sang **Redis**.
 
 ---
 

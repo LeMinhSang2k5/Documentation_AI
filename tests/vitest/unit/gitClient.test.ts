@@ -9,7 +9,7 @@ vi.mock("node:child_process", () => ({
   execFile: (...args: unknown[]) => execFileMock(...args),
 }));
 
-import { cloneGithubRepository } from "../../../src/utils/gitClient.js";
+import { cloneGithubRepository, DISABLED_GIT_HOOKS_PATH } from "../../../src/utils/gitClient.js";
 
 describe("gitClient.cloneGithubRepository (TC-SEC-01, TC-SEC-02, TC-SEC-06)", () => {
   let tmpDir: string;
@@ -61,11 +61,26 @@ describe("gitClient.cloneGithubRepository (TC-SEC-01, TC-SEC-02, TC-SEC-06)", ()
 
     expect(out.branch).toBe("main");
     expect(out.commitSha).toBe("abcdef1234567890");
-    // Xác minh lệnh clone luôn tắt core.symlinks và có tham số `--`
+    // Xác minh lệnh clone luôn tắt core.symlinks, vô hiệu hóa hooks, chặn submodule & file:// và có `--` (SEC-04)
     const firstArgs = execFileMock.mock.calls[0]?.[1] as string[];
+    const firstOpts = execFileMock.mock.calls[0]?.[2] as { env?: Record<string, string> };
     expect(firstArgs).toContain("core.symlinks=false");
+    expect(firstArgs).toContain(`core.hooksPath=${DISABLED_GIT_HOOKS_PATH}`);
+    expect(firstArgs).toContain("protocol.file.allow=never");
+    expect(firstArgs).toContain("--no-recurse-submodules");
     expect(firstArgs).toContain("--branch");
     expect(firstArgs).toContain("--");
+    expect(firstOpts.env?.GIT_TERMINAL_PROMPT).toBe("0");
+
+    // Xác minh lệnh fetch & checkout commit_sha cũng áp dụng đầy đủ cờ chặn hooks/symlink/submodule
+    const fetchCall = execFileMock.mock.calls.find((c) => (c[1] as string[]).includes("fetch"));
+    const checkoutCall = execFileMock.mock.calls.find((c) => (c[1] as string[]).includes("checkout"));
+    expect(fetchCall).toBeDefined();
+    expect(checkoutCall).toBeDefined();
+    expect(fetchCall![1] as string[]).toContain(`core.hooksPath=${DISABLED_GIT_HOOKS_PATH}`);
+    expect(fetchCall![1] as string[]).toContain("--no-recurse-submodules");
+    expect(checkoutCall![1] as string[]).toContain(`core.hooksPath=${DISABLED_GIT_HOOKS_PATH}`);
+    expect(checkoutCall![1] as string[]).toContain("core.symlinks=false");
   });
 
   it("Tự fallback sang nhánh mặc định khi remote báo không tìm thấy nhánh yêu cầu, và ném lỗi thật khi lỗi mạng", async () => {
@@ -105,6 +120,12 @@ describe("gitClient.cloneGithubRepository (TC-SEC-01, TC-SEC-02, TC-SEC-06)", ()
     );
     expect(fallbackRes.branch).toBe("master");
     expect(fallbackRes.commitSha).toBe("998877665544");
+
+    // Lệnh clone fallback nhánh mặc định cũng phải giữ đủ cờ chống submodule & git hooks (SEC-04)
+    const fallbackCloneArgs = execFileMock.mock.calls[1]?.[1] as string[];
+    expect(fallbackCloneArgs).toContain("--no-recurse-submodules");
+    expect(fallbackCloneArgs).toContain(`core.hooksPath=${DISABLED_GIT_HOOKS_PATH}`);
+    expect(fallbackCloneArgs).toContain("protocol.file.allow=never");
 
     // Lỗi mạng thật không được fallback mù quáng mà phải ném lỗi ngay
     execFileMock.mockImplementation(

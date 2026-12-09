@@ -14,8 +14,13 @@ function parseNonNegativeInt(raw: string | undefined, fallback: number): number 
 }
 
 /**
- * Bộ giới hạn tần suất (sliding-window rate limiter) lưu trong bộ nhớ theo từng `X-API-Key`.
- * Bảo vệ endpoint phân tích LLM/Git khỏi spam request dồn dập mà chưa cần cài đặt Redis.
+ * Bộ giới hạn tần suất (sliding-window rate limiter) lưu trong bộ nhớ (in-memory) theo từng `X-API-Key`.
+ * Bảo vệ endpoint phân tích LLM/Git khỏi spam request dồn dập cho triển khai đơn tiến trình (single-instance).
+ *
+ * Lưu ý mở rộng Production (SEC-06):
+ * Trạng thái đếm hiện lưu trong RAM nên sẽ đặt lại khi khởi động lại server và không đồng bộ giữa
+ * nhiều instance. Khi mở rộng chạy đa server (horizontal scaling), cần thay kho lưu `buckets` bằng
+ * Redis (ví dụ thuật toán sliding window với `ZREMRANGEBYSCORE` / `ZADD` hoặc `rate-limit-redis`).
  */
 export function createApiKeyRateLimiter(options: RateLimitOptions = {}): RequestHandler {
   const buckets = new Map<string, number[]>();

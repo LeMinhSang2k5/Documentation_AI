@@ -1,7 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { normalizeRelativePath } from "./astReader.js";
+import { logger } from "../utils/logger.js";
+import { normalizeRelativePath, resolveMaxSourceFileBytes } from "./astReader.js";
 import { isSupportedSourceFile } from "./core.js";
+
+export interface ScanSourceOptions {
+  /** Giới hạn kích thước tối đa (byte) cho mỗi file nguồn (mặc định: env MAX_SOURCE_FILE_BYTES hoặc 1 MB). */
+  maxFileBytes?: number;
+}
 
 const IGNORED_DIRS = new Set([
   ".git",
@@ -60,8 +66,12 @@ export function isScannableSourceFile(relativePath: string): boolean {
   return !IGNORED_FILE_PATTERNS.some((pattern) => pattern.test(baseName));
 }
 
-export async function scanRepositoryFiles(repoRoot: string): Promise<string[]> {
+export async function scanRepositoryFiles(
+  repoRoot: string,
+  options: ScanSourceOptions = {}
+): Promise<string[]> {
   const resolvedRoot = path.resolve(repoRoot);
+  const maxFileBytes = resolveMaxSourceFileBytes(options.maxFileBytes);
   const results: string[] = [];
 
   async function walk(currentDir: string): Promise<void> {
@@ -77,9 +87,23 @@ export async function scanRepositoryFiles(repoRoot: string): Promise<string[]> {
 
       const absPath = path.join(currentDir, entry.name);
       const relPath = normalizeRelativePath(resolvedRoot, absPath);
-      if (isScannableSourceFile(relPath)) {
-        results.push(relPath);
+      if (!isScannableSourceFile(relPath)) continue;
+
+      try {
+        const stat = await fs.stat(absPath);
+        if (stat.size > maxFileBytes) {
+          logger.warn("Skipping oversized source file during repository scan", {
+            file_path: relPath,
+            size_bytes: stat.size,
+            max_bytes: maxFileBytes,
+          });
+          continue;
+        }
+      } catch {
+        continue;
       }
+
+      results.push(relPath);
     }
   }
 
@@ -95,10 +119,12 @@ function isPathInsideRoot(rootDir: string, candidatePath: string): boolean {
 
 export async function filterExistingSourceFiles(
   repoRoot: string,
-  filePaths: string[]
+  filePaths: string[],
+  options: ScanSourceOptions = {}
 ): Promise<string[]> {
   const resolvedRoot = path.resolve(repoRoot);
   const realRoot = await fs.realpath(resolvedRoot).catch(() => resolvedRoot);
+  const maxFileBytes = resolveMaxSourceFileBytes(options.maxFileBytes);
   const matched: string[] = [];
 
   for (const rawPath of filePaths) {
@@ -114,6 +140,15 @@ export async function filterExistingSourceFiles(
       // Dùng lstat để từ chối symlink, kết hợp realpath chống thoát khỏi repoRoot qua thư mục symlink
       const stat = await fs.lstat(absPath);
       if (stat.isSymbolicLink() || !stat.isFile()) {
+        continue;
+      }
+
+      if (stat.size > maxFileBytes) {
+        logger.warn("Skipping oversized changed_files entry", {
+          file_path: normalized,
+          size_bytes: stat.size,
+          max_bytes: maxFileBytes,
+        });
         continue;
       }
 

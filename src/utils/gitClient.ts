@@ -8,6 +8,19 @@ const execFileAsync = promisify(execFile);
 const GITHUB_REPO_PATH_RE = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/;
 const SAFE_BRANCH_RE = /^[A-Za-z0-9._/-]{1,128}$/;
 
+/** Đường dẫn vô hiệu hóa hoàn toàn git hooks trên cả Windows và POSIX (SEC-04). */
+export const DISABLED_GIT_HOOKS_PATH = process.platform === "win32" ? "NUL" : "/dev/null";
+
+/** Bộ cờ cấu hình bảo mật dùng chung cho mọi lệnh git (chặn symlink escape, git hooks và giao thức file://). */
+const SAFE_GIT_CONFIG_ARGS = [
+  "-c",
+  "core.symlinks=false",
+  "-c",
+  `core.hooksPath=${DISABLED_GIT_HOOKS_PATH}`,
+  "-c",
+  "protocol.file.allow=never",
+] as const;
+
 export interface ParsedGithubRepo {
   owner: string;
   repo: string;
@@ -71,7 +84,11 @@ function isRemoteBranchNotFoundError(err: unknown): boolean {
 
 /**
  * Clone nông (shallow clone) một repository GitHub công khai vào thư mục targetDir.
- * Sử dụng execFile("git", [...]) để tránh hoàn toàn shell injection và tắt core.symlinks để chặn symlink escape.
+ * Defense-in-depth (SEC-04):
+ * - Dùng `execFile("git", [...])` để tránh hoàn toàn shell injection.
+ * - Tắt `core.symlinks=false`, vô hiệu hóa `core.hooksPath`, chặn `protocol.file.allow=never`
+ *   và thêm `--no-recurse-submodules` để không kéo submodule từ host ngoài GitHub.
+ * - Tắt tương tác mật khẩu bằng `GIT_TERMINAL_PROMPT=0`.
  * Nếu nhánh yêu cầu (vd "main") không tồn tại trên remote, tự động fallback sang nhánh mặc định của repo.
  */
 export async function cloneGithubRepository(
@@ -108,12 +125,12 @@ export async function cloneGithubRepository(
       await execFileAsync(
         "git",
         [
-          "-c",
-          "core.symlinks=false",
+          ...SAFE_GIT_CONFIG_ARGS,
           "clone",
           "--depth",
           "1",
           "--single-branch",
+          "--no-recurse-submodules",
           "--branch",
           trimmedBranch,
           "--",
@@ -135,7 +152,16 @@ export async function cloneGithubRepository(
   if (!cloned) {
     await execFileAsync(
       "git",
-      ["-c", "core.symlinks=false", "clone", "--depth", "1", "--", cloneUrl, resolvedTarget],
+      [
+        ...SAFE_GIT_CONFIG_ARGS,
+        "clone",
+        "--depth",
+        "1",
+        "--no-recurse-submodules",
+        "--",
+        cloneUrl,
+        resolvedTarget,
+      ],
       { env: gitEnv, timeout: 60_000 }
     );
   }
@@ -151,12 +177,22 @@ export async function cloneGithubRepository(
       try {
         await execFileAsync(
           "git",
-          ["-C", resolvedTarget, "fetch", "--depth", "1", "origin", trimmedCommit],
+          [
+            ...SAFE_GIT_CONFIG_ARGS,
+            "-C",
+            resolvedTarget,
+            "fetch",
+            "--depth",
+            "1",
+            "--no-recurse-submodules",
+            "origin",
+            trimmedCommit,
+          ],
           { env: gitEnv, timeout: 60_000 }
         );
         await execFileAsync(
           "git",
-          ["-C", resolvedTarget, "checkout", "--detach", "FETCH_HEAD"],
+          [...SAFE_GIT_CONFIG_ARGS, "-C", resolvedTarget, "checkout", "--detach", "FETCH_HEAD"],
           { env: gitEnv, timeout: 10_000 }
         );
       } catch {

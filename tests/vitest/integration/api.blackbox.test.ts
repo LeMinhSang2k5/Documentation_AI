@@ -4,7 +4,7 @@ import path from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { JobQueue } from "../../../src/api/jobQueue.js";
+import { QueueOverloadedError, type JobQueue } from "../../../src/api/jobQueue.js";
 import { createApp } from "../../../src/index.js";
 import { LocalFileStorage } from "../../../src/storage/fileStorage.js";
 import { SupabaseJobStore } from "../../../src/storage/jobStore.js";
@@ -284,7 +284,7 @@ describe("HTTP API Blackbox, Security & Dual Storage (TC-API-01..08, TC-SEC-01..
     expect(rows.get(normalizedRes.body.job_id)?.commit_sha).toBeNull();
   });
 
-  it("TC-API-04 & TC-SEC-05: trả 400 cho JSON hỏng cú pháp và không lộ header X-Powered-By", async () => {
+  it("TC-API-04 & TC-SEC-05: trả 400 cho JSON hỏng cú pháp, không lộ X-Powered-By và gắn đủ OWASP Security Headers", async () => {
     const res = await request(app)
       .post("/api/v1/docs/analyze")
       .set("X-API-Key", VALID_API_KEY)
@@ -294,6 +294,18 @@ describe("HTTP API Blackbox, Security & Dual Storage (TC-API-01..08, TC-SEC-01..
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("INVALID_INPUT");
     expect(res.headers["x-powered-by"]).toBeUndefined();
+    expect(res.headers["x-content-type-options"]).toBe("nosniff");
+    expect(res.headers["x-frame-options"]).toBe("DENY");
+    expect(res.headers["referrer-policy"]).toBe("no-referrer");
+    expect(res.headers["cache-control"]).toBe("no-store");
+
+    // Xác minh 4 OWASP headers cũng có mặt trên phản hồi 401 & 404
+    const unauthRes = await request(app).get("/api/v1/docs/jobs/doc_job_1");
+    expect(unauthRes.status).toBe(401);
+    expect(unauthRes.headers["x-content-type-options"]).toBe("nosniff");
+    expect(unauthRes.headers["x-frame-options"]).toBe("DENY");
+    expect(unauthRes.headers["referrer-policy"]).toBe("no-referrer");
+    expect(unauthRes.headers["cache-control"]).toBe("no-store");
   });
 
   it("TC-API-05: trả 404 cho endpoint không tồn tại và job_id không tồn tại", async () => {
@@ -509,5 +521,72 @@ describe("HTTP API Blackbox, Security & Dual Storage (TC-API-01..08, TC-SEC-01..
       if (prevWin === undefined) delete process.env.API_RATE_LIMIT_WINDOW_MS;
       else process.env.API_RATE_LIMIT_WINDOW_MS = prevWin;
     }
+  });
+
+  it("SEC-03: Hàng đợi đạt trần trả 503 QUEUE_OVERLOADED kèm Retry-After, không tạo job rác và vẫn cho deduplicated hit", async () => {
+    let full = false;
+    let throwOnEnqueue = false;
+    const boundedQueue: JobQueue = {
+      isFull: () => full,
+      getPendingCount: () => (full ? 50 : 0),
+      enqueue(jobId, payload) {
+        if (throwOnEnqueue) {
+          throw new QueueOverloadedError(50);
+        }
+        queue.enqueue(jobId, payload);
+      },
+    };
+    const boundedApp = createApp(jobStore, boundedQueue);
+
+    // 1. Tạo 1 job hợp lệ trước để test idempotency khi queue đầy
+    const okRes = await request(boundedApp)
+      .post("/api/v1/docs/analyze")
+      .set("X-API-Key", VALID_API_KEY)
+      .send({
+        repo_url: "https://github.com/example/existing-repo",
+        branch: "main",
+        commit_sha: "abcdef12",
+      });
+    expect(okRes.status).toBe(202);
+    const countBeforeFull = rows.size;
+
+    // 2. Bật đầy hàng đợi -> request mới bị từ chối 503 trước khi ghi vào JobStore
+    full = true;
+    const rejectedRes = await request(boundedApp)
+      .post("/api/v1/docs/analyze")
+      .set("X-API-Key", VALID_API_KEY)
+      .send({ repo_url: "https://github.com/example/new-repo-when-full" });
+    expect(rejectedRes.status).toBe(503);
+    expect(rejectedRes.body.error.code).toBe("QUEUE_OVERLOADED");
+    expect(rejectedRes.headers["retry-after"]).toBe("30");
+    expect(rows.size).toBe(countBeforeFull);
+
+    // 3. Request trùng job đang chạy/đã hoàn tất vẫn tái sử dụng (deduplicated: true) dù hàng đợi đầy
+    const dedupRes = await request(boundedApp)
+      .post("/api/v1/docs/analyze")
+      .set("X-API-Key", VALID_API_KEY)
+      .send({
+        repo_url: "https://github.com/example/existing-repo",
+        branch: "main",
+        commit_sha: "abcdef12",
+      });
+    expect(dedupRes.status).toBe(202);
+    expect(dedupRes.body.deduplicated).toBe(true);
+    expect(dedupRes.body.job_id).toBe(okRes.body.job_id);
+
+    // 4. Mô phỏng race condition: isFull() false nhưng enqueue() ném QueueOverloadedError -> 503 + mark job failed
+    full = false;
+    throwOnEnqueue = true;
+    const raceRes = await request(boundedApp)
+      .post("/api/v1/docs/analyze")
+      .set("X-API-Key", VALID_API_KEY)
+      .send({ repo_url: "https://github.com/example/race-repo" });
+    expect(raceRes.status).toBe(503);
+    expect(raceRes.body.error.code).toBe("QUEUE_OVERLOADED");
+    const raceRecord = [...rows.values()].find(
+      (r) => r.repo_url === "https://github.com/example/race-repo"
+    );
+    expect(raceRecord?.status).toBe("failed");
+    expect(raceRecord?.error?.code).toBe("QUEUE_OVERLOADED");
   });
 });

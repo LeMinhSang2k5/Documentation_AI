@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   computeModuleImportanceScore,
   groupFilesForDocumentation,
@@ -13,6 +13,7 @@ import {
   analyzeRepositoryToCodeMap,
   buildCodeMap,
   computeCallGraphPageRank,
+  DEFAULT_MAX_SOURCE_FILE_BYTES,
   detectProjectInfo,
   filterExistingSourceFiles,
   findFileConnectedComponents,
@@ -21,7 +22,11 @@ import {
   parseFiles,
   parseRepository,
   parseSourceCode,
+  parseSourceFile,
+  scanRepositoryFiles,
+  SourceFileTooLargeError,
 } from "../../../src/parser/index.js";
+import { logger } from "../../../src/utils/logger.js";
 import type { CodeMapNode, DocItem, ParsedFile } from "../../../src/types/index.js";
 
 describe("Multi-Language AST Parser & Call Graph (TC-AST-01..07, TC-SEC-03..04)", () => {
@@ -349,6 +354,55 @@ export function initVault() {
     } finally {
       await fs.rm(tmpRepo, { recursive: true, force: true }).catch(() => undefined);
       await fs.rm(outsideFile, { force: true }).catch(() => undefined);
+    }
+  });
+
+  it("SEC-03: Chặn file nguồn vượt ngưỡng kích thước (mặc định 1 MB) tại scanner & astReader kèm logger.warn", async () => {
+    expect(DEFAULT_MAX_SOURCE_FILE_BYTES).toBe(1024 * 1024);
+
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    const tmpRepo = await fs.mkdtemp(path.join(os.tmpdir(), "docgen-oversized-"));
+    try {
+      await fs.mkdir(path.join(tmpRepo, "src"), { recursive: true });
+      await fs.writeFile(
+        path.join(tmpRepo, "src", "normal.ts"),
+        "export function safeFn() { return 1; }\n",
+        "utf-8"
+      );
+      // Tạo file > 1 MB mô phỏng file bundle/minified khổng lồ
+      const oversizedPayload = `export const big = "${"a".repeat(DEFAULT_MAX_SOURCE_FILE_BYTES + 1024)}";\n`;
+      await fs.writeFile(path.join(tmpRepo, "src", "hugeBundle.ts"), oversizedPayload, "utf-8");
+
+      // 1. scanRepositoryFiles tự bỏ qua file > 1 MB và ghi cảnh báo
+      const scanned = await scanRepositoryFiles(tmpRepo);
+      expect(scanned).toEqual(["src/normal.ts"]);
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringMatching(/oversized source file/i),
+        expect.objectContaining({ file_path: "src/hugeBundle.ts" })
+      );
+
+      // 2. filterExistingSourceFiles cũng bỏ qua file > 1 MB trong changed_files
+      const filtered = await filterExistingSourceFiles(tmpRepo, [
+        "src/normal.ts",
+        "src/hugeBundle.ts",
+      ]);
+      expect(filtered).toEqual(["src/normal.ts"]);
+
+      // 3. Gọi trực tiếp parseSourceFile / parseSourceCode bị chặn bằng SourceFileTooLargeError trước khi parse WASM
+      await expect(parseSourceFile(tmpRepo, "src/hugeBundle.ts")).rejects.toBeInstanceOf(
+        SourceFileTooLargeError
+      );
+      await expect(
+        parseSourceCode("export const x = '1234567890';", "src/inlineBig.ts", { maxFileBytes: 10 })
+      ).rejects.toBeInstanceOf(SourceFileTooLargeError);
+
+      // 4. analyzeRepositoryToCodeMap bỏ qua file quá lớn mà vẫn trích xuất bình thường file hợp lệ
+      const analysis = await analyzeRepositoryToCodeMap(tmpRepo);
+      expect(analysis.parsedFiles.map((f) => f.file_path)).toEqual(["src/normal.ts"]);
+      expect(analysis.codeMap.some((n) => n.name === "safeFn")).toBe(true);
+    } finally {
+      warnSpy.mockRestore();
+      await fs.rm(tmpRepo, { recursive: true, force: true }).catch(() => undefined);
     }
   });
 

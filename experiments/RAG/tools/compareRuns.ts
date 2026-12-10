@@ -2,16 +2,16 @@
  * Đo lại các lượt chạy của runBenchmark.ts bằng CÙNG MỘT bộ kiểm tra cho cả module và node
  * (số tự báo cáo của pipeline tính khác nhau giữa 2 chế độ nên không so trực tiếp được).
  *
- * npx tsx experiments/granularity/compareRuns.ts --out summary.json <runDir> [<runDir> ...]
+ * npx tsx experiments/RAG/tools/compareRuns.ts --out summary.json <runDir> [<runDir> ...]
  */
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
-import { kiem_tra_cu_phap_so_do_chuan, stripMarkdownFence } from "../../src/ai_harness/tools/checkMermaid.js";
-import { verifyDocument } from "../../src/ai_harness/verifier.js";
-import { analyzeRepositoryToCodeMap } from "../../src/parser/index.js";
-import type { DocItem, LocalJobResult } from "../../src/types/index.js";
+import { kiem_tra_cu_phap_so_do_chuan, stripMarkdownFence } from "../../../src/ai_harness/tools/checkMermaid.js";
+import { verifyDocument } from "../../../src/ai_harness/verifier.js";
+import { analyzeRepositoryToCodeMap } from "../../../src/parser/index.js";
+import type { DocItem, LocalJobResult } from "../../../src/types/index.js";
 
 /** Hợp đồng GET /jobs/:job_id (status=done) với Nhóm 2.2; strict để bắt cả trường lạ. */
 const Contract = z.strictObject({
@@ -78,7 +78,7 @@ async function measure(runDir: string) {
   const run = read<Record<string, unknown> & { mode: string; job_id: string; status: string; wall_ms: number }>("run.json");
   const http = jsonl<HttpRow>(path.join(runDir, "http.jsonl"));
   const calls = jsonl<CallRow>(path.join(runDir, "calls.jsonl"));
-  const gem = http.filter((h) => !h.blocked);
+  const gem = http.filter((h) => !h.blocked && h.status !== undefined); // bỏ dòng ghi chú (blocked, transport_retry)
   const cost = {
     llm_calls: calls.length,
     http_requests: gem.length,

@@ -1,5 +1,7 @@
 # So sánh `module` và `node`: phần RAG ngày 06/12/2026
 
+> **Bản lưu trữ.** Đo trên code `93e1cdd` (trước merge #21, #22, #23). Số dòng trong link mã nguồn theo commit này. Bản hiện hành: [../BAO_CAO_NGAN.md](../BAO_CAO_NGAN.md), [../BAO_CAO_DAY_DU.md](../BAO_CAO_DAY_DU.md).
+
 **Kết luận:** `node` có tài liệu cho 100% số hàm, nhưng tốn thêm 12–46% token và chạy lâu hơn 2,2–3,8 lần. Nên giữ `module` làm mặc định, dùng `node` khi cần hỏi đáp chi tiết từng hàm.
 
 ## 1. Khác nhau là gì?
@@ -62,4 +64,4 @@ Với `module`, AI gọi công cụ đọc mã nguồn 13–14 lần mỗi lư�
 - Mới có 2 repo và 1 model, nên các con số thể hiện xu hướng.
 - Khi hết quota, `node` vẫn báo thành công dù nhiều tài liệu chỉ là khung mẫu. Cần sửa trước khi dùng thật.
 
-Số liệu từng lượt: `summary_0912.json`. Báo cáo chi tiết ([link](BAO_CAO_SO_SANH_MODULE_VS_NODE.md)) dùng 1 lượt TodoAppCloud mỗi chế độ, nên số Todo hơi khác bản này.
+Số liệu từng lượt: `so_lieu.json`. Báo cáo chi tiết ([link](BAO_CAO_DAY_DU.md)) dùng 1 lượt TodoAppCloud mỗi chế độ, nên số Todo hơi khác bản này.

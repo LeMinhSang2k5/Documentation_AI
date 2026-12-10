@@ -5,7 +5,7 @@
  * injects faults. It says nothing about model quality: document text, summary length and completion
  * length are synthetic inputs (swept below), and sizes are characters, not tokens.
  *
- *   npx tsx experiments/granularity/mechanismProbe.ts --repo-dir <clone> --out <result.json>
+ *   npx tsx experiments/RAG/tools/mechanismProbe.ts --repo-dir <clone> --out <result.json>
  *
  * The target repository is only read and parsed, never installed or executed.
  */
@@ -27,9 +27,9 @@ import {
   type LLMGenerateResponse,
   type NodeBatchGenerationResult,
   type PlannedNodeBatch,
-} from "../../src/ai_harness/index.js";
-import { analyzeRepositoryToCodeMap, type RepositoryCodeMapResult } from "../../src/parser/index.js";
-import type { CodeMapNode, DocItem } from "../../src/types/index.js";
+} from "../../../src/ai_harness/index.js";
+import { analyzeRepositoryToCodeMap, type RepositoryCodeMapResult } from "../../../src/parser/index.js";
+import type { CodeMapNode, DocItem } from "../../../src/types/index.js";
 
 // Production defaults: batch sizes are the planner's own defaults (left undefined);
 // jobQueue.ts passes maxNodeBatches=40 and maxRetries=2.
@@ -73,6 +73,12 @@ function scriptedSummary(node: CodeMapNode, profile: TextProfile): string {
   return fitTo(`Tóm tắt ${node.name} (${node.node_id}).`, profile.summaryChars).trim();
 }
 
+/** Từ 8b15cb6 prompt gắn cờ `require_mermaid` cho từng node; code cũ không có cờ -> dùng quy tắc calls >= 2. */
+function wantsDiagram(node: CodeMapNode): boolean {
+  const flag = (node as CodeMapNode & { require_mermaid?: boolean }).require_mermaid;
+  return typeof flag === "boolean" ? flag : node.calls.length >= 2;
+}
+
 function scriptedItem(node: CodeMapNode, profile: TextProfile, fault?: Fault): NodeDocItem {
   const item: NodeDocItem = {
     node_id: node.node_id,
@@ -83,7 +89,7 @@ function scriptedItem(node: CodeMapNode, profile: TextProfile, fault?: Fault): N
       { key: "Tham số & Giá trị trả về", value: "Theo chữ ký trong mã nguồn." },
     ],
     markdown: `## ${node.name}\n\nMô tả luồng xử lý.`,
-    mermaid_diagram: node.calls.length >= 2 ? 'flowchart TD\n  A["start"] --> B["done"]' : null,
+    mermaid_diagram: wantsDiagram(node) ? 'flowchart TD\n  A["start"] --> B["done"]' : null,
   };
   const shortfall = profile.itemChars - JSON.stringify(item).length;
   if (shortfall > 0) item.markdown = fitTo(item.markdown, item.markdown.length + shortfall);
@@ -183,7 +189,16 @@ function buildPrompt(parts: PromptParts): string {
   );
 }
 
-const crossLines = (cross: string): string[] => (cross === NO_EXTERNAL_CALLEES ? [] : cross.split("\n"));
+/** Từ code sau merge #22, ngữ cảnh liên lô được bọc trong <untrusted_source_code>…</untrusted_source_code>. */
+const unwrapUntrusted = (cross: string): string =>
+  cross
+    .split("\n")
+    .filter((l) => !/^<\/?untrusted_source_code[ >]/.test(l))
+    .join("\n");
+const crossLines = (cross: string): string[] => {
+  const inner = unwrapUntrusted(cross);
+  return inner === NO_EXTERNAL_CALLEES ? [] : inner.split("\n");
+};
 const crossLineId = (line: string): string => line.slice(2, line.indexOf(" | "));
 
 // ---------------------------------------------------------------- shared run helpers
@@ -606,6 +621,7 @@ const COMBINED_FAULTS = ["missing", "hallucination", "broken_mermaid"] as const;
 
 async function probePartialRetry(repo: RepositoryCodeMapResult, repoDir: string, batches: PlannedNodeBatch[]) {
   /** Each run faults `faults.length` nodes per eligible batch; rotating the start covers every node. */
+  let ignoredFaults = 0;
   const collect = async (faults: readonly Fault[], profile: TextProfile): Promise<RetryMeasurement[]> => {
     const eligible = batches.filter((b) => b.nodes.length > faults.length);
     const samples: RetryMeasurement[] = [];
@@ -622,6 +638,11 @@ async function probePartialRetry(repo: RepositoryCodeMapResult, repoDir: string,
       for (const b of active) {
         const ids = new Set(b.nodes.map((n) => n.node_id));
         const batchCalls = calls.filter((c) => ids.has(c.requested[0]!.node_id));
+        // Từ 8b15cb6: sơ đồ của node `require_mermaid=false` bị ép null nên lỗi Mermaid không gây retry.
+        if (batchCalls.length === 1 && faults.every((f) => f === "broken_mermaid")) {
+          ignoredFaults++;
+          continue;
+        }
         samples.push(await measureRetry(repo, repoDir, b, batchCalls, profile));
       }
     }
@@ -636,9 +657,12 @@ async function probePartialRetry(repo: RepositoryCodeMapResult, repoDir: string,
   };
   const byScenario: Record<string, ReturnType<typeof aggregateRetries>> = {};
   let workedExample: RetryMeasurement | undefined;
+  const brokenMermaidIgnored: Record<string, number> = {};
   for (const [name, faults] of Object.entries(scenarios)) {
+    ignoredFaults = 0;
     const samples = await collect(faults, DEFAULT_PROFILE);
     byScenario[name] = aggregateRetries(samples);
+    brokenMermaidIgnored[name] = ignoredFaults;
     // Not hand-picked: the first full core batch in execution order, faults on its first three nodes.
     if (faults === COMBINED_FAULTS) workedExample = samples.find((m) => m.tier === "core" && m.batchNodes === 6);
   }
@@ -652,6 +676,7 @@ async function probePartialRetry(repo: RepositoryCodeMapResult, repoDir: string,
   return {
     sizeUnit: "characters; prompt = system + user prompt, without JSON schema and tool declarations",
     byScenario,
+    brokenMermaidIgnored,
     workedExample,
     completionSizeSweep,
   };
@@ -882,7 +907,7 @@ async function probeIssues(repo: RepositoryCodeMapResult, repoDir: string, workD
 async function main(): Promise<void> {
   const { values } = parseArgs({ options: { "repo-dir": { type: "string" }, out: { type: "string" } } });
   if (!values["repo-dir"] || !values.out) {
-    throw new Error("Usage: npx tsx experiments/granularity/mechanismProbe.ts --repo-dir <path> --out <json path>");
+    throw new Error("Usage: npx tsx experiments/RAG/tools/mechanismProbe.ts --repo-dir <path> --out <json path>");
   }
   const repoDir = path.resolve(values["repo-dir"]);
   const outPath = path.resolve(values.out);

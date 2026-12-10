@@ -1,5 +1,7 @@
 # Báo cáo so sánh DOC_GRANULARITY=module và DOC_GRANULARITY=node
 
+> **Bản lưu trữ.** Đo trên code `93e1cdd` (trước merge #21, #22, #23). Số dòng trong link mã nguồn theo commit này. Bản hiện hành: [../BAO_CAO_NGAN.md](../BAO_CAO_NGAN.md), [../BAO_CAO_DAY_DU.md](../BAO_CAO_DAY_DU.md).
+
 > **Dự án:** Code Documentation Generator — Nhóm 2.1 (KAN-20)<br>
 > **Phạm vi:** Đánh giá chế độ sinh tài liệu theo từng hàm, merge ngày 06/12/2026 (PR #19)<br>
 > **Phân công:** Lập trình: BinhLN1105. Kiểm thử, đo đạc và trình bày: Phat Hiep Le<br>
@@ -303,21 +305,21 @@ Khuyến nghị về RAG và tài liệu lỗi thời dựa trên cấu trúc m�
 
 | Nội dung | Vị trí |
 | :--- | :--- |
-| Số liệu tổng hợp của cả 8 lượt | `experiments/results/kan20/summary.json` |
-| Công cụ chạy, so sánh và thử nghiệm cơ chế | `experiments/granularity/` |
-| `result.json`, `metrics.json`, log, preview từng lượt | `data/benchmarks/kan20/` (chỉ có trên máy đo, không đưa lên Git) |
+| Số liệu tổng hợp của cả 8 lượt | `so_lieu_1luot_todo.json` (cùng thư mục) |
+| Công cụ chạy, so sánh và thử nghiệm cơ chế | `experiments/RAG/tools/` |
+| `result.json`, `metrics.json`, log, preview từng lượt | `data/benchmarks/RAG/history/` (chỉ có trên máy đo, không đưa lên Git) |
 
 Đã kiểm tra: API key không xuất hiện trong các file bằng chứng.
 
 ```bash
 # Chạy một lượt (đổi --mode thành module hoặc node)
-npx tsx experiments/granularity/runBenchmark.ts --mode node \
+npx tsx experiments/RAG/tools/runBenchmark.ts --mode node \
   --repo-url https://github.com/LeMinhSang2k5/TodoAppCloud --branch master \
   --commit 58629bb3d8713716511c1c59263c3f8c86816474 \
   --model gemini-3.5-flash-lite --llm-env .env --delay 8000 --out <thư-mục-mới>
 
 # So sánh các lượt
-npx tsx experiments/granularity/compareRuns.ts --out summary.json <lượt-1> <lượt-2>
+npx tsx experiments/RAG/tools/compareRuns.ts --out summary.json <lượt-1> <lượt-2>
 ```
 
 Trích log lượt `node` bị hết quota:

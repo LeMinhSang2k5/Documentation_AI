@@ -1003,6 +1003,8 @@ export class TreeSitterJobQueue implements JobQueue {
 
       let totalToolCalls = 0;
       let totalAttemptsUsed = 0;
+      let fallbackDocsCount = 0;
+      let droppedMermaidCount = 0;
       /** Danh sách tài liệu chính đưa vào result.json (theo module hoặc theo từng node_id) */
       let contentDocs: DocItem[] = [];
       /** Danh sách tài liệu cấp module dùng để tổng hợp overview.md (tránh nhồi 200+ hàm vào overview) */
@@ -1011,6 +1013,7 @@ export class TreeSitterJobQueue implements JobQueue {
 
       if (this.docGranularity === "node" && codeMap.length > 0) {
         // === CHẶNG 3-4 (CHẾ ĐỘ DOC_GRANULARITY=node): Sinh 1 node_id = 1 DocItem theo lô Tô-pô + Graph-Lookup ===
+        const enableNodeTools = (process.env.NODE_ENABLE_TOOLS ?? "").trim().toLowerCase() === "true";
         const nodeRes = await generateNodeDocsInBatches({
           llm,
           codeMap,
@@ -1019,7 +1022,7 @@ export class TreeSitterJobQueue implements JobQueue {
           repoDir: cloned.repoDir,
           maxNodeBatches: this.maxNodeBatches,
           interBatchDelayMs: this.interDocDelayMs,
-          enableTools: true,
+          enableTools: enableNodeTools,
           maxRetries: 2,
         });
 
@@ -1029,6 +1032,8 @@ export class TreeSitterJobQueue implements JobQueue {
 
         totalToolCalls += nodeRes.toolCallsCount;
         totalAttemptsUsed += nodeRes.attemptsUsed;
+        fallbackDocsCount += nodeRes.fallbackDocsCount;
+        droppedMermaidCount += nodeRes.droppedMermaidCount;
         contentDocs = nodeRes.documents;
         overviewInputDocs = nodeRes.featureRollupDocs;
         hadGenerationCalls = nodeRes.batchesProcessed > 0;
@@ -1195,6 +1200,8 @@ export class TreeSitterJobQueue implements JobQueue {
         overview_mode: overviewUsedFallback ? "static_fallback" : "llm_bottom_up",
         overview_module_edges_count: overviewModuleEdgesCount,
         doc_granularity: this.docGranularity,
+        fallback_docs_count: fallbackDocsCount,
+        dropped_mermaid_count: droppedMermaidCount,
         primary_language: projectInfo.primary_language,
         languages: projectInfo.languages,
         frameworks: projectInfo.frameworks,

@@ -6,7 +6,9 @@ import {
   buildNodeDocPath,
   generateNodeDocsInBatches,
   LLMClient,
+  MetricsTracker,
   planTopologicalNodeBatches,
+  sanitizeMarkdownOutput,
 } from "../../../src/ai_harness/index.js";
 import { selectDiverseGeminiFallbackModels } from "../../../src/ai_harness/llmClient.js";
 import type { CodeMapNode, ParsedFile } from "../../../src/types/index.js";
@@ -239,21 +241,31 @@ describe("Per-Node Batched Documentation Generator (DOC_GRANULARITY=node)", () =
     vi.spyOn(llm, "generate").mockImplementation(async (req) => {
       capturedPrompts.push(req.userPrompt);
 
-      // Lô 1: hashPassword (chạy trước nhờ Topological Sort)
-      if (req.userPrompt.includes("fn_sec_hash") && !req.userPrompt.includes("fn_auth_verify")) {
+      // Lô 1 (lá: hashPassword & logout — chạy trước nhờ Topological Sort)
+      if (!req.userPrompt.includes("fn_auth_verify")) {
+        const items = [];
+        if (req.userPrompt.includes("fn_sec_hash")) {
+          items.push({
+            node_id: "fn_sec_hash",
+            title: "hashPassword — Băm mật khẩu",
+            summary: "Băm chuỗi mật khẩu thô và ném lỗi nếu rỗng.",
+            specs: [{ key: "Mục đích", value: "Băm mật khẩu bằng `hashPassword`." }],
+            markdown: "## `hashPassword`\n\nKiểm tra chuỗi đầu vào và trả về bản băm.",
+            mermaid_diagram: null,
+          });
+        }
+        if (req.userPrompt.includes("fn_auth_logout") && req.userPrompt.includes("PARTIAL RETRY")) {
+          items.push({
+            node_id: "fn_auth_logout",
+            title: "logout — Đăng xuất phiên",
+            summary: "Kiểm tra sessionId hợp lệ và đóng phiên.",
+            specs: [{ key: "Mục đích", value: "Hủy phiên bằng `logout`." }],
+            markdown: "## `logout`\n\nTrả về false nếu thiếu sessionId.",
+            mermaid_diagram: null,
+          });
+        }
         return {
-          rawText: JSON.stringify({
-            items: [
-              {
-                node_id: "fn_sec_hash",
-                title: "hashPassword — Băm mật khẩu",
-                summary: "Băm chuỗi mật khẩu thô và ném lỗi nếu rỗng.",
-                specs: [{ key: "Mục đích", value: "Băm mật khẩu bằng `hashPassword`." }],
-                markdown: "## `hashPassword`\n\nKiểm tra chuỗi đầu vào và trả về bản băm.",
-                mermaid_diagram: null,
-              },
-            ],
-          }),
+          rawText: JSON.stringify({ items }),
           usage: { promptTokens: 80, completionTokens: 60, totalTokens: 140 },
           latencyMs: 5,
           provider: "mock",
@@ -746,5 +758,271 @@ describe("Per-Node Batched Documentation Generator (DOC_GRANULARITY=node)", () =
     expect(shortBatches[0]?.nodes).toHaveLength(9);
     expect(shortBatches[0]?.nodeFeatureKeys?.["fn_alpha_1"]).toBeDefined();
     expect(shortBatches[0]?.nodeFeatureKeys?.["fn_gamma_3"]).toBeDefined();
+  });
+
+  it("Nhóm 1 & 2: Mặc định đi thẳng 1-shot JSON Schema (enableTools=false), Partial Retry chỉ gửi pendingNodes, cô lập lỗi schema từng item, kiểm tên bịa trên summary và tính đúng mẫu số Mermaid", async () => {
+    await fs.mkdir(path.join(tmpRepo, "src", "orders"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpRepo, "src", "orders", "service.ts"),
+      [
+        "export function helperLeafA(x: number): number {",
+        "  if (x < 0) return 0;",
+        "  return x + 1;",
+        "}",
+        "export function helperLeafB(x: number): number {",
+        "  if (x < 0) return 0;",
+        "  return x * 2;",
+        "}",
+        "export function calcSimple(a: number): number {",
+        "  const v = helperLeafA(a);",
+        "  const r = v + 10;",
+        "  const s = r * 2;",
+        "  return s;",
+        "}",
+        "export function processComplex(a: number, b: number): number {",
+        "  if (a < 0) return helperLeafA(b);",
+        "  if (b < 0) return helperLeafB(a);",
+        "  if (a === b) return 0;",
+        "  return helperLeafA(a) + helperLeafB(b);",
+        "}",
+      ].join("\n"),
+      "utf-8"
+    );
+
+    const codeMap: CodeMapNode[] = [
+      { node_id: "fn_leaf_a", name: "helperLeafA", file_path: "src/orders/service.ts", start_line: 1, end_line: 4, calls: [] },
+      { node_id: "fn_leaf_b", name: "helperLeafB", file_path: "src/orders/service.ts", start_line: 5, end_line: 8, calls: [] },
+      { node_id: "fn_calc_simple", name: "calcSimple", file_path: "src/orders/service.ts", start_line: 9, end_line: 14, calls: ["fn_leaf_a"] },
+      {
+        node_id: "fn_process_complex",
+        name: "processComplex",
+        file_path: "src/orders/service.ts",
+        start_line: 15,
+        end_line: 20,
+        calls: ["fn_leaf_a", "fn_leaf_b"],
+      },
+    ];
+    const parsedFiles: ParsedFile[] = [
+      {
+        file_path: "src/orders/service.ts",
+        language: "typescript",
+        has_syntax_error: false,
+        imports: [],
+        functions: [
+          { name: "helperLeafA", kind: "function", start_line: 1, end_line: 4, params: ["x"], is_exported: true, raw_calls: [], cyclomatic_complexity: 2 },
+          { name: "helperLeafB", kind: "function", start_line: 5, end_line: 8, params: ["x"], is_exported: true, raw_calls: [], cyclomatic_complexity: 2 },
+          { name: "calcSimple", kind: "function", start_line: 9, end_line: 14, params: ["a"], is_exported: true, raw_calls: ["helperLeafA"], cyclomatic_complexity: 1 },
+          { name: "processComplex", kind: "function", start_line: 15, end_line: 20, params: ["a", "b"], is_exported: true, raw_calls: ["helperLeafA", "helperLeafB"], cyclomatic_complexity: 4 },
+        ],
+      },
+    ];
+
+    const llm = new LLMClient({ provider: "mock" });
+    let batch2Calls = 0;
+    const retryPrompts: string[] = [];
+
+    vi.spyOn(llm, "generate").mockImplementation(async (req) => {
+      // Nhóm 1 (P0): Mặc định enableTools=false -> không gửi toolContext để đi thẳng 1 request kèm JSON Schema
+      expect(req.toolContext).toBeUndefined();
+      expect(req.expectJsonSchema).toBe(true);
+
+      // Lô 1 (lá: helperLeafA & helperLeafB): trả 1 item hợp lệ + 1 item bịa tên hàm trong summary
+      if (!req.userPrompt.includes("fn_calc_simple") && !req.userPrompt.includes("fn_process_complex")) {
+        if (req.userPrompt.includes("PARTIAL RETRY")) {
+          // Partial Retry chỉ gửi mã nguồn của fn_leaf_b, KHÔNG gửi lại fn_leaf_a
+          expect(req.userPrompt).toContain("fn_leaf_b");
+          expect(req.userPrompt).not.toContain("Symbol: helperLeafA");
+          return {
+            rawText: JSON.stringify({
+              items: [
+                {
+                  node_id: "fn_leaf_b",
+                  title: "helperLeafB",
+                  summary: "Nhân đôi số đầu vào bằng `helperLeafB`.",
+                  specs: [{ key: "Mục đích", value: "Tính `helperLeafB`." }],
+                  markdown: "## `helperLeafB`\n\nTrả về `x * 2`.",
+                  mermaid_diagram: null,
+                },
+              ],
+            }),
+            usage: { promptTokens: 50, completionTokens: 50, totalTokens: 100 },
+            latencyMs: 2,
+            provider: "mock",
+            model: "mock",
+            toolCallsCount: 0,
+            toolCallsLog: [],
+          };
+        }
+
+        return {
+          rawText: JSON.stringify({
+            items: [
+              {
+                node_id: "fn_leaf_a",
+                title: "helperLeafA",
+                summary: "Tăng x thêm 1 qua `helperLeafA`.",
+                specs: [{ key: "Mục đích", value: "Trả về `Promise<number>` từ `helperLeafA`." }],
+                markdown: "## `helperLeafA`\n\nTính toán với `Array<number>`.",
+                mermaid_diagram: null,
+              },
+              {
+                node_id: "fn_leaf_b",
+                title: "helperLeafB",
+                // Cố tình bịa tên hàm trong summary -> phải bị bắt và đẩy vào Partial Retry
+                summary: "Gọi hàm bịa `fakeGhostHelper()` để nhân đôi.",
+                specs: [{ key: "Mục đích", value: "Tính `helperLeafB`." }],
+                markdown: "## `helperLeafB`\n\nNhân đôi đầu vào.",
+                mermaid_diagram: null,
+              },
+            ],
+          }),
+          usage: { promptTokens: 80, completionTokens: 70, totalTokens: 150 },
+          latencyMs: 2,
+          provider: "mock",
+          model: "mock",
+          toolCallsCount: 0,
+          toolCallsLog: [],
+        };
+      }
+
+      // Lô 2 (cha: calcSimple + processComplex):
+      // Lượt 1: calcSimple HỢP LỆ, còn processComplex SAI SCHEMA (specs là object thay vì array)
+      // -> Cô lập schema từng item: giữ nguyên calcSimple, chỉ Partial Retry đúng processComplex!
+      batch2Calls += 1;
+      if (batch2Calls === 1) {
+        return {
+          rawText: JSON.stringify({
+            items: [
+              {
+                node_id: "fn_calc_simple",
+                title: "calcSimple",
+                summary: "Cộng 10 và nhân đôi kết quả `helperLeafA`.",
+                specs: [{ key: "Mục đích", value: "Tính đơn giản bằng `calcSimple` và `helperLeafA`." }],
+                markdown: "## `calcSimple`\n\nTrả về `Promise<void>` giả lập khi gọi `helperLeafA`.",
+                mermaid_diagram: null,
+              },
+              {
+                node_id: "fn_process_complex",
+                title: "processComplex",
+                summary: "Xử lý phức tạp.",
+                // Sai kiểu schema: specs phải là array [{ key, value }]
+                specs: { "Mục đích": "Sai định dạng" },
+                markdown: "## `processComplex`",
+                mermaid_diagram: null,
+              },
+            ],
+          }),
+          usage: { promptTokens: 90, completionTokens: 80, totalTokens: 170 },
+          latencyMs: 2,
+          provider: "mock",
+          model: "mock",
+          toolCallsCount: 0,
+          toolCallsLog: [],
+        };
+      }
+
+      // Lượt 2 (Partial Retry): chỉ còn fn_process_complex, mã nguồn chỉ chứa processComplex (không chứa calcSimple)
+      retryPrompts.push(req.userPrompt);
+      return {
+        rawText: JSON.stringify({
+          items: [
+            {
+              node_id: "fn_process_complex",
+              title: "processComplex",
+              summary: "Điều phối `helperLeafA` và `helperLeafB`.",
+              specs: [{ key: "Mục đích", value: "Gọi `helperLeafA` và `helperLeafB`." }],
+              markdown: "## `processComplex`\n\nĐiều phối 2 hàm lá.",
+              // Cố tình để sơ đồ hỏng ở lượt cuối để kiểm chứng droppedMermaidCount & validAfterRetry=false
+              mermaid_diagram: "flowchart TD\n  A[Broken (unquoted)] -> B",
+            },
+          ],
+        }),
+        usage: { promptTokens: 60, completionTokens: 60, totalTokens: 120 },
+        latencyMs: 2,
+        provider: "mock",
+        model: "mock",
+        toolCallsCount: 0,
+        toolCallsLog: [],
+      };
+    });
+
+    const result = await generateNodeDocsInBatches({
+      llm,
+      codeMap,
+      fullRepoCodeMap: codeMap,
+      parsedFiles,
+      repoDir: tmpRepo,
+      coreBatchSize: 2,
+      maxRetries: 1,
+    });
+
+    // 1. Cô lập lỗi schema từng phần tử & Partial Retry thu hẹp mã nguồn đúng pendingNodes
+    expect(batch2Calls).toBe(2);
+    expect(retryPrompts[0]).toContain("Symbol: processComplex");
+    expect(retryPrompts[0]).not.toContain("Symbol: calcSimple");
+
+    // 2. summaryCache không chứa tên bịa `fakeGhostHelper`
+    expect(result.summaryByNodeId.get("fn_leaf_b")).not.toContain("fakeGhostHelper");
+
+    // 3. sanitizeMarkdownOutput bảo toàn `Promise<void>` và `Array<number>` trong code span
+    const calcDoc = result.documents.find((d) => d.source_node_ids[0] === "fn_calc_simple");
+    expect(calcDoc?.markdown).toContain("`Promise<void>`");
+    expect(calcDoc?.markdown).not.toContain("&lt;void&gt;");
+
+    // 4. Tính đúng mẫu số Mermaid: chỉ duy nhất fn_process_complex có require_mermaid=true
+    // và bị hạ null sau khi hết retry -> droppedMermaidCount=1, diagramsChecked=1, validAfterRetry=0%
+    expect(result.droppedMermaidCount).toBe(1);
+    expect(result.fallbackDocsCount).toBe(0);
+    const tracker = new MetricsTracker();
+    for (const c of result.checks) {
+      tracker.recordDocumentCheck(c);
+    }
+    const summary = tracker.summarize();
+    expect(summary.diagramsChecked).toBe(1);
+    expect(summary.mermaidSuccessAfterPercent).toBe(0);
+
+    // 5. sanitizeMarkdownOutput vẫn chặn XSS ngoài backtick
+    const cleaned = sanitizeMarkdownOutput('Trả về `Promise<User>` và <script>alert(1)</script>');
+    expect(cleaned).toContain("`Promise<User>`");
+    expect(cleaned).not.toContain("<script>");
+  });
+
+  it("Nhóm 1 (P0): Hết quota 429 vượt ngưỡng maxQuotaFallbackRatio sẽ ném lỗi LLM_QUOTA_EXCEEDED thay vì báo done giả", async () => {
+    await fs.mkdir(path.join(tmpRepo, "src"), { recursive: true });
+    await fs.writeFile(path.join(tmpRepo, "src", "q.ts"), "export function q1() { return 1; }\nexport function q2() { return 2; }\n");
+
+    const codeMap: CodeMapNode[] = [
+      { node_id: "fn_q1", name: "q1", file_path: "src/q.ts", start_line: 1, end_line: 1, calls: [] },
+      { node_id: "fn_q2", name: "q2", file_path: "src/q.ts", start_line: 2, end_line: 2, calls: [] },
+    ];
+    const parsedFiles: ParsedFile[] = [
+      {
+        file_path: "src/q.ts",
+        language: "typescript",
+        has_syntax_error: false,
+        imports: [],
+        functions: [
+          { name: "q1", kind: "function", start_line: 1, end_line: 1, params: [], is_exported: true, raw_calls: [], cyclomatic_complexity: 1 },
+          { name: "q2", kind: "function", start_line: 2, end_line: 2, params: [], is_exported: true, raw_calls: [], cyclomatic_complexity: 1 },
+        ],
+      },
+    ];
+
+    const llm = new LLMClient({ provider: "mock" });
+    vi.spyOn(llm, "generate").mockRejectedValue(
+      new Error('{"error":{"code":429,"message":"Quota exceeded for quota metric","status":"RESOURCE_EXHAUSTED"}}')
+    );
+
+    await expect(
+      generateNodeDocsInBatches({
+        llm,
+        codeMap,
+        fullRepoCodeMap: codeMap,
+        parsedFiles,
+        repoDir: tmpRepo,
+        maxRetries: 1,
+        maxQuotaFallbackRatio: 0.5,
+      })
+    ).rejects.toThrow(/LLM_QUOTA_EXCEEDED/);
   });
 });

@@ -7,6 +7,7 @@ import type { CodeMapNode, DocItem, ParsedFile } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import type { LLMClient } from "./llmClient.js";
 import {
+  detectOutputPromptLeakage,
   sanitizeDocItemOutput,
   sanitizeMarkdownOutput,
   sanitizeUntrustedSourceCode,
@@ -14,13 +15,13 @@ import {
 } from "./promptGuard.js";
 import {
   AI_NODE_BATCH_JSON_SCHEMA,
-  AINodeBatchOutputSchema,
+  AINodeDocItemSchema,
   type AINodeDocItemOutput,
 } from "./schema.js";
 import { kiem_tra_cu_phap_so_do_chuan, stripMarkdownFence } from "./tools/checkMermaid.js";
 import { doc_nhieu_ma_nguon_ham } from "./tools/readSource.js";
 import { xem_ham_lien_quan } from "./tools/relatedFunctions.js";
-import { verifyDocument } from "./verifier.js";
+import { findHallucinatedSymbolsInText, verifyDocument } from "./verifier.js";
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_NODE_BATCH_PROMPT_PATH = path.join(CURRENT_DIR, "prompts", "node_batch_prompt.txt");
@@ -48,6 +49,8 @@ export interface NodeDocCheckRecord {
   referencedCount: number;
   validBeforeRetry: boolean;
   validAfterRetry: boolean;
+  /** Chỉ tính vào mẫu số Mermaid với các node thực sự có require_mermaid=true */
+  hasDiagram?: boolean;
 }
 
 export interface NodeBatchGenerationParams {
@@ -61,7 +64,10 @@ export interface NodeBatchGenerationParams {
   maxNodeBatches?: number;
   maxRetries?: number;
   interBatchDelayMs?: number;
+  /** Mặc định false: đi thẳng 1 request kèm JSON Schema vì mã nguồn + Graph-Lookup đã nạp sẵn */
   enableTools?: boolean;
+  /** Ngưỡng tỷ lệ tài liệu fallback do lỗi 429/quota để Fail-Fast báo lỗi job (mặc định 0.5 = 50%) */
+  maxQuotaFallbackRatio?: number;
   systemPrompt?: string;
 }
 
@@ -74,6 +80,10 @@ export interface NodeBatchGenerationResult {
   totalTokens: number;
   toolCallsCount: number;
   attemptsUsed: number;
+  /** Số tài liệu phải rơi về khung mẫu tĩnh vì hết retry / lỗi gọi LLM */
+  fallbackDocsCount: number;
+  /** Số sơ đồ Mermaid bắt buộc nhưng phải hạ về null vì vẫn hỏng sau khi hết retry */
+  droppedMermaidCount: number;
   checks: NodeDocCheckRecord[];
 }
 
@@ -497,6 +507,18 @@ export function isFatalLlmAuthError(reason: string): boolean {
   );
 }
 
+/**
+ * Nhận diện lỗi hết hạn mức / giới hạn tốc độ (429, RESOURCE_EXHAUSTED, quota...).
+ * Dùng để phát hiện tình trạng hết quota kéo dài và tránh báo `done` giả bằng khung mẫu tĩnh.
+ */
+export function isLlmQuotaOrRateLimitError(reason: string): boolean {
+  return (
+    /"code":\s*429\b/.test(reason) ||
+    /\bHTTP\s+429\b/i.test(reason) ||
+    /\b429\b|RESOURCE_EXHAUSTED|Too Many Requests|quota|rate[_\s-]?limit/i.test(reason)
+  );
+}
+
 function stripJsonWrapper(raw: string): string {
   return raw
     .trim()
@@ -612,17 +634,23 @@ export async function generateNodeDocsInBatches(
   const systemPrompt = params.systemPrompt ?? (await loadDefaultNodeBatchPrompt());
   const complexityMap = buildNodeComplexityMap(params.parsedFiles);
   const maxRetries = params.maxRetries ?? 2;
-  const enableTools = params.enableTools ?? true;
+  // Mặc định tắt Tool Calling ở chế độ node để đi thẳng 1 request kèm JSON Schema (cắt lỗi gọi Gemini 2 lần tốn 30-38% token)
+  const enableTools = params.enableTools ?? false;
+  const maxQuotaFallbackRatio = params.maxQuotaFallbackRatio ?? 0.5;
   const isRealLlm = params.llm.getProviderInfo().provider !== "mock";
   const interBatchDelayMs = params.interBatchDelayMs ?? 0;
 
   const summaryCache = new Map<string, string>();
   const acceptedEntries: Array<{ featureKey: string; doc: DocItem; summary: string }> = [];
   const checks: NodeDocCheckRecord[] = [];
+  const totalPlannedNodes = batches.reduce((acc, b) => acc + b.nodes.length, 0);
 
   let totalTokens = 0;
   let toolCallsCount = 0;
   let attemptsUsed = 0;
+  let fallbackDocsCount = 0;
+  let droppedMermaidCount = 0;
+  let quotaFallbackNodesCount = 0;
 
   for (let bIdx = 0; bIdx < batches.length; bIdx++) {
     const batch = batches[bIdx]!;
@@ -630,16 +658,16 @@ export async function generateNodeDocsInBatches(
       await new Promise((resolve) => setTimeout(resolve, interBatchDelayMs));
     }
 
-    // Bước 1: Dùng sẵn tool `doc_nhieu_ma_nguon_ham` đọc thân mã nguồn thực tế của các hàm trong lô
+    // Bước 1: Dùng sẵn tool `doc_nhieu_ma_nguon_ham` đọc thân mã nguồn thực tế của các hàm trong lô (cho lượt đầu)
     const batchIds = batch.nodes.map((n) => n.node_id);
-    const sourceRead = await doc_nhieu_ma_nguon_ham(
+    const initialSourceRead = await doc_nhieu_ma_nguon_ham(
       batchIds,
       params.fullRepoCodeMap,
       params.repoDir
     );
 
-    // Bước 2: Graph-Lookup rút chữ ký + tóm tắt các hàm gọi chéo nằm ngoài lô
-    const crossContext = await buildCrossBatchContext(
+    // Bước 2: Graph-Lookup rút chữ ký + tóm tắt các hàm gọi chéo nằm ngoài lô (cho lượt đầu)
+    const initialCrossContext = await buildCrossBatchContext(
       batch.nodes,
       params.fullRepoCodeMap,
       summaryCache,
@@ -657,6 +685,7 @@ export async function generateNodeDocsInBatches(
     // Trạng thái theo dõi từng node trong lô để hỗ trợ Partial Retry (không sinh lại hàm đã PASS)
     let pendingNodes: CodeMapNode[] = [...batch.nodes];
     let retryFeedback = "";
+    let batchHitQuotaError = false;
     const acceptedInBatch = new Map<string, { doc: DocItem; summary: string }>();
     const initialMermaidByNode = new Map<string, boolean>();
     const lastCandidateByNode = new Map<
@@ -664,19 +693,39 @@ export async function generateNodeDocsInBatches(
       {
         doc: DocItem;
         summary: string;
+        summaryClean: boolean;
         hallucinatedCount: number;
         referencedCount: number;
         mermaidValid: boolean;
+        requireMermaid: boolean;
       }
     >();
 
     for (let attempt = 0; attempt <= maxRetries && pendingNodes.length > 0; attempt++) {
       attemptsUsed += 1;
 
+      // Tối ưu Partial Retry: ở các lần thử lại (attempt > 0) chỉ gửi mã nguồn & Graph-Lookup của đúng pendingNodes còn lỗi
+      const isNarrowedRetry = attempt > 0 && pendingNodes.length < batch.nodes.length;
+      const attemptSourceRead = isNarrowedRetry
+        ? await doc_nhieu_ma_nguon_ham(
+            pendingNodes.map((n) => n.node_id),
+            params.fullRepoCodeMap,
+            params.repoDir
+          )
+        : initialSourceRead;
+      const attemptCrossContext = isNarrowedRetry
+        ? await buildCrossBatchContext(
+            pendingNodes,
+            params.fullRepoCodeMap,
+            summaryCache,
+            params.repoDir
+          )
+        : initialCrossContext;
+
       const tierInstruction =
         batch.tier === "core"
-          ? 'Lô hàm nghiệp vụ LÕI: viết specs 4 cặp chi tiết, markdown rõ luồng. Tuân thủ TUYỆT ĐỐI cờ `require_mermaid` của từng node trong danh sách: `require_mermaid: true` BẮT BUỘC vẽ sơ đồ Mermaid thuần túy hợp lệ; `require_mermaid: false` BẮT BUỘC để `mermaid_diagram: null`.'
-          : "Lô hàm NGẮN / TIỆN ÍCH: viết specs gọn 2 cặp, markdown súc tích 2–4 dòng và bắt buộc để mermaid_diagram = null cho toàn bộ node.";
+          ? 'Lô hàm nghiệp vụ LÕI: viết specs là mảng 4 cặp { "key", "value" } chi tiết, markdown rõ luồng. Tuân thủ TUYỆT ĐỐI cờ `require_mermaid` của từng node trong danh sách: `require_mermaid: true` BẮT BUỘC vẽ sơ đồ Mermaid thuần túy hợp lệ; `require_mermaid: false` BẮT BUỘC để `mermaid_diagram: null`.'
+          : 'Lô hàm NGẮN / TIỆN ÍCH: viết specs là mảng 2 cặp { "key", "value" } gọn, markdown súc tích 2–4 dòng và bắt buộc để mermaid_diagram = null cho toàn bộ node.';
 
       const pendingNodesPayload = pendingNodes.map((node) => {
         const complexity = getNodeComplexity(node, complexityMap);
@@ -695,10 +744,10 @@ export async function generateNodeDocsInBatches(
         JSON.stringify(pendingNodesPayload, null, 2),
         "",
         "=== NGỮ CẢNH HÀM LIÊN QUAN NGOÀI LÔ (GRAPH-LOOKUP) ===",
-        crossContext,
+        attemptCrossContext,
         "",
         "=== MÃ NGUỒN THỰC TẾ CỦA CÁC HÀM TRONG LÔ ===",
-        sourceRead.content,
+        attemptSourceRead.content,
         ...(retryFeedback
           ? [
               "",
@@ -736,6 +785,7 @@ export async function generateNodeDocsInBatches(
         rawText = res.rawText;
         totalTokens += res.usage.totalTokens;
         toolCallsCount += res.toolCallsCount ?? 0;
+        batchHitQuotaError = false;
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
 
@@ -747,6 +797,10 @@ export async function generateNodeDocsInBatches(
             reason,
           });
           throw err instanceof Error ? err : new Error(reason);
+        }
+
+        if (isLlmQuotaOrRateLimitError(reason)) {
+          batchHitQuotaError = true;
         }
 
         // Ghi cảnh báo ngay ra log để nhận biết sớm lỗi mạng (fetch failed) hoặc 429/503 thay vì âm thầm retry
@@ -761,13 +815,17 @@ export async function generateNodeDocsInBatches(
         continue;
       }
 
-      // Bước 3: Unpacking JSON mảng items[]
-      let parsedItems: AINodeDocItemOutput[] = [];
+      // Bước 3: Unpacking JSON mảng items[] & kiểm định schema theo từng phần tử (không làm hỏng cả lô khi chỉ 1 item sai)
+      let rawItemsArray: unknown[] = [];
       try {
         const parsedJson: unknown = JSON.parse(stripJsonWrapper(rawText));
-        const validated = AINodeBatchOutputSchema.safeParse(parsedJson);
-        if (!validated.success) {
-          const reason = validated.error.issues.map((i) => i.message).join("; ");
+        if (
+          !parsedJson ||
+          typeof parsedJson !== "object" ||
+          !Array.isArray((parsedJson as Record<string, unknown>).items) ||
+          (parsedJson as { items: unknown[] }).items.length === 0
+        ) {
+          const reason = "Phản hồi JSON thiếu mảng items[] hợp lệ hoặc mảng rỗng";
           logger.warn("Per-node batch JSON schema validation failed", {
             batch_id: batch.batchId,
             attempt: attempt + 1,
@@ -776,7 +834,7 @@ export async function generateNodeDocsInBatches(
           retryFeedback = `JSON không khớp schema { items: [...] }: ${reason}`;
           continue;
         }
-        parsedItems = validated.data.items;
+        rawItemsArray = (parsedJson as { items: unknown[] }).items;
       } catch (parseErr) {
         const reason = parseErr instanceof Error ? parseErr.message : String(parseErr);
         logger.warn("Per-node batch JSON parse failed", {
@@ -789,30 +847,58 @@ export async function generateNodeDocsInBatches(
       }
 
       const itemById = new Map<string, AINodeDocItemOutput>();
-      for (const item of parsedItems) {
-        if (!itemById.has(item.node_id)) {
-          itemById.set(item.node_id, item);
+      const schemaErrorById = new Map<string, string>();
+      for (const rawEntry of rawItemsArray) {
+        const itemResult = AINodeDocItemSchema.safeParse(rawEntry);
+        if (itemResult.success) {
+          if (!itemById.has(itemResult.data.node_id)) {
+            itemById.set(itemResult.data.node_id, itemResult.data);
+          }
+        } else {
+          const candidateId =
+            rawEntry &&
+            typeof rawEntry === "object" &&
+            typeof (rawEntry as Record<string, unknown>).node_id === "string"
+              ? ((rawEntry as Record<string, unknown>).node_id as string).trim()
+              : "";
+          const reason = itemResult.error.issues
+            .map((i) => `${i.path.join(".") || "item"}: ${i.message}`)
+            .join("; ");
+          if (candidateId) {
+            schemaErrorById.set(candidateId, reason);
+          }
+          logger.warn("Per-node item schema validation failed (partial isolation)", {
+            batch_id: batch.batchId,
+            node_id: candidateId || "unknown",
+            attempt: attempt + 1,
+            reason,
+          });
         }
       }
 
-      // Bước 4: Kiểm định độc lập từng node_id bằng `kiem_tra_cu_phap_so_do_chuan` & `verifyDocument`
+      // Bước 4: Kiểm định độc lập từng node_id bằng `kiem_tra_cu_phap_so_do_chuan`, `verifyDocument` & kiểm định `summary`
       const nextPending: CodeMapNode[] = [];
       const feedbackLines: string[] = [];
 
       for (const node of pendingNodes) {
-        const rawItem = itemById.get(node.node_id);
-        if (!rawItem) {
-          if (!initialMermaidByNode.has(node.node_id)) {
-            initialMermaidByNode.set(node.node_id, true);
-          }
-          nextPending.push(node);
-          feedbackLines.push(`- Thiếu tài liệu cho node_id "${node.node_id}" (${node.name}).`);
-          continue;
-        }
-
         const nodeComplexity = getNodeComplexity(node, complexityMap);
         const requireMermaid =
           batch.tier === "core" && shouldRequireMermaidDiagram(node, nodeComplexity);
+        const rawItem = itemById.get(node.node_id);
+
+        if (!rawItem) {
+          if (requireMermaid && !initialMermaidByNode.has(node.node_id)) {
+            initialMermaidByNode.set(node.node_id, false);
+          }
+          nextPending.push(node);
+          const itemSchemaErr = schemaErrorById.get(node.node_id);
+          feedbackLines.push(
+            itemSchemaErr
+              ? `- node_id "${node.node_id}" (${node.name}) sai schema JSON: ${itemSchemaErr}.`
+              : `- Thiếu tài liệu cho node_id "${node.node_id}" (${node.name}).`
+          );
+          continue;
+        }
 
         // Khóa cứng theo ngưỡng AST: nếu require_mermaid = false thì luôn ép null để output ổn định tuyệt đối
         const cleanedMermaid = requireMermaid
@@ -848,7 +934,7 @@ export async function generateNodeDocsInBatches(
               mermaidLiveUrl: "",
             };
 
-        if (!initialMermaidByNode.has(node.node_id)) {
+        if (requireMermaid && !initialMermaidByNode.has(node.node_id)) {
           initialMermaidByNode.set(node.node_id, mermaidCheck.valid);
         }
 
@@ -856,17 +942,32 @@ export async function generateNodeDocsInBatches(
           candidateDoc,
           [node],
           params.fullRepoCodeMap,
-          sourceRead.content,
+          attemptSourceRead.content,
           mermaidCheck
         );
 
-        const passedAllChecks = verification.passed && !missingRequiredMermaid;
+        // Kiểm tra chống bịa tên hàm và rò rỉ prompt ngay trên trường `summary` trước khi lưu vào summaryCache
+        const summaryHallucinationCheck = findHallucinatedSymbolsInText(
+          safeSummary,
+          params.fullRepoCodeMap,
+          attemptSourceRead.content
+        );
+        const summaryLeakage = detectOutputPromptLeakage(safeSummary);
+        const summaryClean =
+          summaryHallucinationCheck.hallucinatedSymbols.length === 0 && summaryLeakage.length === 0;
+
+        const passedAllChecks = verification.passed && !missingRequiredMermaid && summaryClean;
         lastCandidateByNode.set(node.node_id, {
           doc: candidateDoc,
           summary: safeSummary,
-          hallucinatedCount: verification.hallucinatedSymbols.length,
-          referencedCount: verification.referencedSymbolCount,
+          summaryClean,
+          hallucinatedCount:
+            verification.hallucinatedSymbols.length +
+            summaryHallucinationCheck.hallucinatedSymbols.length,
+          referencedCount:
+            verification.referencedSymbolCount + summaryHallucinationCheck.referencedSymbolCount,
           mermaidValid: verification.mermaidCheck.valid && !missingRequiredMermaid,
+          requireMermaid,
         });
 
         if (passedAllChecks) {
@@ -878,8 +979,9 @@ export async function generateNodeDocsInBatches(
           checks.push({
             hallucinatedCount: verification.hallucinatedSymbols.length,
             referencedCount: verification.referencedSymbolCount,
-            validBeforeRetry: initialMermaidByNode.get(node.node_id) ?? true,
+            validBeforeRetry: requireMermaid ? (initialMermaidByNode.get(node.node_id) ?? true) : true,
             validAfterRetry: verification.mermaidCheck.valid,
+            hasDiagram: requireMermaid,
           });
         } else {
           const retryReasons: string[] = [];
@@ -890,6 +992,18 @@ export async function generateNodeDocsInBatches(
           }
           if (verification.feedbackForRetry) {
             retryReasons.push(verification.feedbackForRetry);
+          }
+          if (summaryHallucinationCheck.hallucinatedSymbols.length > 0) {
+            retryReasons.push(
+              `Trường summary chứa định danh nghi bịa đặt: ${summaryHallucinationCheck.hallucinatedSymbols
+                .map((s) => `\`${s}\``)
+                .join(", ")}. Hãy viết lại summary chỉ dùng tên hàm có thật trong code_map.`
+            );
+          }
+          if (summaryLeakage.length > 0) {
+            retryReasons.push(
+              `Trường summary chứa dấu hiệu rò rỉ prompt/bí mật (${summaryLeakage.join(", ")}).`
+            );
           }
           nextPending.push(node);
           feedbackLines.push(
@@ -905,6 +1019,9 @@ export async function generateNodeDocsInBatches(
     // Xử lý fallback an toàn cho các node vẫn còn sót/lỗi sau hết lượt Partial Retry
     for (const node of batch.nodes) {
       const nodeFeatureKey = batch.nodeFeatureKeys?.[node.node_id] ?? batch.featureKey;
+      const nodeComplexity = getNodeComplexity(node, complexityMap);
+      const requireMermaid =
+        batch.tier === "core" && shouldRequireMermaidDiagram(node, nodeComplexity);
       const okEntry = acceptedInBatch.get(node.node_id);
       if (okEntry) {
         acceptedEntries.push({
@@ -917,24 +1034,39 @@ export async function generateNodeDocsInBatches(
 
       const lastTry = lastCandidateByNode.get(node.node_id);
       if (lastTry) {
-        // Nếu chỉ lỗi Mermaid, hạ mermaid_diagram về null để vẫn giữ toàn bộ nội dung phân tích hợp lệ
+        // Nếu chỉ lỗi Mermaid, hạ mermaid_diagram về null nhưng ghi nhận trung thực validAfterRetry=false và tăng droppedMermaidCount
+        const droppedDiagram = lastTry.requireMermaid && !lastTry.mermaidValid;
+        if (droppedDiagram) {
+          droppedMermaidCount += 1;
+        }
         const safeDoc: DocItem = lastTry.mermaidValid
           ? lastTry.doc
           : { ...lastTry.doc, mermaid_diagram: null };
-        summaryCache.set(node.node_id, lastTry.summary);
+        // Nếu summary vẫn chứa tên bịa hoặc rò rỉ, dùng summary tĩnh an toàn để không lan sang Graph-Lookup của lô cha
+        const safeSummaryForCache = lastTry.summaryClean
+          ? lastTry.summary
+          : buildStaticFallbackNodeDoc(node, params.fullRepoCodeMap).summary;
+        summaryCache.set(node.node_id, safeSummaryForCache);
         acceptedEntries.push({
           featureKey: nodeFeatureKey,
           doc: safeDoc,
-          summary: lastTry.summary,
+          summary: safeSummaryForCache,
         });
         checks.push({
           hallucinatedCount: lastTry.hallucinatedCount,
           referencedCount: lastTry.referencedCount,
-          validBeforeRetry: initialMermaidByNode.get(node.node_id) ?? false,
-          validAfterRetry: true,
+          validBeforeRetry: lastTry.requireMermaid
+            ? (initialMermaidByNode.get(node.node_id) ?? false)
+            : true,
+          validAfterRetry: lastTry.requireMermaid ? lastTry.mermaidValid : true,
+          hasDiagram: lastTry.requireMermaid,
         });
       } else {
         const fallback = buildStaticFallbackNodeDoc(node, params.fullRepoCodeMap);
+        fallbackDocsCount += 1;
+        if (batchHitQuotaError) {
+          quotaFallbackNodesCount += 1;
+        }
         summaryCache.set(node.node_id, fallback.summary);
         acceptedEntries.push({
           featureKey: nodeFeatureKey,
@@ -944,10 +1076,28 @@ export async function generateNodeDocsInBatches(
         checks.push({
           hallucinatedCount: 0,
           referencedCount: 0,
-          validBeforeRetry: initialMermaidByNode.get(node.node_id) ?? true,
-          validAfterRetry: true,
+          validBeforeRetry: false,
+          validAfterRetry: false,
+          hasDiagram: requireMermaid,
         });
       }
+    }
+
+    // Chặn báo `done` giả khi lỗi 429/quota kéo dài khiến tỷ lệ tài liệu fallback vượt ngưỡng cho phép
+    if (
+      batchHitQuotaError &&
+      totalPlannedNodes > 0 &&
+      quotaFallbackNodesCount / totalPlannedNodes > maxQuotaFallbackRatio
+    ) {
+      const pct = Math.round((quotaFallbackNodesCount / totalPlannedNodes) * 100);
+      logger.error("Per-node generation aborted due to excessive LLM quota (429) fallbacks", {
+        quota_fallback_nodes: quotaFallbackNodesCount,
+        total_planned_nodes: totalPlannedNodes,
+        fallback_percent: pct,
+      });
+      throw new Error(
+        `LLM_QUOTA_EXCEEDED: Hết hạn mức gọi LLM (429) khiến ${quotaFallbackNodesCount}/${totalPlannedNodes} hàm (${pct}%) phải dùng khung mẫu tĩnh.`
+      );
     }
   }
 
@@ -959,6 +1109,8 @@ export async function generateNodeDocsInBatches(
     totalTokens,
     toolCallsCount,
     attemptsUsed,
+    fallbackDocsCount,
+    droppedMermaidCount,
     checks,
   };
 }

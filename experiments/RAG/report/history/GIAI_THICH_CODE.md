@@ -1,10 +1,12 @@
 # Giải thích code ngày 06/12/2026
 
+> **Bản lưu trữ.** Đo trên code `93e1cdd` (trước merge #21, #22, #23). Số dòng trong link mã nguồn theo commit này. Bản hiện hành: [../BAO_CAO_NGAN.md](../BAO_CAO_NGAN.md), [../BAO_CAO_DAY_DU.md](../BAO_CAO_DAY_DU.md).
+
 > **Phạm vi:** 3 commit của BinhLN1105 ngày 06/12/2026 (KAN-20), đã merge vào `main` qua PR #19
 
 **Mục tiêu:** trước đây một tài liệu gom nhiều hàm (`module`). Code mới cho phép viết **một tài liệu riêng cho mỗi hàm** (`node`), và tự đưa tóm tắt của các hàm liên quan vào prompt cho AI.
 
-Số liệu so sánh hai chế độ: [báo cáo ngắn](BAO_CAO_NGAN_RAG.md).
+Số liệu so sánh hai chế độ: [báo cáo ngắn](BAO_CAO_NGAN.md).
 
 ## 1. Tóm tắt
 
@@ -44,24 +46,24 @@ flowchart TD
 
 ## 3. Commit `ad64071`: bộ sinh tài liệu theo từng hàm
 
-File chính: [nodeBatchGenerator.ts](../../../src/ai_harness/nodeBatchGenerator.ts), 757 dòng, hoàn toàn mới.
+File chính: [nodeBatchGenerator.ts](../../../../src/ai_harness/nodeBatchGenerator.ts), 757 dòng, hoàn toàn mới.
 
 ### 3.1. Nhóm hàm chia lô
 
-**[`buildNodeComplexityMap(parsedFiles)`](../../../src/ai_harness/nodeBatchGenerator.ts#L89)**
+**[`buildNodeComplexityMap(parsedFiles)`](../../../../src/ai_harness/nodeBatchGenerator.ts#L89)**
 Tạo bảng tra độ phức tạp của từng hàm, tức số nhánh rẽ. Mỗi hàm được lưu dưới vài khóa khác nhau (có tên hàm, có tên lớp, chỉ có file và dòng) để vẫn tìm được khi tên trong `code_map` viết hơi khác.
 
-**[`getNodeComplexity(node, complexityMap)`](../../../src/ai_harness/nodeBatchGenerator.ts#L104)**
+**[`getNodeComplexity(node, complexityMap)`](../../../../src/ai_harness/nodeBatchGenerator.ts#L104)**
 Tra bảng trên: thử khóa có tên hàm, rồi khóa chỉ có vị trí. Không thấy thì trả về 1.
 
-**[`isCoreBusinessNode(node, complexity)`](../../../src/ai_harness/nodeBatchGenerator.ts#L113)**
+**[`isCoreBusinessNode(node, complexity)`](../../../../src/ai_harness/nodeBatchGenerator.ts#L113)**
 Quyết định hàm thuộc loại `core` (viết kỹ) hay `short` (viết gọn). Hàm là `core` nếu thỏa **một** trong ba điều kiện: độ phức tạp từ 2, có gọi hàm nội bộ khác, hoặc dài từ 5 dòng.
 
-**[`buildNodeDocPath(node)`](../../../src/ai_harness/nodeBatchGenerator.ts#L119)**
+**[`buildNodeDocPath(node)`](../../../../src/ai_harness/nodeBatchGenerator.ts#L119)**
 Tạo đường dẫn tài liệu, ví dụ `functions/src/security/hash.ts/hashPassword.md`. Ký tự lạ trong tên hàm được đổi thành `_`.
 *Hạn chế:* hai hàm trùng tên trong cùng file sẽ có cùng đường dẫn.
 
-**[`planTopologicalNodeBatches(codeMap, fullRepoCodeMap, parsedFiles, options)`](../../../src/ai_harness/nodeBatchGenerator.ts#L130)**
+**[`planTopologicalNodeBatches(codeMap, fullRepoCodeMap, parsedFiles, options)`](../../../../src/ai_harness/nodeBatchGenerator.ts#L130)**
 Hàm lập kế hoạch, trả về danh sách lô đã xếp thứ tự. Các bước:
 
 1. Gom hàm theo tính năng nghiệp vụ, để hàm liên quan nằm gần nhau.
@@ -77,29 +79,29 @@ Vì sắp theo lô chứ không theo từng hàm, và có gọi vòng, nên khô
 
 Đây không phải RAG vector: hệ thống không dùng embedding mà tra đồ thị gọi hàm để tìm đúng hàm liên quan.
 
-**[`readFunctionSignatureSnippet(node, repoDir)`](../../../src/ai_harness/nodeBatchGenerator.ts#L287)**
+**[`readFunctionSignatureSnippet(node, repoDir)`](../../../../src/ai_harness/nodeBatchGenerator.ts#L287)**
 Đọc tối đa 3 dòng đầu của hàm, gộp thành một dòng không quá 180 ký tự. Dùng khi hàm được gọi chưa có tóm tắt. Hàm này chặn đường dẫn trỏ ra ngoài thư mục repo; nếu không đọc được file thì chỉ trả về tên và vị trí.
 
-**[`buildCrossBatchContext(batchNodes, fullRepoCodeMap, summaryCache, repoDir)`](../../../src/ai_harness/nodeBatchGenerator.ts#L309)**
+**[`buildCrossBatchContext(batchNodes, fullRepoCodeMap, summaryCache, repoDir)`](../../../../src/ai_harness/nodeBatchGenerator.ts#L309)**
 Tìm mọi hàm **ngoài lô** mà các hàm trong lô gọi tới. Có tóm tắt thì dùng tóm tắt, chưa có thì dùng đoạn đầu hàm. Kết quả là một danh sách ngắn để đưa vào prompt.
 
 ### 3.3. Nhóm hàm phụ
 
-**[`loadDefaultNodeBatchPrompt()`](../../../src/ai_harness/nodeBatchGenerator.ts#L79)**
+**[`loadDefaultNodeBatchPrompt()`](../../../../src/ai_harness/nodeBatchGenerator.ts#L79)**
 Đọc prompt từ `node_batch_prompt.txt`. Nếu file thiếu hoặc rỗng thì dùng bản prompt ngắn viết sẵn trong code.
 
-**[`stripJsonWrapper(raw)`](../../../src/ai_harness/nodeBatchGenerator.ts#L345)**
+**[`stripJsonWrapper(raw)`](../../../../src/ai_harness/nodeBatchGenerator.ts#L345)**
 Bỏ dấu bọc ` ```json ` mà AI hay thêm quanh JSON, để `JSON.parse` đọc được.
 
-**[`buildStaticFallbackNodeDoc(node, fullRepoCodeMap)`](../../../src/ai_harness/nodeBatchGenerator.ts#L353)**
+**[`buildStaticFallbackNodeDoc(node, fullRepoCodeMap)`](../../../../src/ai_harness/nodeBatchGenerator.ts#L353)**
 Tạo tài liệu dạng khung mẫu, không cần AI, chỉ có tên hàm, vị trí và các hàm được gọi. Nhờ vậy hàm nào trong lô cũng có tài liệu, nhưng nội dung không giải thích hàm làm gì.
 
-**[`buildFeatureRollupDocs(entries)`](../../../src/ai_harness/nodeBatchGenerator.ts#L398)**
+**[`buildFeatureRollupDocs(entries)`](../../../../src/ai_harness/nodeBatchGenerator.ts#L398)**
 Gom tài liệu từng hàm thành một bản tóm tắt cho mỗi tính năng, lấy tối đa 12 tóm tắt. Bản này chỉ dùng để viết `overview.md`, không nằm trong kết quả trả về.
 
 ### 3.4. Hàm điều phối chính
 
-**[`generateNodeDocsInBatches(params)`](../../../src/ai_harness/nodeBatchGenerator.ts#L443)**
+**[`generateNodeDocsInBatches(params)`](../../../../src/ai_harness/nodeBatchGenerator.ts#L443)**
 Gọi tất cả các hàm trên. Với mỗi lô:
 
 1. Nghỉ một khoảng nếu dùng AI thật, để hạn chế lỗi 429.
@@ -114,16 +116,16 @@ Hàm trả về danh sách tài liệu, bản tóm tắt theo tính năng, số 
 
 ## 4. Commit `ad64071`: các file được sửa kèm
 
-**[llmClient.ts](../../../src/ai_harness/llmClient.ts)** (nơi gọi AI)
+**[llmClient.ts](../../../../src/ai_harness/llmClient.ts)** (nơi gọi AI)
 
 | Hàm | Thay đổi |
 | :--- | :--- |
-| [`runGeminiConversation`](../../../src/ai_harness/llmClient.ts#L159) | Nhận JSON Schema tùy chọn qua `responseJsonSchema`. Không truyền thì dùng schema cũ của `module`. Câu nhắc "hãy xuất JSON" cũng đổi theo chế độ. |
-| [`generateOpenAI`](../../../src/ai_harness/llmClient.ts#L327) | Đổi bước kiểm tra JSON và câu nhắc theo chế độ, tương tự trên. |
-| [`generateMock`](../../../src/ai_harness/llmClient.ts#L481) | Thêm chế độ giả lập `node_batch`: tự tạo tài liệu mẫu cho từng hàm để kiểm thử không cần mạng. |
-| [`isValidStructuredDocumentJson`](../../../src/ai_harness/llmClient.ts#L683) | Thêm tham số `isNodeBatch` để chọn đúng schema khi kiểm tra. |
+| [`runGeminiConversation`](../../../../src/ai_harness/llmClient.ts#L159) | Nhận JSON Schema tùy chọn qua `responseJsonSchema`. Không truyền thì dùng schema cũ của `module`. Câu nhắc "hãy xuất JSON" cũng đổi theo chế độ. |
+| [`generateOpenAI`](../../../../src/ai_harness/llmClient.ts#L327) | Đổi bước kiểm tra JSON và câu nhắc theo chế độ, tương tự trên. |
+| [`generateMock`](../../../../src/ai_harness/llmClient.ts#L481) | Thêm chế độ giả lập `node_batch`: tự tạo tài liệu mẫu cho từng hàm để kiểm thử không cần mạng. |
+| [`isValidStructuredDocumentJson`](../../../../src/ai_harness/llmClient.ts#L683) | Thêm tham số `isNodeBatch` để chọn đúng schema khi kiểm tra. |
 
-**[schema.ts](../../../src/ai_harness/schema.ts)** (khuôn dữ liệu AI phải trả về)
+**[schema.ts](../../../../src/ai_harness/schema.ts)** (khuôn dữ liệu AI phải trả về)
 
 | Tên | Vai trò |
 | :--- | :--- |
@@ -133,15 +135,15 @@ Hàm trả về danh sách tài liệu, bản tóm tắt theo tính năng, số 
 
 **Các file còn lại**
 
-- [node_batch_prompt.txt](../../../src/ai_harness/prompts/node_batch_prompt.txt): prompt mới, yêu cầu đủ mọi `node_id`, không bịa tên, và viết `summary` 1–2 câu cho lô sau dùng.
-- [harnessTypes.ts](../../../src/ai_harness/harnessTypes.ts): thêm kiểu cho `responseJsonSchema` và chế độ giả lập `node_batch`.
-- [index.ts](../../../src/ai_harness/index.ts): export các hàm và kiểu mới.
+- [node_batch_prompt.txt](../../../../src/ai_harness/prompts/node_batch_prompt.txt): prompt mới, yêu cầu đủ mọi `node_id`, không bịa tên, và viết `summary` 1–2 câu cho lô sau dùng.
+- [harnessTypes.ts](../../../../src/ai_harness/harnessTypes.ts): thêm kiểu cho `responseJsonSchema` và chế độ giả lập `node_batch`.
+- [index.ts](../../../../src/ai_harness/index.ts): export các hàm và kiểu mới.
 
 ## 5. Commit `5d2f754`: nối vào pipeline và tìm framework
 
-### 5.1. [jobQueue.ts](../../../src/api/jobQueue.ts)
+### 5.1. [jobQueue.ts](../../../../src/api/jobQueue.ts)
 
-**[`constructor` của `TreeSitterJobQueue`](../../../src/api/jobQueue.ts#L806)**
+**[`constructor` của `TreeSitterJobQueue`](../../../../src/api/jobQueue.ts#L806)**
 Đọc thêm hai cấu hình. Tùy chọn truyền trong code được ưu tiên hơn biến môi trường.
 
 | Cấu hình | Mặc định | Ý nghĩa |
@@ -149,7 +151,7 @@ Hàm trả về danh sách tài liệu, bản tóm tắt theo tính năng, số 
 | `DOC_GRANULARITY` | `module` | Chỉ giá trị `node` mới bật chế độ mới; giá trị khác đều về `module` |
 | `MAX_AI_NODE_BATCHES` | 40 | Số lô tối đa cho một job |
 
-**[`processRealJob`](../../../src/api/jobQueue.ts#L901)**
+**[`processRealJob`](../../../../src/api/jobQueue.ts#L901)**
 Hàm chạy toàn bộ một job, nay rẽ thành hai nhánh:
 
 - **`node`**: gọi `generateNodeDocsInBatches`, rồi ghi kết quả kiểm tra từng hàm vào số liệu.
@@ -157,9 +159,9 @@ Hàm chạy toàn bộ một job, nay rẽ thành hai nhánh:
 
 Sau đó hai nhánh nhập lại để viết `overview.md`. Nhánh `node` dùng bản tóm tắt theo tính năng để prompt không quá dài. Ở chế độ `node`, `overview.md` đứng **đầu** danh sách tài liệu; ở `module` nó đứng **cuối**. Metadata của job có thêm `doc_granularity`.
 
-### 5.2. [projectDetector.ts](../../../src/parser/projectDetector.ts)
+### 5.2. [projectDetector.ts](../../../../src/parser/projectDetector.ts)
 
-**[`detectProjectInfo`](../../../src/parser/projectDetector.ts#L172)**
+**[`detectProjectInfo`](../../../../src/parser/projectDetector.ts#L172)**
 Trước đây chỉ tìm framework ở thư mục gốc và một cấp con. Nay tìm thêm cấp thứ hai, ví dụ `apps/web/package.json`. Danh sách thư mục bỏ qua có thêm `target`, `venv`, `__pycache__`, `coverage`, `vendor`. Thay đổi này có tác dụng ở **cả hai chế độ**.
 
 Kết quả đo trên `next-fast-turbo`: trước không tìm thấy framework nào, sau tìm được FastAPI, Next.js, React và Tailwind CSS.
@@ -190,4 +192,4 @@ Commit này không có bài kiểm thử riêng cho việc tìm framework ở c�
 | `generateNodeDocsInBatches` | Partial Retry chỉ xin lại hàm lỗi, nhưng vẫn gửi mã nguồn của cả lô |
 | `planTopologicalNodeBatches` | Repo cần hơn 40 lô sẽ thiếu tài liệu cho các lô bị loại. TodoAppCloud (188 hàm) đã cần 39 lô |
 
-Bằng chứng ở mục 8 của [báo cáo chi tiết](BAO_CAO_SO_SANH_MODULE_VS_NODE.md).
+Bằng chứng ở mục 8 của [báo cáo chi tiết](BAO_CAO_DAY_DU.md).

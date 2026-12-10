@@ -4,21 +4,25 @@
  * - Khóa model: chặn bước tự dò model dự phòng của LLMClient để 2 chế độ luôn dùng đúng 1 model.
  * - Ghi lại từng request Gemini (status, modelVersion, token) nhưng KHÔNG ghi header/API key.
  *
- * npx tsx experiments/granularity/runBenchmark.ts --mode node --repo-url <url> --branch <b> --commit <sha> \
- *   --model gemini-3.5-flash-lite --llm-env <.env> --delay 8000 --out <thư mục trống>
+ * npx tsx experiments/RAG/tools/runBenchmark.ts --mode node --repo-url <url> --branch <b> --commit <sha> \
+ *   --model gemini-3.5-flash-lite [--llm-env .env] [--api-key-var GEMINI_API_KEY2] --delay 8000 --out <thư mục trống>
+ *
+ * --llm-env      file env chứa key (mặc định: .env ở thư mục gốc repo).
+ * --fetch-retries số lần thử lại 1 request khi Gemini trả 500/503/504 (mặc định 6, 0 = tắt).
+ * --api-key-var  tên biến chứa API key trong file đó (mặc định LLM_API_KEY), vd GEMINI_API_KEY2 để dùng key thứ 2.
  */
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { parseArgs } from "node:util";
-import { LLMClient } from "../../src/ai_harness/llmClient.js";
-import { MetricsTracker } from "../../src/ai_harness/metrics.js";
-import { TreeSitterJobQueue } from "../../src/api/jobQueue.js";
-import { createApp } from "../../src/index.js";
-import { LocalFileStorage } from "../../src/storage/fileStorage.js";
-import type { JobStore } from "../../src/storage/jobStore.js";
-import type { JobPatch, JobRecord, NewJobRecord } from "../../src/types/index.js";
+import { LLMClient } from "../../../src/ai_harness/llmClient.js";
+import { MetricsTracker } from "../../../src/ai_harness/metrics.js";
+import { TreeSitterJobQueue } from "../../../src/api/jobQueue.js";
+import { createApp } from "../../../src/index.js";
+import { LocalFileStorage } from "../../../src/storage/fileStorage.js";
+import type { JobStore } from "../../../src/storage/jobStore.js";
+import type { JobPatch, JobRecord, NewJobRecord } from "../../../src/types/index.js";
 
 const { values: args } = parseArgs({
   options: {
@@ -27,8 +31,10 @@ const { values: args } = parseArgs({
     branch: { type: "string", default: "main" },
     commit: { type: "string" },
     model: { type: "string" },
-    "llm-env": { type: "string" },
+    "llm-env": { type: "string", default: ".env" },
+    "api-key-var": { type: "string", default: "LLM_API_KEY" },
     delay: { type: "string", default: "8000" },
+    "fetch-retries": { type: "string", default: "6" },
     out: { type: "string" },
   },
 });
@@ -44,13 +50,18 @@ const outDir = path.resolve(need("out"));
 if (fs.existsSync(outDir)) throw new Error(`--out đã tồn tại: ${outDir}`);
 const model = need("model");
 
-// Chỉ nạp LLM_* từ file env (không nạp khóa Supabase hay biến khác)
+// Chỉ nạp LLM_PROVIDER, LLM_BASE_URL và biến key được chọn (không nạp khóa Supabase hay biến khác)
+const keyVar = need("api-key-var");
+const unquote = (v: string): string => v.trim().replace(/^["']|["']$/g, "");
+process.env.LLM_API_KEY = "";
 for (const line of fs.readFileSync(need("llm-env"), "utf8").split(/\r?\n/)) {
-  const m = /^(LLM_(?:PROVIDER|API_KEY|BASE_URL))=(.*)$/.exec(line);
-  if (m) process.env[m[1]!] = m[2]!.trim().replace(/^["']|["']$/g, "");
+  const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
+  if (!m) continue;
+  if (m[1] === "LLM_PROVIDER" || m[1] === "LLM_BASE_URL") process.env[m[1]] = unquote(m[2]!);
+  if (m[1] === keyVar) process.env.LLM_API_KEY = unquote(m[2]!);
 }
 const secret = process.env.LLM_API_KEY ?? "";
-if (!secret) throw new Error("LLM_API_KEY trống: từ chối chạy để không rơi về mock.");
+if (!secret) throw new Error(`${keyVar} trống hoặc không có trong --llm-env: từ chối chạy để không rơi về mock.`);
 process.env.LLM_MODEL = model;
 process.env.API_KEY = crypto.randomBytes(16).toString("hex");
 process.env.MAX_AI_MODULES = "50";
@@ -74,6 +85,7 @@ for (const level of ["log", "warn", "error"] as const) {
 }
 
 const realFetch = globalThis.fetch;
+const fetchRetries = Number(args["fetch-retries"]);
 globalThis.fetch = async (input, init) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   if (!url.includes("generativelanguage.googleapis.com")) return realFetch(input, init);
@@ -81,6 +93,21 @@ globalThis.fetch = async (input, init) => {
     append("http.jsonl", { at: Date.now(), blocked: "model_fallback_discovery" });
     return new Response("{}", { status: 503 });
   }
+  // Thử lại ở tầng HTTP khi Gemini quá tải (500/503/504), theo khuyến nghị của Google:
+  // exponential backoff + jitter (4s, 8s, 16s, 32s, 60s, 60s). Không thử lại 429 (hết quota)
+  // để runner xoay key. Request 503 không tiêu token; pipeline chỉ thấy request chậm hơn.
+  // Mỗi lần gửi có hạn 45s riêng (bằng httpOptions.timeout của llmClient) thay cho signal
+  // của SDK: signal đó đếm cả thời gian chờ backoff nên sẽ huỷ request giữa chừng.
+  for (let attempt = 0; ; attempt++) {
+    const res = await loggedFetch(input, { ...init, signal: AbortSignal.timeout(45_000) });
+    if (![500, 503, 504].includes(res.status) || attempt >= fetchRetries) return res;
+    const waitMs = Math.min(60_000, 4000 * 2 ** attempt) * (0.75 + Math.random() * 0.5);
+    append("http.jsonl", { at: Date.now(), transport_retry: attempt + 1, wait_ms: Math.round(waitMs) });
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
+};
+
+async function loggedFetch(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> {
   const started = Date.now();
   try {
     const res = await realFetch(input, init);
@@ -104,7 +131,7 @@ globalThis.fetch = async (input, init) => {
     append("http.jsonl", { at: started, ms: Date.now() - started, status: 0, error: String(err) });
     throw err;
   }
-};
+}
 
 const origGenerate = LLMClient.prototype.generate;
 LLMClient.prototype.generate = async function (request) {
@@ -205,6 +232,9 @@ fs.writeFileSync(
       {
         mode,
         model,
+        api_key_var: keyVar,
+        fetch_retries: fetchRetries,
+        llm_temperature: process.env.LLM_TEMPERATURE ?? "(mặc định của code)",
         job_id: accepted.job_id,
         status: job.status,
         error: job.error,

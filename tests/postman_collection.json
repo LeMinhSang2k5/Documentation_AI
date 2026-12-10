@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "21a0c0de-2026-4d0c-9a21-000000000001",
     "name": "Nhóm 2.1 - Code Documentation Generator HTTP API",
-    "description": "Bộ test Postman Tuần 1 cho 2 HTTP API của Nhóm 2.1.\n\nHướng dẫn trước khi bấm Send:\n1. Chạy `npm run dev` ở terminal.\n2. Bấm vào tên Collection -> tab **Variables** -> dán giá trị `API_KEY` trong file `.env` của bạn vào cột **Current value** của biến `api_key` -> bấm **Save**.\n3. Chạy TC3 (`POST /analyze`), Postman sẽ tự động lưu `job_id` vào biến `{{job_id}}` để bạn bấm chạy tiếp TC4/TC5 ngay!",
+    "description": "Bộ kiểm thử Postman chuẩn hóa theo API Contract & QA/UAT Specification cho HTTP API của Nhóm 2.1.\n\nHướng dẫn sử dụng:\n1. Chạy server bằng `npm run dev`.\n2. Import file `tests/postman_environment.local.json` (hoặc tạo từ `postman_environment.example.json` và điền `api_key` khớp `API_KEY` trong `.env`) rồi chọn Environment **Nhóm 2.1 - Local Dev** ở góc trên bên phải Postman.\n3. Chạy lần lượt các thư mục: **Auth & Security** -> **Phân tích Toàn phần & Idempotency** (TC-API-06 tự lưu `{{job_id}}` cho TC-API-09 và TC-API-07) -> **Cập nhật Cục bộ (`changed_files`)**.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -17,263 +17,672 @@
       "type": "string"
     },
     {
-      "key": "job_id",
-      "value": "doc_job_2026_001",
-      "type": "string"
-    },
-    {
       "key": "repo_url",
       "value": "https://github.com/LeMinhSang2k5/TodoAppCloud",
       "type": "string"
     },
     {
       "key": "branch",
-      "value": "main",
+      "value": "master",
       "type": "string"
     },
     {
       "key": "commit_sha",
       "value": "58629bb3d8713716511c1c59263c3f8c86816474",
       "type": "string"
+    },
+    {
+      "key": "changed_file",
+      "value": "server/routes/auth.js",
+      "type": "string"
+    },
+    {
+      "key": "job_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "incremental_job_id",
+      "value": "",
+      "type": "string"
     }
   ],
   "item": [
     {
-      "name": "TC1 - Thiếu X-API-Key (401)",
-      "event": [
+      "name": "1. Auth, Validation & Security (TC-API-01..05, TC-SEC-01..05)",
+      "item": [
         {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test('Status code is 401 Unauthorized', function () {",
-              "  pm.response.to.have.status(401);",
-              "});",
-              "pm.test('Error code is UNAUTHORIZED', function () {",
-              "  const body = pm.response.json();",
-              "  pm.expect(body.error.code).to.eql('UNAUTHORIZED');",
-              "});"
-            ]
+          "name": "TC-API-01 - Thiếu X-API-Key (401 + ẩn X-Powered-By)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 401 Unauthorized', function () {",
+                  "  pm.response.to.have.status(401);",
+                  "});",
+                  "pm.test('Error code is UNAUTHORIZED', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('UNAUTHORIZED');",
+                  "  pm.expect(body.error.message).to.be.a('string').and.not.empty;",
+                  "});",
+                  "pm.test('TC-SEC-05: Header X-Powered-By is disabled', function () {",
+                  "  pm.expect(pm.response.headers.has('X-Powered-By')).to.eql(false);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/jobs/doc_job_test",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "jobs", "doc_job_test"]
+            }
           }
-        }
-      ],
-      "request": {
-        "method": "GET",
-        "header": [],
-        "url": {
-          "raw": "{{base_url}}/api/v1/docs/jobs/doc_job_test",
-          "host": ["{{base_url}}"],
-          "path": ["api", "v1", "docs", "jobs", "doc_job_test"]
-        }
-      }
-    },
-    {
-      "name": "TC1b - Sai X-API-Key (401)",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test('Status code is 401 Unauthorized', function () {",
-              "  pm.response.to.have.status(401);",
-              "});",
-              "pm.test('Error code is UNAUTHORIZED', function () {",
-              "  const body = pm.response.json();",
-              "  pm.expect(body.error.code).to.eql('UNAUTHORIZED');",
-              "});"
-            ]
-          }
-        }
-      ],
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "key": "X-API-Key",
-            "value": "wrong-api-key",
-            "type": "text"
-          }
-        ],
-        "url": {
-          "raw": "{{base_url}}/api/v1/docs/jobs/doc_job_test",
-          "host": ["{{base_url}}"],
-          "path": ["api", "v1", "docs", "jobs", "doc_job_test"]
-        }
-      }
-    },
-    {
-      "name": "TC2 - Chặn SSRF / URL không phải GitHub (400)",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test('Status code is 400 Bad Request', function () {",
-              "  pm.response.to.have.status(400);",
-              "});",
-              "pm.test('Error code is INVALID_INPUT', function () {",
-              "  const body = pm.response.json();",
-              "  pm.expect(body.error.code).to.eql('INVALID_INPUT');",
-              "});"
-            ]
-          }
-        }
-      ],
-      "request": {
-        "method": "POST",
-        "header": [
-          {
-            "key": "Content-Type",
-            "value": "application/json",
-            "type": "text"
-          },
-          {
-            "key": "X-API-Key",
-            "value": "{{api_key}}",
-            "type": "text"
-          }
-        ],
-        "body": {
-          "mode": "raw",
-          "raw": "{\n  \"repo_url\": \"http://localhost:8080/secret\",\n  \"changed_files\": []\n}"
         },
-        "url": {
-          "raw": "{{base_url}}/api/v1/docs/analyze",
-          "host": ["{{base_url}}"],
-          "path": ["api", "v1", "docs", "analyze"]
-        }
-      }
-    },
-    {
-      "name": "TC3 - POST Analyze hợp lệ (202 + tự lưu job_id)",
-      "event": [
         {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test('Status code is 202 Accepted', function () {",
-              "  pm.response.to.have.status(202);",
-              "});",
-              "const body = pm.response.json();",
-              "pm.test('Returns job_id and status processing', function () {",
-              "  pm.expect(body.job_id).to.be.a('string').and.not.empty;",
-              "  pm.expect(body.status).to.eql('processing');",
-              "});",
-              "if (body.job_id) {",
-              "  if (pm.environment.name) {",
-              "    pm.environment.set('job_id', body.job_id);",
-              "  }",
-              "  pm.collectionVariables.set('job_id', body.job_id);",
-              "  console.log('Saved job_id:', body.job_id);",
-              "}"
-            ]
+          "name": "TC-API-02 - Sai X-API-Key (401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 401 Unauthorized', function () {",
+                  "  pm.response.to.have.status(401);",
+                  "});",
+                  "pm.test('Error code is UNAUTHORIZED', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('UNAUTHORIZED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "wrong-api-key-different-length",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/jobs/doc_job_test",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "jobs", "doc_job_test"]
+            }
           }
-        }
-      ],
-      "request": {
-        "method": "POST",
-        "header": [
-          {
-            "key": "Content-Type",
-            "value": "application/json",
-            "type": "text"
-          },
-          {
-            "key": "X-API-Key",
-            "value": "{{api_key}}",
-            "type": "text"
-          }
-        ],
-        "body": {
-          "mode": "raw",
-          "raw": "{\n  \"repo_url\": \"{{repo_url}}\",\n  \"branch\": \"{{branch}}\",\n  \"commit_sha\": \"{{commit_sha}}\",\n  \"changed_files\": []\n}"
         },
-        "url": {
-          "raw": "{{base_url}}/api/v1/docs/analyze",
-          "host": ["{{base_url}}"],
-          "path": ["api", "v1", "docs", "analyze"]
+        {
+          "name": "TC-SEC-01 - Chặn SSRF / URL không phải GitHub HTTPS (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 400 Bad Request', function () {",
+                  "  pm.response.to.have.status(400);",
+                  "});",
+                  "pm.test('Error code is INVALID_INPUT', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('INVALID_INPUT');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"repo_url\": \"http://169.254.169.254/latest/meta-data\",\n  \"changed_files\": []\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/analyze",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "analyze"]
+            }
+          }
+        },
+        {
+          "name": "TC-SEC-02 - Chặn Git Flag Injection qua branch (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 400 Bad Request', function () {",
+                  "  pm.response.to.have.status(400);",
+                  "});",
+                  "pm.test('Error code is INVALID_INPUT', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('INVALID_INPUT');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"repo_url\": \"{{repo_url}}\",\n  \"branch\": \"--upload-pack=evil\",\n  \"changed_files\": []\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/analyze",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "analyze"]
+            }
+          }
+        },
+        {
+          "name": "TC-SEC-03 - Chặn Path Traversal trong changed_files (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 400 Bad Request', function () {",
+                  "  pm.response.to.have.status(400);",
+                  "});",
+                  "pm.test('Error code is INVALID_INPUT', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('INVALID_INPUT');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"repo_url\": \"{{repo_url}}\",\n  \"branch\": \"{{branch}}\",\n  \"changed_files\": [\"../.env\"]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/analyze",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "analyze"]
+            }
+          }
+        },
+        {
+          "name": "TC-API-03 - Sai định dạng commit_sha (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 400 Bad Request', function () {",
+                  "  pm.response.to.have.status(400);",
+                  "});",
+                  "pm.test('Error code is INVALID_INPUT', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('INVALID_INPUT');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"repo_url\": \"{{repo_url}}\",\n  \"branch\": \"{{branch}}\",\n  \"commit_sha\": \"not-a-valid-hex!\",\n  \"changed_files\": []\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/analyze",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "analyze"]
+            }
+          }
+        },
+        {
+          "name": "TC-API-04 - Body JSON hỏng cú pháp (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 400 Bad Request (not 500)', function () {",
+                  "  pm.response.to.have.status(400);",
+                  "});",
+                  "pm.test('Error code is INVALID_INPUT', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('INVALID_INPUT');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"repo_url\": \"https://github.com/LeMinhSang2k5/TodoAppCloud\""
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/analyze",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "analyze"]
+            }
+          }
+        },
+        {
+          "name": "TC-API-05a - Endpoint không tồn tại (404 NOT_FOUND)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 404 Not Found', function () {",
+                  "  pm.response.to.have.status(404);",
+                  "});",
+                  "pm.test('Error code is NOT_FOUND', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('NOT_FOUND');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/unknown-endpoint",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "unknown-endpoint"]
+            }
+          }
+        },
+        {
+          "name": "TC-API-05b - GET Job không tồn tại (404 JOB_NOT_FOUND)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 404 Not Found', function () {",
+                  "  pm.response.to.have.status(404);",
+                  "});",
+                  "pm.test('Error code is JOB_NOT_FOUND', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('JOB_NOT_FOUND');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/jobs/job-does-not-exist-999",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "jobs", "job-does-not-exist-999"]
+            }
+          }
         }
-      }
+      ]
     },
     {
-      "name": "TC4 & TC5 - GET Job theo job_id (200 processing -> done)",
-      "event": [
+      "name": "2. Phân tích Toàn phần, Idempotency & Polling (TC-API-06, 07, 09)",
+      "item": [
         {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test('Status code is 200 OK', function () {",
-              "  pm.response.to.have.status(200);",
-              "});",
-              "const body = pm.response.json();",
-              "pm.test('Status is processing or done', function () {",
-              "  pm.expect(['processing', 'done']).to.include(body.status);",
-              "});",
-              "if (body.status === 'done') {",
-              "  pm.test('Done payload contains code_map and documents', function () {",
-              "    pm.expect(body.commit_sha).to.be.a('string').and.not.empty;",
-              "    pm.expect(body.code_map).to.be.an('array').that.is.not.empty;",
-              "    pm.expect(body.documents).to.be.an('array').that.is.not.empty;",
-              "  });",
-              "}"
-            ]
+          "name": "TC-API-06 - POST Analyze toàn phần hợp lệ (202 + tự lưu job_id)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 202 Accepted', function () {",
+                  "  pm.response.to.have.status(202);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Returns job_id and valid async status (processing or done if deduplicated)', function () {",
+                  "  pm.expect(body.job_id).to.be.a('string').and.not.empty;",
+                  "  pm.expect(['processing', 'done']).to.include(body.status);",
+                  "});",
+                  "if (body.job_id) {",
+                  "  if (pm.environment.name) {",
+                  "    pm.environment.set('job_id', body.job_id);",
+                  "  }",
+                  "  pm.collectionVariables.set('job_id', body.job_id);",
+                  "  console.log('Saved job_id:', body.job_id, 'deduplicated:', Boolean(body.deduplicated));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"repo_url\": \"{{repo_url}}\",\n  \"branch\": \"{{branch}}\",\n  \"commit_sha\": \"{{commit_sha}}\",\n  \"changed_files\": []\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/analyze",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "analyze"]
+            }
+          }
+        },
+        {
+          "name": "TC-API-09 - Kiểm chứng Idempotency (202 deduplicated: true)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 202 Accepted', function () {",
+                  "  pm.response.to.have.status(202);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "const expectedJobId = pm.environment.get('job_id') || pm.collectionVariables.get('job_id');",
+                  "pm.test('Reuses existing job_id with deduplicated=true', function () {",
+                  "  pm.expect(body.deduplicated).to.eql(true);",
+                  "  pm.expect(body.job_id).to.eql(expectedJobId);",
+                  "  pm.expect(['processing', 'done']).to.include(body.status);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"repo_url\": \"{{repo_url}}\",\n  \"branch\": \"{{branch}}\",\n  \"commit_sha\": \"{{commit_sha}}\",\n  \"changed_files\": []\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/analyze",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "analyze"]
+            }
+          }
+        },
+        {
+          "name": "TC-API-07 - GET Job Polling theo job_id (200 + Schema & Integrity Check)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Status is processing, done, or failed', function () {",
+                  "  pm.expect(['processing', 'done', 'failed']).to.include(body.status);",
+                  "});",
+                  "if (body.status === 'done') {",
+                  "  pm.test('Done payload matches API Contract schema', function () {",
+                  "    pm.expect(body.commit_sha).to.be.a('string').and.not.empty;",
+                  "    pm.expect(body.code_map).to.be.an('array').that.is.not.empty;",
+                  "    pm.expect(body.documents).to.be.an('array').that.is.not.empty;",
+                  "  });",
+                  "  pm.test('code_map invariants (relative POSIX path, 1-based lines)', function () {",
+                  "    const nodeIds = new Set();",
+                  "    for (const node of body.code_map) {",
+                  "      pm.expect(node.node_id).to.be.a('string').and.not.empty;",
+                  "      pm.expect(node.name).to.be.a('string').and.not.empty;",
+                  "      pm.expect(node.file_path).to.be.a('string').and.not.match(/^\\//);",
+                  "      pm.expect(node.start_line).to.be.at.least(1);",
+                  "      pm.expect(node.end_line).to.be.at.least(node.start_line);",
+                  "      pm.expect(node.calls).to.be.an('array');",
+                  "      nodeIds.add(node.node_id);",
+                  "    }",
+                  "    for (const doc of body.documents) {",
+                  "      pm.expect(doc.doc_id).to.be.a('string').and.not.empty;",
+                  "      pm.expect(doc.title).to.be.a('string').and.not.empty;",
+                  "      pm.expect(doc.path).to.be.a('string').and.not.empty;",
+                  "      pm.expect(doc.markdown).to.be.a('string');",
+                  "      pm.expect(doc.markdown).to.not.include('```mermaid');",
+                  "      pm.expect(doc.source_node_ids).to.be.an('array');",
+                  "      for (const srcId of doc.source_node_ids) {",
+                  "        pm.expect(nodeIds.has(srcId), 'Missing source_node_id in code_map: ' + srcId).to.eql(true);",
+                  "      }",
+                  "    }",
+                  "  });",
+                  "} else if (body.status === 'failed') {",
+                  "  pm.test('Failed payload contains structured error { code, message }', function () {",
+                  "    pm.expect(body.error.code).to.be.a('string').and.not.empty;",
+                  "    pm.expect(body.error.message).to.be.a('string').and.not.empty;",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/jobs/{{job_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "jobs", "{{job_id}}"]
+            }
           }
         }
-      ],
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "key": "X-API-Key",
-            "value": "{{api_key}}",
-            "type": "text"
-          }
-        ],
-        "url": {
-          "raw": "{{base_url}}/api/v1/docs/jobs/{{job_id}}",
-          "host": ["{{base_url}}"],
-          "path": ["api", "v1", "docs", "jobs", "{{job_id}}"]
-        }
-      }
+      ]
     },
     {
-      "name": "TC6 - GET Job không tồn tại (404)",
-      "event": [
+      "name": "3. Cập nhật Cục bộ với changed_files (TC-UAT-06)",
+      "item": [
         {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test('Status code is 404 Not Found', function () {",
-              "  pm.response.to.have.status(404);",
-              "});",
-              "pm.test('Error code is JOB_NOT_FOUND', function () {",
-              "  const body = pm.response.json();",
-              "  pm.expect(body.error.code).to.eql('JOB_NOT_FOUND');",
-              "});"
-            ]
+          "name": "TC-UAT-06a - POST Analyze cập nhật cục bộ changed_files (202)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 202 Accepted', function () {",
+                  "  pm.response.to.have.status(202);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Returns incremental job_id and status', function () {",
+                  "  pm.expect(body.job_id).to.be.a('string').and.not.empty;",
+                  "  pm.expect(['processing', 'done']).to.include(body.status);",
+                  "});",
+                  "if (body.job_id) {",
+                  "  if (pm.environment.name) {",
+                  "    pm.environment.set('incremental_job_id', body.job_id);",
+                  "  }",
+                  "  pm.collectionVariables.set('incremental_job_id', body.job_id);",
+                  "  console.log('Saved incremental_job_id:', body.job_id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"repo_url\": \"{{repo_url}}\",\n  \"branch\": \"{{branch}}\",\n  \"commit_sha\": null,\n  \"changed_files\": [\"{{changed_file}}\"]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/analyze",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "analyze"]
+            }
+          }
+        },
+        {
+          "name": "TC-UAT-06b - GET Job cập nhật cục bộ theo incremental_job_id (200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Status is processing, done, or failed', function () {",
+                  "  pm.expect(['processing', 'done', 'failed']).to.include(body.status);",
+                  "});",
+                  "if (body.status === 'done') {",
+                  "  pm.test('Incremental done payload keeps full code_map & valid documents', function () {",
+                  "    pm.expect(body.commit_sha).to.be.a('string').and.not.empty;",
+                  "    pm.expect(body.code_map).to.be.an('array').that.is.not.empty;",
+                  "    pm.expect(body.documents).to.be.an('array').that.is.not.empty;",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/jobs/{{incremental_job_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "jobs", "{{incremental_job_id}}"]
+            }
           }
         }
-      ],
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "key": "X-API-Key",
-            "value": "{{api_key}}",
-            "type": "text"
-          }
-        ],
-        "url": {
-          "raw": "{{base_url}}/api/v1/docs/jobs/job-does-not-exist-999",
-          "host": ["{{base_url}}"],
-          "path": ["api", "v1", "docs", "jobs", "job-does-not-exist-999"]
-        }
-      }
+      ]
     }
   ]
 }

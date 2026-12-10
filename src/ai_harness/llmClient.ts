@@ -314,7 +314,9 @@ export class LLMClient {
 
     // Nếu cần đảm bảo đầu ra khớp chặt JSON Schema sau khi gọi tool xong:
     if (request.expectJsonSchema && !isValidStructuredDocumentJson(latestText, isNodeBatchSchema)) {
-      if (latestText.trim()) {
+      // Chỉ giữ lại latestText vào hội thoại nếu đã thực sự có vòng gọi tool;
+      // khi chưa gọi tool nào (toolCallsLog rỗng), tránh nhồi lặp nguyên bản nháp sai định dạng gây tốn prompt token.
+      if (toolCallsLog.length > 0 && latestText.trim()) {
         contents.push({
           role: "model",
           parts: [{ text: latestText }],
@@ -325,8 +327,8 @@ export class LLMClient {
         parts: [
           {
             text: isNodeBatchSchema
-              ? "Dựa trên mã nguồn và kết quả tra cứu từ công cụ, hãy xuất kết quả cuối cùng đúng định dạng JSON Schema gồm { items: [{ node_id, title, summary, specs, markdown, mermaid_diagram }] }."
-              : "Dựa trên toàn bộ mã nguồn và thông tin vừa tra cứu từ công cụ, hãy xuất kết quả cuối cùng đúng định dạng JSON Schema gồm { title, specs, markdown, mermaid_diagram, source_node_ids }.",
+              ? 'Xuất kết quả cuối cùng đúng JSON Schema: { "items": [{ "node_id", "title", "summary", "specs": [{ "key", "value" }], "markdown", "mermaid_diagram" }] }.'
+              : 'Xuất kết quả cuối cùng đúng JSON Schema: { "title", "specs": [{ "key", "value" }], "markdown", "mermaid_diagram", "source_node_ids" }.',
           },
         ],
       });

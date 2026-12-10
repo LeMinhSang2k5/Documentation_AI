@@ -43,6 +43,8 @@ export class MetricsTracker {
     referencedCount: number;
     validBeforeRetry: boolean;
     validAfterRetry: boolean;
+    /** Mặc định true; đặt false cho tài liệu không yêu cầu sơ đồ (mermaid_diagram=null theo thiết kế) để không làm lệch mẫu số tỷ lệ Mermaid */
+    hasDiagram?: boolean;
   }): void {
     this.hallucinatedSymbolsBeforeRetry +=
       params.hallucinatedBeforeRetryCount ?? params.hallucinatedCount;
@@ -50,9 +52,11 @@ export class MetricsTracker {
       params.referencedBeforeRetryCount ?? params.referencedCount;
     this.hallucinatedSymbols += params.hallucinatedCount;
     this.referencedSymbols += params.referencedCount;
-    this.diagramsChecked += 1;
-    if (params.validBeforeRetry) this.validBeforeRetry += 1;
-    if (params.validAfterRetry) this.validAfterRetry += 1;
+    if (params.hasDiagram !== false) {
+      this.diagramsChecked += 1;
+      if (params.validBeforeRetry) this.validBeforeRetry += 1;
+      if (params.validAfterRetry) this.validAfterRetry += 1;
+    }
   }
 
   summarize(): RunSummaryMetrics {

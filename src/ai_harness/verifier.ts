@@ -200,6 +200,31 @@ async function loadReferenceSourceForNodes(
   return chunks.length > 0 ? chunks.join("\n") : undefined;
 }
 
+/**
+ * Quét một đoạn văn bản độc lập (ví dụ trường `summary` trước khi lưu vào `summaryCache` của Graph-Lookup)
+ * để phát hiện các định danh bọc backtick nghi bịa đặt không tồn tại trong `code_map` lẫn mã nguồn thật.
+ */
+export function findHallucinatedSymbolsInText(
+  text: string,
+  allowedReferenceCodeMap: CodeMapNode[],
+  referenceSourceText?: string
+): { hallucinatedSymbols: string[]; referencedSymbolCount: number } {
+  if (!text) {
+    return { hallucinatedSymbols: [], referencedSymbolCount: 0 };
+  }
+  const validSymbolNames = buildKnownSymbolSet(allowedReferenceCodeMap);
+  const extractedSymbols = extractReferencedCodeSymbols(text, validSymbolNames);
+  const hallucinatedSymbols = extractedSymbols.filter(
+    (sym) =>
+      !isKnownSymbol(sym, validSymbolNames) &&
+      !(referenceSourceText && appearsInSourceCode(sym, referenceSourceText))
+  );
+  return {
+    hallucinatedSymbols,
+    referencedSymbolCount: extractedSymbols.length,
+  };
+}
+
 export function verifyDocument(
   doc: Pick<DocItem, "markdown" | "mermaid_diagram" | "source_node_ids" | "specs">,
   codeMap: CodeMapNode[],

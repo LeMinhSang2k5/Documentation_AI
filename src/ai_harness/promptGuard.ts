@@ -214,25 +214,41 @@ export function detectOutputPromptLeakage(text: string): string[] {
   return findings;
 }
 
+function sanitizePlainMarkdownSegment(segment: string): string {
+  return segment
+    .replace(/\]\(\s*(?:javascript|vbscript|data\s*:\s*text\/html)\s*:[^)]*\)/gi, "](#blocked-uri)")
+    .replace(
+      /\b(href|src)\s*=\s*(['"])\s*(?:javascript|vbscript|data\s*:\s*text\/html)\s*:[^'"]*\2/gi,
+      "$1=$2#blocked-uri$2"
+    )
+    .replace(/\b(?:javascript|vbscript)\s*:/gi, "blocked:")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function sanitizeCodeSegment(segment: string): string {
+  return segment.replace(/\b(?:javascript|vbscript)\s*:/gi, "blocked:");
+}
+
 /**
  * Lọc Stored XSS trên đầu ra Markdown / specs / title trước khi lưu `result.json`,
  * ghi cache hoặc hiển thị trên Preview/Frontend (SEC-02):
- * tước bỏ `<script>`, `<iframe>`, `<object>`, `<embed>`, thuộc tính `on*=`, và URL `javascript:`.
- * Vẫn bảo toàn các kiểu dữ liệu generic kỹ thuật như `Promise<User>` hoặc `Array<string>`.
+ * - Ngoài khối mã: vô hiệu hóa URL `javascript:`/`vbscript:`/`data:text/html` và escape toàn bộ `<` `>` thành `&lt;` `&gt;`.
+ * - Bên trong inline code span (`` `...` ``) và fenced code block (```` ```...``` ````): bảo toàn nguyên văn `<` `>`
+ *   (ví dụ `` `Promise<User>` ``, `` `Array<string>` ``) vì bộ render Markdown tự động escape HTML trong thẻ `<code>`.
  */
 export function sanitizeMarkdownOutput(text: string): string {
   if (!text) return "";
 
-  return text
-    .replace(/\]\(\s*(?:javascript|vbscript|data\s*:\s*text\/html)\s*:[^)]*\)/gi, "](#blocked-uri)")
-    .replace(
-      /\b(href|src)\s*=\s*(['"])\s*(?:javascript|vbscript|data\s*:\s*text\/html)\s*:[^'"]*\2/gi,
-      '$1=$2#blocked-uri$2'
+  const CODE_SEGMENT_RE = /(```[\s\S]*?```|`[^`\n]+`)/g;
+  const parts = text.split(CODE_SEGMENT_RE);
+  const sanitized = parts
+    .map((part, idx) =>
+      idx % 2 === 1 ? sanitizeCodeSegment(part) : sanitizePlainMarkdownSegment(part)
     )
-    .replace(/\b(?:javascript|vbscript)\s*:/gi, "blocked:")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .trim();
+    .join("");
+
+  return sanitized.trim();
 }
 
 /**

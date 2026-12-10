@@ -867,7 +867,9 @@ test("SEC-01 & SEC-02: chặn chat-template token spoofing và lọc Stored XSS 
 
   const cleanMarkdown = sanitizeMarkdownOutput(dirtyMarkdown);
   assert.doesNotMatch(cleanMarkdown, /<script\b|<iframe\b|<object\b|javascript:/i);
-  assert.match(cleanMarkdown, /Promise&lt;User&gt;/);
+  // Bảo toàn nguyên văn generic trong inline code span `Promise<User>`, nhưng vẫn escape raw HTML ngoài code
+  assert.match(cleanMarkdown, /`Promise<User>`/);
+  assert.match(cleanMarkdown, /&lt;script&gt;/);
   assert.match(cleanMarkdown, /https:\/\/example\.com\/docs/);
 
   const sanitizedDoc = sanitizeDocItemOutput({

@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "21a0c0de-2026-4d0c-9a21-000000000001",
     "name": "Nhóm 2.1 - Code Documentation Generator HTTP API",
-    "description": "Bộ kiểm thử Postman chuẩn hóa theo API Contract & QA/UAT Specification cho HTTP API của Nhóm 2.1.\n\nHướng dẫn sử dụng:\n1. Chạy server bằng `npm run dev`.\n2. Import file `tests/postman_environment.local.json` (hoặc tạo từ `postman_environment.example.json` và điền `api_key` khớp `API_KEY` trong `.env`) rồi chọn Environment **Nhóm 2.1 - Local Dev** ở góc trên bên phải Postman.\n3. Chạy lần lượt các thư mục: **Auth & Security** -> **Phân tích Toàn phần & Idempotency** (TC-API-06 tự lưu `{{job_id}}` cho TC-API-09 và TC-API-07) -> **Cập nhật Cục bộ (`changed_files`)**.",
+    "description": "Bộ kiểm thử Postman chuẩn hóa theo API Contract & QA/UAT Specification cho HTTP API của Nhóm 2.1.\n\nHướng dẫn sử dụng:\n1. Chạy server bằng `npm run dev`.\n2. Import file `tests/postman_environment.local.json` (hoặc tạo từ `postman_environment.example.json` và điền `api_key` khớp `API_KEY` trong `.env`) rồi chọn Environment **Nhóm 2.1 - Local Dev** ở góc trên bên phải Postman.\n3. Chạy lần lượt các thư mục: **Auth & Security** -> **Phân tích Toàn phần & Idempotency** (TC-API-06 tự lưu `{{job_id}}` cho TC-API-09 và TC-API-07) -> **Cập nhật Cục bộ (`changed_files`)** -> **Chuyển chế độ Độ mịn (`module` ↔ `node`)**.\n4. Đổi biến `granularity` (`module` | `node`) để chọn chế độ phân tích theo từng request (cần `ALLOW_CLIENT_GRANULARITY=true` trong `.env`, mặc định bật).",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -37,7 +37,17 @@
       "type": "string"
     },
     {
+      "key": "granularity",
+      "value": "module",
+      "type": "string"
+    },
+    {
       "key": "job_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "node_job_id",
       "value": "",
       "type": "string"
     },
@@ -296,6 +306,50 @@
           }
         },
         {
+          "name": "TC-API-03b - Sai giá trị granularity (400 INVALID_INPUT)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 400 Bad Request', function () {",
+                  "  pm.response.to.have.status(400);",
+                  "});",
+                  "pm.test('Error code is INVALID_INPUT', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('INVALID_INPUT');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"repo_url\": \"{{repo_url}}\",\n  \"branch\": \"{{branch}}\",\n  \"changed_files\": [],\n  \"granularity\": \"invalid_mode\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/analyze",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "analyze"]
+            }
+          }
+        },
+        {
           "name": "TC-API-04 - Body JSON hỏng cú pháp (400)",
           "event": [
             {
@@ -457,7 +511,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"repo_url\": \"{{repo_url}}\",\n  \"branch\": \"{{branch}}\",\n  \"commit_sha\": \"{{commit_sha}}\",\n  \"changed_files\": []\n}"
+              "raw": "{\n  \"repo_url\": \"{{repo_url}}\",\n  \"branch\": \"{{branch}}\",\n  \"commit_sha\": \"{{commit_sha}}\",\n  \"changed_files\": [],\n  \"granularity\": \"{{granularity}}\"\n}"
             },
             "url": {
               "raw": "{{base_url}}/api/v1/docs/analyze",
@@ -504,7 +558,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"repo_url\": \"{{repo_url}}\",\n  \"branch\": \"{{branch}}\",\n  \"commit_sha\": \"{{commit_sha}}\",\n  \"changed_files\": []\n}"
+              "raw": "{\n  \"repo_url\": \"{{repo_url}}\",\n  \"branch\": \"{{branch}}\",\n  \"commit_sha\": \"{{commit_sha}}\",\n  \"changed_files\": [],\n  \"granularity\": \"{{granularity}}\"\n}"
             },
             "url": {
               "raw": "{{base_url}}/api/v1/docs/analyze",
@@ -679,6 +733,106 @@
               "raw": "{{base_url}}/api/v1/docs/jobs/{{incremental_job_id}}",
               "host": ["{{base_url}}"],
               "path": ["api", "v1", "docs", "jobs", "{{incremental_job_id}}"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Chuyển chế độ Độ mịn theo Request: module vs node",
+      "item": [
+        {
+          "name": "TC-GRAN-01 - POST Analyze chế độ node (202 + tự lưu node_job_id)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 202 Accepted', function () {",
+                  "  pm.response.to.have.status(202);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Returns node_job_id and valid async status', function () {",
+                  "  pm.expect(body.job_id).to.be.a('string').and.not.empty;",
+                  "  pm.expect(['processing', 'done']).to.include(body.status);",
+                  "});",
+                  "if (body.job_id) {",
+                  "  if (pm.environment.name) {",
+                  "    pm.environment.set('node_job_id', body.job_id);",
+                  "  }",
+                  "  pm.collectionVariables.set('node_job_id', body.job_id);",
+                  "  console.log('Saved node_job_id:', body.job_id, 'deduplicated:', Boolean(body.deduplicated));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"repo_url\": \"{{repo_url}}\",\n  \"branch\": \"{{branch}}\",\n  \"commit_sha\": null,\n  \"changed_files\": [],\n  \"granularity\": \"node\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/analyze",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "analyze"]
+            }
+          }
+        },
+        {
+          "name": "TC-GRAN-02 - GET Job chế độ node theo node_job_id (200 + kiểm tra functions/*.md)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Status is processing, done, or failed', function () {",
+                  "  pm.expect(['processing', 'done', 'failed']).to.include(body.status);",
+                  "});",
+                  "if (body.status === 'done') {",
+                  "  pm.test('Node-mode payload contains functions/*.md docs and valid code_map', function () {",
+                  "    pm.expect(body.code_map).to.be.an('array').that.is.not.empty;",
+                  "    pm.expect(body.documents).to.be.an('array').that.is.not.empty;",
+                  "    const hasFunctionDocs = body.documents.some((d) => typeof d.path === 'string' && d.path.startsWith('functions/'));",
+                  "    pm.expect(hasFunctionDocs, 'Expected documents with path starting with functions/ in node mode').to.eql(true);",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/docs/jobs/{{node_job_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "docs", "jobs", "{{node_job_id}}"]
             }
           }
         }

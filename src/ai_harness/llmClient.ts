@@ -25,14 +25,268 @@ import {
   HARNESS_OPENAI_TOOLS,
 } from "./tools/toolRegistry.js";
 
+export interface LLMFallbackProviderConfig {
+  provider: Exclude<LLMProviderName, "mock">;
+  apiKey: string;
+  model?: string;
+  baseUrl?: string;
+  /** Danh sách model phụ để tự trượt trong cùng provider khi model chính dính 429/404/503 */
+  fallbackModels?: string[];
+}
+
 export interface LLMClientConfig {
   provider?: LLMProviderName;
   model?: string;
   apiKey?: string;
   baseUrl?: string;
+  /** Danh sách model phụ trong cùng provider OpenAI-compatible (OpenRouter / Groq) */
+  fallbackModels?: string[];
+  /** Chuỗi nhà cung cấp dự phòng khi provider chính lỗi 503/429/timeout (trước khi fallback về static) */
+  fallbackProviders?: LLMFallbackProviderConfig[];
+  /** Thời gian tạm bỏ qua (ms) một fallback provider vừa bị 429/503 (mặc định 60000ms) */
+  fallbackCooldownMs?: number;
   /** Nhiệt độ sinh văn bản của LLM (mặc định 0 để output ổn định nhất quán giữa các lần chạy) */
   temperature?: number;
   metrics?: MetricsTracker;
+}
+
+const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
+const DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+const DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1";
+const DEFAULT_FALLBACK_COOLDOWN_MS = 60_000;
+
+function isUsableApiKey(key: string | undefined): key is string {
+  const trimmed = key?.trim();
+  if (!trimmed) return false;
+  return !/^your[-_]/i.test(trimmed) && trimmed !== "change-me-in-local-env";
+}
+
+function parseCsvList(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return Array.from(
+    new Set(
+      raw
+        .split(",")
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0)
+    )
+  );
+}
+
+function resolveDefaultModelForProvider(provider: LLMProviderName): string {
+  switch (provider) {
+    case "openai":
+      return "gpt-4o-mini";
+    case "openrouter":
+      return "openrouter/free";
+    case "groq":
+      return "llama-3.3-70b-versatile";
+    case "gemini":
+      return "gemini-2.5-flash";
+    case "mock":
+      return "mock-simulator-v3";
+  }
+}
+
+function resolveDefaultBaseUrlForProvider(provider: LLMProviderName): string {
+  switch (provider) {
+    case "openrouter":
+      return DEFAULT_OPENROUTER_BASE_URL;
+    case "groq":
+      return DEFAULT_GROQ_BASE_URL;
+    default:
+      return DEFAULT_OPENAI_BASE_URL;
+  }
+}
+
+function resolveProviderApiKeyFromEnv(provider: LLMProviderName, isPrimary: boolean): string {
+  if (isPrimary) {
+    const primaryKey = process.env.LLM_API_KEY?.trim();
+    if (isUsableApiKey(primaryKey)) return primaryKey;
+  }
+  switch (provider) {
+    case "openrouter":
+      return process.env.OPENROUTER_API_KEY?.trim() ?? "";
+    case "groq":
+      return process.env.GROQ_API_KEY?.trim() ?? "";
+    case "openai":
+      return process.env.OPENAI_API_KEY?.trim() ?? "";
+    case "gemini":
+      return process.env.GEMINI_API_KEY?.trim() ?? "";
+    default:
+      return "";
+  }
+}
+
+function resolveProviderModelFromEnv(provider: LLMProviderName, isPrimary: boolean): string {
+  if (isPrimary) {
+    const primaryModel = process.env.LLM_MODEL?.trim();
+    if (primaryModel) return primaryModel;
+  }
+  switch (provider) {
+    case "openrouter":
+      return process.env.OPENROUTER_MODEL?.trim() || resolveDefaultModelForProvider("openrouter");
+    case "groq":
+      return process.env.GROQ_MODEL?.trim() || resolveDefaultModelForProvider("groq");
+    case "openai":
+      return process.env.OPENAI_MODEL?.trim() || resolveDefaultModelForProvider("openai");
+    case "gemini":
+      return process.env.GEMINI_MODEL?.trim() || resolveDefaultModelForProvider("gemini");
+    default:
+      return resolveDefaultModelForProvider(provider);
+  }
+}
+
+function resolveProviderFallbackModelsFromEnv(provider: LLMProviderName): string[] {
+  switch (provider) {
+    case "openrouter":
+      return parseCsvList(process.env.OPENROUTER_FALLBACK_MODELS);
+    case "groq":
+      return parseCsvList(process.env.GROQ_FALLBACK_MODELS);
+    case "openai":
+      return parseCsvList(process.env.OPENAI_FALLBACK_MODELS);
+    default:
+      return [];
+  }
+}
+
+function resolveProviderBaseUrlFromEnv(provider: LLMProviderName, isPrimary: boolean): string | undefined {
+  if (isPrimary && process.env.LLM_BASE_URL?.trim()) {
+    return process.env.LLM_BASE_URL.trim();
+  }
+  switch (provider) {
+    case "openrouter":
+      return process.env.OPENROUTER_BASE_URL?.trim() || DEFAULT_OPENROUTER_BASE_URL;
+    case "groq":
+      return process.env.GROQ_BASE_URL?.trim() || DEFAULT_GROQ_BASE_URL;
+    case "openai":
+      return process.env.OPENAI_BASE_URL?.trim() || DEFAULT_OPENAI_BASE_URL;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Kiểm tra an toàn URL endpoint của provider OpenAI-compatible (chỉ chấp nhận `https://`
+ * hoặc `http://localhost` / `http://127.0.0.1` khi test cục bộ để chống SSRF).
+ */
+export function normalizeSafeProviderBaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, "");
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid LLM base URL: ${rawUrl}`);
+  }
+  const isHttps = parsed.protocol === "https:";
+  const isLocalHttp =
+    parsed.protocol === "http:" &&
+    (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1");
+  if (!isHttps && !isLocalHttp) {
+    throw new Error(`Unsafe LLM base URL protocol (must be https://): ${rawUrl}`);
+  }
+  return trimmed;
+}
+
+function parseFallbackProvidersFromEnv(
+  primaryProvider: LLMProviderName
+): LLMFallbackProviderConfig[] {
+  if (primaryProvider === "mock") return [];
+
+  const listRaw =
+    process.env.LLM_FALLBACK_PROVIDERS?.trim() ||
+    process.env.LLM_FALLBACK_PROVIDER?.trim() ||
+    "";
+  if (!listRaw) return [];
+
+  const allowedProviders = new Set<Exclude<LLMProviderName, "mock">>([
+    "gemini",
+    "openai",
+    "openrouter",
+    "groq",
+  ]);
+  const singleFallbackKey = process.env.LLM_FALLBACK_API_KEY?.trim();
+  const singleFallbackModel = process.env.LLM_FALLBACK_MODEL?.trim();
+  const singleFallbackBaseUrl = process.env.LLM_FALLBACK_BASE_URL?.trim();
+
+  const names = parseCsvList(listRaw).map((n) => n.toLowerCase());
+  const configs: LLMFallbackProviderConfig[] = [];
+
+  for (const name of names) {
+    if (!allowedProviders.has(name as Exclude<LLMProviderName, "mock">)) continue;
+    const provider = name as Exclude<LLMProviderName, "mock">;
+    if (provider === primaryProvider) continue;
+
+    const envKey = resolveProviderApiKeyFromEnv(provider, false);
+    const apiKey = isUsableApiKey(envKey)
+      ? envKey
+      : names.length === 1 && isUsableApiKey(singleFallbackKey)
+        ? singleFallbackKey
+        : "";
+
+    if (!isUsableApiKey(apiKey)) {
+      continue;
+    }
+
+    const model =
+      names.length === 1 && singleFallbackModel
+        ? singleFallbackModel
+        : resolveProviderModelFromEnv(provider, false);
+    const baseUrl =
+      names.length === 1 && singleFallbackBaseUrl
+        ? singleFallbackBaseUrl
+        : resolveProviderBaseUrlFromEnv(provider, false);
+
+    configs.push({
+      provider,
+      apiKey,
+      model,
+      ...(baseUrl ? { baseUrl } : {}),
+      fallbackModels: resolveProviderFallbackModelsFromEnv(provider),
+    });
+  }
+
+  return configs;
+}
+
+function buildExtraHeadersForProvider(provider: LLMProviderName): Record<string, string> {
+  if (provider !== "openrouter") return {};
+  return {
+    "HTTP-Referer":
+      process.env.OPENROUTER_SITE_URL?.trim() ||
+      "https://github.com/LeMinhSang2k5/Documentation_AI",
+    "X-Title":
+      process.env.OPENROUTER_APP_NAME?.trim() || "Code Documentation Generator",
+  };
+}
+
+function isResponseFormatUnsupportedError(errText: string): boolean {
+  return (
+    /HTTP\s+400/i.test(errText) &&
+    /response_format|json_object|json mode|structured output|unsupported|not supported/i.test(
+      errText
+    )
+  );
+}
+
+function isProviderFailoverEligibleError(errText: string): boolean {
+  return (
+    /"code":\s*(401|403|404|429|500|502|503|504)\b/i.test(errText) ||
+    /\bHTTP\s+(401|403|404|429|500|502|503|504)\b/i.test(errText) ||
+    /UNAVAILABLE|RESOURCE_EXHAUSTED|PERMISSION_DENIED|CONSUMER_SUSPENDED|NOT_FOUND|high demand|quota|rate[_\s-]?limit|timed?\s*out|abort|fetch failed|ECONNRESET|ETIMEDOUT/i.test(
+      errText
+    )
+  );
+}
+
+function isPermanentAuthError(errText: string): boolean {
+  return (
+    /"code":\s*(401|403)\b/.test(errText) ||
+    /\bHTTP\s+(401|403)\b/i.test(errText) ||
+    /PERMISSION_DENIED|CONSUMER_SUSPENDED|API_KEY_INVALID|Invalid API key|Unauthorized/i.test(
+      errText
+    )
+  );
 }
 
 function resolveTemperature(explicit?: number): number {
@@ -54,27 +308,37 @@ export class LLMClient {
   private activeModel: string;
   private readonly apiKey: string;
   private readonly baseUrl?: string;
+  private readonly fallbackModels: string[];
+  private readonly fallbackProviders: LLMFallbackProviderConfig[];
+  private readonly fallbackCooldownMs: number;
   private readonly temperature: number;
   private readonly metrics?: MetricsTracker;
   /** Danh sách model đã trả 404 NOT_FOUND trong phiên hiện tại (tránh gọi lại vô ích) */
   private readonly unavailableModels = new Set<string>();
+  /** Danh sách model OpenAI-compatible không hỗ trợ `response_format: { type: "json_object" }` */
+  private readonly modelsWithoutJsonObjectMode = new Set<string>();
+  /** Thời điểm (epoch ms) hết hạn cooldown của từng fallback provider vừa bị lỗi 429/503/401/403 */
+  private readonly providerCooldownUntil = new Map<string, number>();
 
   constructor(config: LLMClientConfig = {}) {
     const envProvider = (process.env.LLM_PROVIDER ?? "mock").toLowerCase() as LLMProviderName;
     this.provider = config.provider ?? envProvider;
-    this.apiKey = config.apiKey ?? process.env.LLM_API_KEY ?? "";
-    this.baseUrl = config.baseUrl ?? (process.env.LLM_BASE_URL || undefined);
+    this.apiKey = config.apiKey ?? resolveProviderApiKeyFromEnv(this.provider, true);
+    this.baseUrl = config.baseUrl ?? resolveProviderBaseUrlFromEnv(this.provider, true);
+    this.fallbackModels =
+      config.fallbackModels ?? resolveProviderFallbackModelsFromEnv(this.provider);
+    this.fallbackProviders =
+      config.fallbackProviders ?? parseFallbackProvidersFromEnv(this.provider);
+    this.fallbackCooldownMs = config.fallbackCooldownMs ?? DEFAULT_FALLBACK_COOLDOWN_MS;
     this.temperature = resolveTemperature(config.temperature);
     this.metrics = config.metrics;
 
-    const defaultModel =
-      this.provider === "openai" ? "gpt-4o-mini" : "gemini-2.5-flash";
-    this.activeModel = config.model ?? (process.env.LLM_MODEL || defaultModel);
+    this.activeModel = config.model ?? resolveProviderModelFromEnv(this.provider, true);
   }
 
   hasValidApiKey(): boolean {
     if (this.provider === "mock") return true;
-    return Boolean(this.apiKey && this.apiKey !== "your-llm-api-key");
+    return isUsableApiKey(this.apiKey);
   }
 
   getProviderInfo(): { provider: LLMProviderName; model: string } {
@@ -87,36 +351,131 @@ export class LLMClient {
 
     if (this.provider === "mock") {
       response = await this.generateMock(request, startTime);
-    } else if (this.provider === "gemini") {
-      if (!this.hasValidApiKey()) {
-        throw new Error(
-          "Chưa cấu hình LLM_API_KEY cho Gemini trong file .env (hoặc chạy kèm cờ --mock để test offline)."
-        );
-      }
-      response = await this.generateGemini(request, startTime);
-    } else if (this.provider === "openai") {
-      if (!this.hasValidApiKey()) {
-        throw new Error(
-          "Chưa cấu hình LLM_API_KEY cho OpenAI/OpenRouter trong file .env (hoặc chạy kèm cờ --mock để test offline)."
-        );
-      }
-      response = await this.generateOpenAI(request, startTime);
-    } else {
-      throw new Error(`LLM_PROVIDER không hợp lệ: ${String(this.provider)}`);
+      this.metrics?.recordLLMUsage(response.usage);
+      return response;
     }
 
-    this.metrics?.recordLLMUsage(response.usage);
-    return response;
+    try {
+      response = await this.invokeProviderTarget(
+        {
+          provider: this.provider,
+          apiKey: this.apiKey,
+          model: this.activeModel,
+          ...(this.baseUrl ? { baseUrl: this.baseUrl } : {}),
+          fallbackModels: this.fallbackModels,
+        },
+        request,
+        startTime,
+        true
+      );
+      this.metrics?.recordLLMUsage(response.usage);
+      return response;
+    } catch (primaryErr) {
+      const primaryErrText =
+        primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+
+      // Chỉ chuyển sang chuỗi Fallback Provider khi có cấu hình và lỗi thuộc nhóm quá tải/429/503/404/auth
+      if (
+        this.fallbackProviders.length === 0 ||
+        !isProviderFailoverEligibleError(primaryErrText)
+      ) {
+        throw primaryErr;
+      }
+
+      let lastErr: unknown = primaryErr;
+      const now = Date.now();
+
+      for (const fallback of this.fallbackProviders) {
+        const cooldownKey = `${fallback.provider}:${fallback.model ?? ""}`;
+        const blockedUntil = this.providerCooldownUntil.get(cooldownKey) ?? 0;
+        if (blockedUntil > now) {
+          continue;
+        }
+
+        const fallbackModel =
+          fallback.model || resolveDefaultModelForProvider(fallback.provider);
+        logger.warn("Primary LLM provider failed; failing over to backup provider", {
+          from_provider: this.provider,
+          to_provider: fallback.provider,
+          to_model: fallbackModel,
+          reason: primaryErrText.slice(0, 240),
+        });
+
+        try {
+          response = await this.invokeProviderTarget(
+            {
+              ...fallback,
+              model: fallbackModel,
+            },
+            request,
+            startTime,
+            false
+          );
+          this.metrics?.recordLLMUsage(response.usage);
+          return response;
+        } catch (fbErr) {
+          lastErr = fbErr;
+          const fbErrText = fbErr instanceof Error ? fbErr.message : String(fbErr);
+          const cooldownDuration = isPermanentAuthError(fbErrText)
+            ? Number.POSITIVE_INFINITY
+            : this.fallbackCooldownMs;
+          this.providerCooldownUntil.set(cooldownKey, Date.now() + cooldownDuration);
+          logger.warn("Backup LLM provider failed; entering cooldown", {
+            provider: fallback.provider,
+            model: fallbackModel,
+            cooldown_ms: Number.isFinite(cooldownDuration) ? cooldownDuration : "session",
+            reason: fbErrText.slice(0, 240),
+          });
+        }
+      }
+
+      throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+    }
+  }
+
+  private async invokeProviderTarget(
+    target: LLMFallbackProviderConfig & { model: string },
+    request: LLMGenerateRequest,
+    startTime: number,
+    isPrimary: boolean
+  ): Promise<LLMGenerateResponse> {
+    if (!isUsableApiKey(target.apiKey)) {
+      throw new Error(
+        `Chưa cấu hình API Key cho provider '${target.provider}' trong file .env (hoặc chạy kèm cờ --mock để test offline).`
+      );
+    }
+
+    if (target.provider === "gemini") {
+      return this.generateGemini(request, startTime, target.apiKey, target.model, isPrimary);
+    }
+
+    if (
+      target.provider === "openai" ||
+      target.provider === "openrouter" ||
+      target.provider === "groq"
+    ) {
+      return this.generateOpenAICompatible(
+        request,
+        startTime,
+        { ...target, provider: target.provider },
+        isPrimary
+      );
+    }
+
+    throw new Error(`LLM_PROVIDER không hợp lệ: ${String(target.provider)}`);
   }
 
   private async generateGemini(
     request: LLMGenerateRequest,
-    startTime: number
+    startTime: number,
+    apiKey: string,
+    initialModel: string,
+    isPrimary: boolean
   ): Promise<LLMGenerateResponse> {
-    const ai = new GoogleGenAI({ apiKey: this.apiKey });
+    const ai = new GoogleGenAI({ apiKey });
     const candidateModels: string[] = [];
-    if (!this.unavailableModels.has(this.activeModel)) {
-      candidateModels.push(this.activeModel);
+    if (!this.unavailableModels.has(initialModel)) {
+      candidateModels.push(initialModel);
     }
     let discoveredFallbacks = false;
     let lastError: unknown;
@@ -125,11 +484,11 @@ export class LLMClient {
     if (candidateModels.length === 0) {
       discoveredFallbacks = true;
       const fallbacks = await discoverAvailableGeminiFlashModels(
-        this.apiKey,
-        this.activeModel,
+        apiKey,
+        initialModel,
         this.unavailableModels
       );
-      candidateModels.push(...(fallbacks.length > 0 ? fallbacks : [this.activeModel]));
+      candidateModels.push(...(fallbacks.length > 0 ? fallbacks : [initialModel]));
     }
 
     for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
@@ -140,7 +499,7 @@ export class LLMClient {
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
           const result = await this.runGeminiConversation(ai, targetModel, request, startTime);
-          if (targetModel !== this.activeModel) {
+          if (isPrimary && targetModel !== this.activeModel) {
             logger.info("Switched active Gemini model due to overload/availability", {
               previous_model: this.activeModel,
               active_model: targetModel,
@@ -176,7 +535,7 @@ export class LLMClient {
           if ((isOverloadedOrRateLimited || isModelNotFound) && !discoveredFallbacks) {
             discoveredFallbacks = true;
             const fallbacks = await discoverAvailableGeminiFlashModels(
-              this.apiKey,
+              apiKey,
               targetModel,
               this.unavailableModels
             );
@@ -367,15 +726,95 @@ export class LLMClient {
     };
   }
 
-  private async generateOpenAI(
+  /**
+   * Gọi các nhà cung cấp chuẩn OpenAI Chat Completions (`openai`, `openrouter`, `groq`, DeepSeek, Mistral...):
+   * - Tự trượt qua `fallbackModels` nội bộ của hãng khi gặp 404/429/503.
+   * - Tự gỡ `response_format: { type: "json_object" }` khi model `:free` báo HTTP 400 không hỗ trợ JSON mode.
+   */
+  private async generateOpenAICompatible(
     request: LLMGenerateRequest,
-    startTime: number
+    startTime: number,
+    target: Omit<LLMFallbackProviderConfig, "provider"> & {
+      provider: Exclude<LLMProviderName, "mock" | "gemini">;
+      model: string;
+    },
+    isPrimary: boolean
   ): Promise<LLMGenerateResponse> {
-    const endpointBase = (this.baseUrl ?? "https://api.openai.com/v1").replace(/\/+$/, "");
+    const rawBase = target.baseUrl || resolveDefaultBaseUrlForProvider(target.provider);
+    const endpointBase = normalizeSafeProviderBaseUrl(rawBase);
+    const extraHeaders = buildExtraHeadersForProvider(target.provider);
+    const candidateModels = Array.from(
+      new Set([target.model, ...(target.fallbackModels ?? [])])
+    ).filter((m) => !this.unavailableModels.has(`${target.provider}:${m}`));
+
+    const effectiveModels =
+      candidateModels.length > 0 ? candidateModels : [target.model];
+    let lastError: unknown;
+
+    for (let idx = 0; idx < effectiveModels.length; idx++) {
+      const modelName = effectiveModels[idx]!;
+      try {
+        const result = await this.runOpenAICompatibleConversation(
+          request,
+          startTime,
+          target.provider,
+          endpointBase,
+          target.apiKey,
+          modelName,
+          extraHeaders
+        );
+        if (isPrimary && modelName !== this.activeModel) {
+          logger.info("Switched active OpenAI-compatible model due to overload/availability", {
+            provider: target.provider,
+            previous_model: this.activeModel,
+            active_model: modelName,
+          });
+          this.activeModel = modelName;
+        }
+        return result;
+      } catch (err) {
+        lastError = err;
+        const errText = err instanceof Error ? err.message : String(err);
+        const isNotFound = /\bHTTP\s+404\b|NOT_FOUND|No endpoints found/i.test(errText);
+        if (isNotFound) {
+          this.unavailableModels.add(`${target.provider}:${modelName}`);
+        }
+        const canTryNextModel =
+          idx < effectiveModels.length - 1 &&
+          (isNotFound ||
+            /\bHTTP\s+(429|500|502|503|504)\b|rate[_\s-]?limit|overloaded|timed?\s*out|abort/i.test(
+              errText
+            ));
+        if (canTryNextModel) {
+          logger.warn("Switching to next fallback model within provider", {
+            provider: target.provider,
+            from_model: modelName,
+            to_model: effectiveModels[idx + 1],
+            reason: errText.slice(0, 200),
+          });
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  }
+
+  private async runOpenAICompatibleConversation(
+    request: LLMGenerateRequest,
+    startTime: number,
+    provider: Exclude<LLMProviderName, "mock" | "gemini">,
+    endpointBase: string,
+    apiKey: string,
+    modelName: string,
+    extraHeaders: Record<string, string>
+  ): Promise<LLMGenerateResponse> {
     const toolCtx = request.toolContext;
     const toolCallsLog: ToolCallLogEntry[] = [];
     let totalPromptTokens = 0;
     let totalCompletionTokens = 0;
+    const jsonModeKey = `${provider}:${modelName}`;
 
     type OpenAIMessage =
       | { role: "system" | "user"; content: string }
@@ -395,6 +834,51 @@ export class LLMClient {
       { role: "user", content: request.userPrompt },
     ];
 
+    const sendChatRequest = async (
+      payload: Record<string, unknown>
+    ): Promise<Response> => {
+      const wantJsonMode =
+        "response_format" in payload && !this.modelsWithoutJsonObjectMode.has(jsonModeKey);
+      const bodyToSend = wantJsonMode
+        ? payload
+        : (() => {
+            const copy = { ...payload };
+            delete copy.response_format;
+            return copy;
+          })();
+
+      try {
+        return await fetchOpenAIWithRetry(
+          `${endpointBase}/chat/completions`,
+          apiKey,
+          bodyToSend,
+          3,
+          extraHeaders,
+          provider
+        );
+      } catch (err) {
+        const errText = err instanceof Error ? err.message : String(err);
+        if (wantJsonMode && isResponseFormatUnsupportedError(errText)) {
+          this.modelsWithoutJsonObjectMode.add(jsonModeKey);
+          logger.warn("Provider model does not support response_format=json_object; retrying without it", {
+            provider,
+            model: modelName,
+          });
+          const fallbackPayload = { ...payload };
+          delete fallbackPayload.response_format;
+          return fetchOpenAIWithRetry(
+            `${endpointBase}/chat/completions`,
+            apiKey,
+            fallbackPayload,
+            2,
+            extraHeaders,
+            provider
+          );
+        }
+        throw err;
+      }
+    };
+
     const maxRounds = toolCtx ? (toolCtx.maxToolRounds ?? 6) : 1;
     let rawText = "";
 
@@ -402,19 +886,15 @@ export class LLMClient {
       const isLastRound = round === maxRounds - 1;
       const includeTools = Boolean(toolCtx) && !isLastRound;
 
-      const resp = await fetchOpenAIWithRetry(
-        `${endpointBase}/chat/completions`,
-        this.apiKey,
-        {
-          model: this.activeModel,
-          temperature: this.temperature,
-          messages,
-          ...(includeTools ? { tools: HARNESS_OPENAI_TOOLS } : {}),
-          ...(!includeTools && request.expectJsonSchema
-            ? { response_format: { type: "json_object" } }
-            : {}),
-        }
-      );
+      const resp = await sendChatRequest({
+        model: modelName,
+        temperature: this.temperature,
+        messages,
+        ...(includeTools ? { tools: HARNESS_OPENAI_TOOLS } : {}),
+        ...(!includeTools && request.expectJsonSchema
+          ? { response_format: { type: "json_object" } }
+          : {}),
+      });
 
       const completion = (await resp.json()) as {
         choices?: Array<{
@@ -458,7 +938,8 @@ export class LLMClient {
         }
 
         toolCallsLog.push({ name: tc.function.name, args: parsedArgs });
-        logger.info("AI Harness executing OpenAI tool call", {
+        logger.info("AI Harness executing OpenAI-compatible tool call", {
+          provider,
           tool: tc.function.name,
           args: parsedArgs,
         });
@@ -484,19 +965,15 @@ export class LLMClient {
       messages.push({
         role: "user",
         content: isNodeBatchSchema
-          ? "Hãy xuất kết quả cuối cùng đúng định dạng JSON gồm { items: [{ node_id, title, summary, specs, markdown, mermaid_diagram }] }."
-          : "Hãy xuất kết quả cuối cùng đúng định dạng JSON gồm { title, specs, markdown, mermaid_diagram, source_node_ids }.",
+          ? 'Xuất kết quả cuối cùng đúng JSON Schema: { "items": [{ "node_id", "title", "summary", "specs": [{ "key", "value" }], "markdown", "mermaid_diagram" }] }.'
+          : 'Xuất kết quả cuối cùng đúng JSON Schema: { "title", "specs": [{ "key", "value" }], "markdown", "mermaid_diagram", "source_node_ids" }.',
       });
-      const finalResp = await fetchOpenAIWithRetry(
-        `${endpointBase}/chat/completions`,
-        this.apiKey,
-        {
-          model: this.activeModel,
-          temperature: this.temperature,
-          messages,
-          response_format: { type: "json_object" },
-        }
-      );
+      const finalResp = await sendChatRequest({
+        model: modelName,
+        temperature: this.temperature,
+        messages,
+        response_format: { type: "json_object" },
+      });
       const finalJson = (await finalResp.json()) as {
         choices?: Array<{ message?: { content?: string | null } }>;
         usage?: { prompt_tokens?: number; completion_tokens?: number };
@@ -514,8 +991,8 @@ export class LLMClient {
         totalTokens: totalPromptTokens + totalCompletionTokens,
       },
       latencyMs: Date.now() - startTime,
-      provider: "openai",
-      model: this.activeModel,
+      provider,
+      model: modelName,
       toolCallsCount: toolCallsLog.length,
       toolCallsLog,
     };
@@ -786,7 +1263,9 @@ async function fetchOpenAIWithRetry(
   url: string,
   apiKey: string,
   bodyPayload: Record<string, unknown>,
-  maxAttempts = 3
+  maxAttempts = 3,
+  extraHeaders: Record<string, string> = {},
+  providerLabel = "openai"
 ): Promise<Response> {
   const retryableStatuses = new Set([429, 502, 503, 504]);
   let lastError: unknown;
@@ -798,6 +1277,7 @@ async function fetchOpenAIWithRetry(
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
+          ...extraHeaders,
         },
         body: JSON.stringify(bodyPayload),
         signal: AbortSignal.timeout(45_000),
@@ -818,7 +1298,8 @@ async function fetchOpenAIWithRetry(
           ? Math.min(15_000, Math.max(500, Math.ceil(parsedSeconds * 1000)))
           : attempt * 3000;
 
-        logger.warn("OpenAI/OpenRouter rate-limited or busy, retrying", {
+        logger.warn("OpenAI-compatible provider rate-limited or busy, retrying", {
+          provider: providerLabel,
           status: resp.status,
           retry_in_ms: delayMs,
           attempt,
@@ -828,11 +1309,11 @@ async function fetchOpenAIWithRetry(
         continue;
       }
 
-      throw new Error(`OpenAI HTTP ${resp.status}: ${errBody}`);
+      throw new Error(`${providerLabel.toUpperCase()} HTTP ${resp.status}: ${errBody}`);
     } catch (err) {
       lastError = err;
       const errText = err instanceof Error ? err.message : String(err);
-      const isHttpPermanent = /^OpenAI HTTP (?!429|502|503|504)\d{3}:/.test(errText);
+      const isHttpPermanent = /^[A-Z0-9_-]+\s+HTTP\s+(?!429|502|503|504)\d{3}:/.test(errText);
       const isRetryableNetwork =
         !isHttpPermanent &&
         (/abort|timed?\s*out|fetch failed|network|ECONNRESET|ETIMEDOUT|429|502|503|504/i.test(
@@ -842,7 +1323,8 @@ async function fetchOpenAIWithRetry(
 
       if (isRetryableNetwork && attempt < maxAttempts) {
         const delayMs = attempt * 3000;
-        logger.warn("OpenAI/OpenRouter transient network error, retrying", {
+        logger.warn("OpenAI-compatible provider transient network error, retrying", {
+          provider: providerLabel,
           reason: errText,
           retry_in_ms: delayMs,
           attempt,

@@ -1,6 +1,6 @@
 import type { CodeMapNode, DocItem } from "../types/index.js";
 
-export type LLMProviderName = "gemini" | "openai" | "mock";
+export type LLMProviderName = "gemini" | "openai" | "openrouter" | "groq" | "mock";
 export type PromptVersion = "v1" | "v2" | "v3";
 
 export interface TokenUsage {

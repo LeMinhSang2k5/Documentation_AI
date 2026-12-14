@@ -214,9 +214,13 @@ describe("HTTP API Blackbox, Security & Dual Storage (TC-API-01..08, TC-SEC-01..
   let app: ReturnType<typeof createApp>;
   let rows: Map<string, JobRecord>;
   const prevApiKey = process.env.API_KEY;
+  const prevDisableJobCache = process.env.DISABLE_JOB_CACHE;
+  const prevAllowClientGranularity = process.env.ALLOW_CLIENT_GRANULARITY;
 
   beforeEach(async () => {
     process.env.API_KEY = VALID_API_KEY;
+    delete process.env.DISABLE_JOB_CACHE;
+    delete process.env.ALLOW_CLIENT_GRANULARITY;
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "docgen-api-blackbox-"));
     fileStorage = new LocalFileStorage(tmpRoot);
     const mockDb = createInMemorySupabaseMock();
@@ -230,6 +234,10 @@ describe("HTTP API Blackbox, Security & Dual Storage (TC-API-01..08, TC-SEC-01..
 
   afterEach(async () => {
     process.env.API_KEY = prevApiKey;
+    if (prevDisableJobCache === undefined) delete process.env.DISABLE_JOB_CACHE;
+    else process.env.DISABLE_JOB_CACHE = prevDisableJobCache;
+    if (prevAllowClientGranularity === undefined) delete process.env.ALLOW_CLIENT_GRANULARITY;
+    else process.env.ALLOW_CLIENT_GRANULARITY = prevAllowClientGranularity;
     vi.restoreAllMocks();
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });

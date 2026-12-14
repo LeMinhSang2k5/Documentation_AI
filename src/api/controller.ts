@@ -1,9 +1,23 @@
 import crypto from "node:crypto";
 import type { RequestHandler } from "express";
 import type { JobStore } from "../storage/jobStore.js";
+import type { DocGranularity } from "../types/index.js";
+import { resolveGithubBranchHeadCommit } from "../utils/gitClient.js";
 import { logger } from "../utils/logger.js";
 import { QueueOverloadedError, type JobQueue } from "./jobQueue.js";
 import { analyzeRequestSchema } from "./schemas.js";
+
+export interface DocsControllerOptions {
+  /** Hàm tra cứu nhanh commit HEAD từ GitHub qua `git ls-remote` (cho phép tiêm mock khi test). */
+  resolveRemoteHeadCommit?: (repoUrl: string, branch: string) => Promise<string | null>;
+}
+
+function isTruthyEnv(value: string | undefined, defaultValue: boolean): boolean {
+  if (value === undefined) return defaultValue;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "") return defaultValue;
+  return normalized === "true" || normalized === "1" || normalized === "yes";
+}
 
 /**
  * Sinh mã định danh duy nhất cho mỗi job theo định dạng `doc_job_<timestamp>_<6 ký tự hex>`.
@@ -20,13 +34,20 @@ function generateJobId(): string {
  * (`analyzeRepo` và `getJobStatus`), giúp tách biệt hoàn toàn với `fs` / Supabase trực tiếp
  * và dễ dàng tiêm bản giả lập (Mock) khi chạy kiểm thử tự động.
  */
-export function createDocsController(jobStore: JobStore, jobQueue: JobQueue) {
+export function createDocsController(
+  jobStore: JobStore,
+  jobQueue: JobQueue,
+  options: DocsControllerOptions = {}
+) {
+  const resolveRemoteHeadCommit =
+    options.resolveRemoteHeadCommit ?? resolveGithubBranchHeadCommit;
+
   /**
    * Handler cho `POST /api/v1/docs/analyze`:
    * 1. Validate request body bằng Zod (`analyzeRequestSchema`); sai trả ngay `400 INVALID_INPUT`.
-   * 2. Tạo bản ghi job (`status: "processing"`) vào `JobStore` (chờ `await` xong để chống lỗi 404 khi poll ngay).
-   * 3. Đẩy tác vụ phân tích vào `jobQueue.enqueue(...)` mà KHÔNG `await`.
-   * 4. Trả ngay `202 Accepted` kèm `{ job_id, status: "processing" }`.
+   * 2. Áp dụng chính sách độ mịn (`granularity`) & kiểm tra cache thông minh theo commit (tắt bằng `DISABLE_JOB_CACHE=true`).
+   * 3. Tạo bản ghi job (`status: "processing"`) vào `JobStore` (chờ `await` xong để chống lỗi 404 khi poll ngay).
+   * 4. Đẩy tác vụ phân tích vào `jobQueue.enqueue(...)` mà KHÔNG `await`, trả ngay `202 Accepted`.
    */
   const analyzeRepo: RequestHandler = async (req, res, next) => {
     try {
@@ -44,15 +65,55 @@ export function createDocsController(jobStore: JobStore, jobQueue: JobQueue) {
         return;
       }
 
-      const payload = parsed.data;
+      const rawPayload = parsed.data;
+      const envDefaultGranularity: DocGranularity =
+        (process.env.DOC_GRANULARITY ?? "").trim().toLowerCase() === "node"
+          ? "node"
+          : "module";
+      const defaultGranularity: DocGranularity =
+        jobQueue.getDefaultGranularity?.() ?? envDefaultGranularity;
+      const allowClientGranularity = isTruthyEnv(
+        process.env.ALLOW_CLIENT_GRANULARITY,
+        true
+      );
 
-      // Idempotency: tái sử dụng job đang chạy trùng hoặc job đã hoàn tất trùng đúng commit_sha
+      // Bảo vệ chính sách server: nếu khóa `ALLOW_CLIENT_GRANULARITY=false`, từ chối 403 khi client cố ép đổi chế độ
+      if (
+        !allowClientGranularity &&
+        rawPayload.granularity !== undefined &&
+        rawPayload.granularity !== defaultGranularity
+      ) {
+        res.status(403).json({
+          error: {
+            code: "GRANULARITY_OVERRIDE_DISABLED",
+            message: "Client-specified granularity override is disabled by server policy",
+          },
+        });
+        return;
+      }
+
+      const effectiveGranularity: DocGranularity =
+        rawPayload.granularity ?? defaultGranularity;
+      const payload = {
+        ...rawPayload,
+        granularity: effectiveGranularity,
+      };
+
+      const disableJobCache = isTruthyEnv(process.env.DISABLE_JOB_CACHE, false);
+
+      // Idempotency & Cache thông minh theo commit:
+      // - Luôn chống bấm đúp khi job đang `processing` và tự dọn job mồ côi sau restart.
+      // - Khi bật `DISABLE_JOB_CACHE=true` (Dev/QA test đo token), bỏ qua cache của job đã `done` (`skip_done_cache: true`) để luôn chạy mới.
       if (jobStore.findReusableJob) {
         const reusable = await jobStore.findReusableJob({
           repo_url: payload.repo_url,
           branch: payload.branch,
           commit_sha: payload.commit_sha,
           changed_files: payload.changed_files,
+          doc_granularity: effectiveGranularity,
+          skip_done_cache: disableJobCache,
+          resolveLatestCommit: () =>
+            resolveRemoteHeadCommit(payload.repo_url, payload.branch),
         });
         if (reusable) {
           // Chống kẹt job mồ côi: nếu DB còn trạng thái "processing" từ tiến trình server cũ đã tắt
@@ -114,7 +175,9 @@ export function createDocsController(jobStore: JobStore, jobQueue: JobQueue) {
         result_path: null,
         code_map: null,
         documents: null,
-        metadata: {},
+        metadata: {
+          doc_granularity: effectiveGranularity,
+        },
         error: null,
       });
 

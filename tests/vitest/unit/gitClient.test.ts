@@ -9,7 +9,11 @@ vi.mock("node:child_process", () => ({
   execFile: (...args: unknown[]) => execFileMock(...args),
 }));
 
-import { cloneGithubRepository, DISABLED_GIT_HOOKS_PATH } from "../../../src/utils/gitClient.js";
+import {
+  cloneGithubRepository,
+  DISABLED_GIT_HOOKS_PATH,
+  resolveGithubBranchHeadCommit,
+} from "../../../src/utils/gitClient.js";
 
 describe("gitClient.cloneGithubRepository (TC-SEC-01, TC-SEC-02, TC-SEC-06)", () => {
   let tmpDir: string;
@@ -170,5 +174,73 @@ describe("gitClient.cloneGithubRepository (TC-SEC-01, TC-SEC-02, TC-SEC-06)", ()
     );
     expect(out.branch).toBe("main");
     expect(out.commitSha).toBe("1111222233334444");
+    expect(out.requestedCommitFallback).toBe(true);
+  });
+});
+
+describe("gitClient.resolveGithubBranchHeadCommit", () => {
+  beforeEach(() => {
+    execFileMock.mockReset();
+  });
+
+  it("từ chối URL không an toàn (trả null, không gọi git)", async () => {
+    const sha = await resolveGithubBranchHeadCommit("http://localhost:8080/secret", "main");
+    expect(sha).toBeNull();
+    expect(execFileMock).not.toHaveBeenCalled();
+  });
+
+  it("trả về đúng 40-char SHA của nhánh yêu cầu và fallback sang HEAD nếu nhánh không khớp", async () => {
+    const mainSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const headSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    execFileMock.mockImplementation(
+      (
+        _cmd: string,
+        _args: string[],
+        _opts: unknown,
+        cb: (err: Error | null, res?: { stdout: string; stderr: string }) => void
+      ) => {
+        cb(null, {
+          stdout: `${headSha}\tHEAD\n${mainSha}\trefs/heads/main\n`,
+          stderr: "",
+        });
+      }
+    );
+
+    const exact = await resolveGithubBranchHeadCommit(
+      "https://github.com/example/sample-repo",
+      "main"
+    );
+    expect(exact).toBe(mainSha);
+
+    const firstArgs = execFileMock.mock.calls[0]?.[1] as string[];
+    const firstOpts = execFileMock.mock.calls[0]?.[2] as { env?: Record<string, string> };
+    expect(firstArgs).toContain("ls-remote");
+    expect(firstArgs).toContain("core.symlinks=false");
+    expect(firstArgs).toContain(`core.hooksPath=${DISABLED_GIT_HOOKS_PATH}`);
+    expect(firstArgs).toContain("protocol.file.allow=never");
+    expect(firstArgs).toContain("--");
+    expect(firstOpts.env?.GIT_TERMINAL_PROMPT).toBe("0");
+
+    // Khi nhánh yêu cầu ("develop") không có trên remote -> fallback sang HEAD
+    const fallbackHead = await resolveGithubBranchHeadCommit(
+      "https://github.com/example/sample-repo",
+      "develop"
+    );
+    expect(fallbackHead).toBe(headSha);
+  });
+
+  it("trả null an toàn khi lệnh git ls-remote gặp lỗi mạng/timeout", async () => {
+    execFileMock.mockImplementation(
+      (_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null) => void) => {
+        cb(new Error("ETIMEDOUT"));
+      }
+    );
+
+    const sha = await resolveGithubBranchHeadCommit(
+      "https://github.com/example/sample-repo",
+      "main"
+    );
+    expect(sha).toBeNull();
   });
 });

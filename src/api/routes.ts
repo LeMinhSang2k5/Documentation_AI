@@ -1,7 +1,7 @@
 import { Router } from "express";
 import type { JobStore } from "../storage/jobStore.js";
 import { requireApiKey } from "./auth.js";
-import { createDocsController } from "./controller.js";
+import { createDocsController, type DocsControllerOptions } from "./controller.js";
 import type { JobQueue } from "./jobQueue.js";
 import { createApiKeyRateLimiter } from "./rateLimit.js";
 
@@ -10,9 +10,13 @@ import { createApiKeyRateLimiter } from "./rateLimit.js";
  * - Chỉ phụ thuộc vào interface `JobStore` (CRUD trạng thái job) và `JobQueue` (hàng đợi chạy ngầm).
  * - Gắn middleware `requireApiKey` ở cấp router để khóa bảo vệ toàn bộ endpoint bên dưới.
  */
-export function createDocsRouter(jobStore: JobStore, jobQueue: JobQueue): Router {
+export function createDocsRouter(
+  jobStore: JobStore,
+  jobQueue: JobQueue,
+  options?: DocsControllerOptions
+): Router {
   const router = Router();
-  const controller = createDocsController(jobStore, jobQueue);
+  const controller = createDocsController(jobStore, jobQueue, options);
 
   // Bắt buộc mọi endpoint dưới /api/v1/docs/* phải đi qua xác thực X-API-Key + rate-limit theo key
   router.use(requireApiKey);

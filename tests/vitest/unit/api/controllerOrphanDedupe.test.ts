@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDocsController } from "../../../../src/api/controller.js";
 import type { JobQueue } from "../../../../src/api/jobQueue.js";
 import type { JobStore } from "../../../../src/storage/jobStore.js";
@@ -26,6 +26,21 @@ function createMockResponse() {
 }
 
 describe("Controller Idempotency & Orphan Processing Job Recovery", () => {
+  const prevDisableJobCache = process.env.DISABLE_JOB_CACHE;
+  const prevAllowClientGranularity = process.env.ALLOW_CLIENT_GRANULARITY;
+
+  beforeEach(() => {
+    delete process.env.DISABLE_JOB_CACHE;
+    delete process.env.ALLOW_CLIENT_GRANULARITY;
+  });
+
+  afterEach(() => {
+    if (prevDisableJobCache === undefined) delete process.env.DISABLE_JOB_CACHE;
+    else process.env.DISABLE_JOB_CACHE = prevDisableJobCache;
+    if (prevAllowClientGranularity === undefined) delete process.env.ALLOW_CLIENT_GRANULARITY;
+    else process.env.ALLOW_CLIENT_GRANULARITY = prevAllowClientGranularity;
+  });
+
   it("tự đánh dấu failed job processing mồ côi (không có trong jobQueue RAM) và chạy job mới ngay", async () => {
     const now = new Date().toISOString();
     const rows = new Map<string, JobRecord>([

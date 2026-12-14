@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { logger } from "./logger.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -31,6 +32,8 @@ export interface ClonedRepositoryInfo {
   repoDir: string;
   branch: string;
   commitSha: string;
+  /** True nếu người dùng gửi commit_sha cụ thể nhưng remote không cho fetch (VD: short SHA cũ) nên phải fallback về HEAD của nhánh */
+  requestedCommitFallback?: boolean;
 }
 
 /**
@@ -80,6 +83,72 @@ function isRemoteBranchNotFoundError(err: unknown): boolean {
   return /remote branch .+ not found|could not find remote branch|not found in upstream/i.test(
     details
   );
+}
+
+/**
+ * Tra cứu nhanh mã commit SHA (40 ký tự hex) mới nhất của một nhánh GitHub bằng `git ls-remote`
+ * mà KHÔNG cần clone mã nguồn (tốn ~0.3–0.5s, dùng cho kiểm tra cache thông minh khi `commit_sha = null`).
+ * - Ưu tiên khớp đúng `refs/heads/<branch>`; nếu nhánh không tồn tại trên remote thì fallback lấy `HEAD` mặc định.
+ * - Mọi lỗi mạng/timeout trả về `null` an toàn để không chặn luồng tạo job nền.
+ */
+export async function resolveGithubBranchHeadCommit(
+  rawRepoUrl: string,
+  requestedBranch?: string,
+  timeoutMs: number = 5_000
+): Promise<string | null> {
+  const safeRepo = parseSafeGithubRepoUrl(rawRepoUrl);
+  if (!safeRepo) {
+    return null;
+  }
+
+  const trimmedBranch = requestedBranch?.trim();
+  const hasValidBranch =
+    Boolean(trimmedBranch) &&
+    SAFE_BRANCH_RE.test(trimmedBranch!) &&
+    !trimmedBranch!.startsWith("-") &&
+    !trimmedBranch!.includes("..");
+
+  const cloneUrl = `${safeRepo.normalizedUrl}.git`;
+  const branchRef = hasValidBranch && trimmedBranch ? `refs/heads/${trimmedBranch}` : null;
+  const refsToQuery = branchRef ? [branchRef, "HEAD"] : ["HEAD"];
+
+  const gitEnv = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: "0",
+  };
+
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      [...SAFE_GIT_CONFIG_ARGS, "ls-remote", "--", cloneUrl, ...refsToQuery],
+      { env: gitEnv, timeout: timeoutMs }
+    );
+
+    let branchSha: string | null = null;
+    let headSha: string | null = null;
+    for (const rawLine of stdout.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const parts = line.split(/\s+/);
+      const sha = parts[0];
+      const ref = parts[1];
+      if (!sha || !ref || !/^[0-9a-fA-F]{40}$/.test(sha)) continue;
+      if (branchRef && ref === branchRef) {
+        branchSha = sha.toLowerCase();
+      } else if (ref === "HEAD") {
+        headSha = sha.toLowerCase();
+      }
+    }
+
+    return branchSha ?? headSha;
+  } catch (err) {
+    logger.warn("Could not resolve remote HEAD commit via git ls-remote; bypassing commit cache lookup", {
+      repo_url: safeRepo.normalizedUrl,
+      branch: trimmedBranch ?? "HEAD",
+      reason: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
 }
 
 /**
@@ -166,6 +235,7 @@ export async function cloneGithubRepository(
     );
   }
 
+  let requestedCommitFallback = false;
   const trimmedCommit = requestedCommitSha?.trim();
   if (trimmedCommit && /^[0-9a-fA-F]{6,40}$/.test(trimmedCommit)) {
     const { stdout: currentHead } = await execFileAsync(
@@ -195,8 +265,18 @@ export async function cloneGithubRepository(
           [...SAFE_GIT_CONFIG_ARGS, "-C", resolvedTarget, "checkout", "--detach", "FETCH_HEAD"],
           { env: gitEnv, timeout: 10_000 }
         );
-      } catch {
-        // Nếu server remote không cho fetch trực tiếp theo short SHA thì giữ nguyên HEAD hiện tại
+      } catch (err) {
+        // Nếu server remote không cho fetch trực tiếp (VD: short SHA cũ hoặc commit không tồn tại) thì ghi cảnh báo rõ và giữ nguyên HEAD hiện tại
+        requestedCommitFallback = true;
+        logger.warn(
+          "Could not fetch requested commit_sha from remote; falling back to branch HEAD (use full 40-char SHA for historical commits)",
+          {
+            repo_url: safeRepo.normalizedUrl,
+            requested_commit_sha: trimmedCommit,
+            fallback_head_sha: currentHead.trim(),
+            reason: err instanceof Error ? err.message : String(err),
+          }
+        );
       }
     }
   }
@@ -220,5 +300,6 @@ export async function cloneGithubRepository(
         ? resolvedBranch
         : trimmedBranch || "main",
     commitSha: shaOut.trim(),
+    ...(requestedCommitFallback ? { requestedCommitFallback: true } : {}),
   };
 }

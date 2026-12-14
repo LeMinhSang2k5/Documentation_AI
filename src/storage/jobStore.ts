@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { JobPatch, JobRecord, NewJobRecord } from "../types/index.js";
+import type { DocGranularity, JobPatch, JobRecord, NewJobRecord } from "../types/index.js";
+import { parseSafeGithubRepoUrl } from "../utils/gitClient.js";
 import { logger } from "../utils/logger.js";
 import { isValidJobId, LocalFileStorage } from "./fileStorage.js";
 
@@ -8,6 +9,12 @@ export interface ReusableJobQuery {
   branch: string;
   commit_sha: string | null;
   changed_files: string[];
+  /** Độ mịn tài liệu của request hiện tại để không trả nhầm cache giữa `module` và `node` */
+  doc_granularity?: DocGranularity;
+  /** Bỏ qua cache của job đã `done` (dùng khi dev bật `DISABLE_JOB_CACHE=true` để test AI/token) */
+  skip_done_cache?: boolean;
+  /** Hàm tra cứu lười (lazy) mã commit HEAD mới nhất qua `git ls-remote` — chỉ gọi khi DB đã có job `done` của repo này */
+  resolveLatestCommit?: () => Promise<string | null>;
 }
 
 export interface JobStore {
@@ -20,6 +27,22 @@ export interface JobStore {
 
 function normalizeChangedFilesKey(files: string[]): string {
   return [...files].sort((a, b) => a.localeCompare(b)).join("|");
+}
+
+function getRepoUrlQueryVariants(rawUrl: string): string[] {
+  const trimmed = rawUrl.trim();
+  const safeRepo = parseSafeGithubRepoUrl(trimmed);
+  if (!safeRepo) {
+    return trimmed ? [trimmed] : [];
+  }
+  return Array.from(
+    new Set([trimmed, safeRepo.normalizedUrl, `${safeRepo.normalizedUrl}.git`])
+  );
+}
+
+function resolveRecordGranularity(record: JobRecord): DocGranularity {
+  const raw = record.metadata?.doc_granularity;
+  return raw === "node" ? "node" : "module";
 }
 
 const TABLE_NAME = "doc_jobs";
@@ -126,51 +149,116 @@ export class SupabaseJobStore implements JobStore {
   }
 
   /**
-   * Kiểm tra Idempotency / chống spam job trùng theo `(repo_url, branch, commit_sha, changed_files)`:
+   * Kiểm tra Idempotency / Cache thông minh theo `(repo_url, commit_sha, changed_files, doc_granularity)`:
+   * - Chuẩn hóa biến thể URL có/không có `.git` để không bị miss cache.
    * - Nếu có job đang `processing` trùng khớp -> tái sử dụng ngay để tránh chạy trùng tốn token.
-   * - Nếu client ghim rõ `commit_sha` (không null) và đã có job `done` trùng khớp -> tái sử dụng cache kết quả.
+   * - Nếu có job đã `done` (trừ khi `skip_done_cache = true`):
+   *   - Nếu client ghim sẵn `commit_sha`: so trực tiếp với `record.commit_sha`.
+   *   - Nếu client để `commit_sha = null`: chỉ gọi `resolveLatestCommit()` (`git ls-remote`) khi DB thực sự có job `done`
+   *     của repo đó, rồi so với commit HEAD mới nhất trên GitHub.
    */
   async findReusableJob(query: ReusableJobQuery): Promise<JobRecord | null> {
     try {
-      const builder = this.supabase
-        .from(TABLE_NAME)
-        .select("*")
-        .eq("repo_url", query.repo_url);
-
-      if (typeof builder.order !== "function") {
+      const urlVariants = getRepoUrlQueryVariants(query.repo_url);
+      if (urlVariants.length === 0) {
         return null;
       }
 
-      const { data, error } = await builder
-        .order("created_at", { ascending: false })
-        .limit(20);
+      const byJobId = new Map<string, JobRecord>();
+      for (const candidateUrl of urlVariants) {
+        const builder = this.supabase
+          .from(TABLE_NAME)
+          .select("*")
+          .eq("repo_url", candidateUrl);
 
-      if (error || !Array.isArray(data)) {
+        if (typeof builder.order !== "function") {
+          return null;
+        }
+
+        const { data, error } = await builder
+          .order("created_at", { ascending: false })
+          .limit(20);
+
+        if (error || !Array.isArray(data)) {
+          continue;
+        }
+
+        for (const raw of data) {
+          const rec = raw as JobRecord;
+          if (rec?.job_id && !byJobId.has(rec.job_id)) {
+            byJobId.set(rec.job_id, rec);
+          }
+        }
+      }
+
+      if (byJobId.size === 0) {
         return null;
       }
+
+      const sortedRecords = [...byJobId.values()].sort((a, b) =>
+        String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""))
+      );
 
       const targetFilesKey = normalizeChangedFilesKey(query.changed_files);
-      for (const raw of data) {
-        const record = raw as JobRecord;
-        if (record.branch !== query.branch) continue;
+      const matchingScopeRecords = sortedRecords.filter((record) => {
         const recordFilesKey = normalizeChangedFilesKey(
           Array.isArray(record.changed_files) ? record.changed_files : []
         );
-        if (recordFilesKey !== targetFilesKey) continue;
+        if (recordFilesKey !== targetFilesKey) return false;
+        if (
+          query.doc_granularity &&
+          resolveRecordGranularity(record) !== query.doc_granularity
+        ) {
+          return false;
+        }
+        return true;
+      });
 
-        if (record.status === "processing") {
-          if (query.commit_sha === null || record.commit_sha === query.commit_sha) {
-            return record;
-          }
-        } else if (
-          record.status === "done" &&
-          query.commit_sha !== null &&
-          record.commit_sha !== null &&
-          record.commit_sha.toLowerCase().startsWith(query.commit_sha.toLowerCase())
+      // Ưu tiên 1: Chống spam khi có job cùng phạm vi đang chạy (`processing`)
+      for (const record of matchingScopeRecords) {
+        if (record.status !== "processing") continue;
+        if (record.branch !== query.branch) continue;
+        if (
+          query.commit_sha === null ||
+          (record.commit_sha !== null &&
+            record.commit_sha.toLowerCase().startsWith(query.commit_sha.toLowerCase()))
         ) {
           return record;
         }
       }
+
+      // Ưu tiên 2: Cache theo commit đã hoàn tất (`done`)
+      if (query.skip_done_cache) {
+        return null;
+      }
+
+      const doneRecords = matchingScopeRecords.filter(
+        (record) =>
+          record.status === "done" &&
+          typeof record.commit_sha === "string" &&
+          record.commit_sha.trim().length > 0
+      );
+      if (doneRecords.length === 0) {
+        return null;
+      }
+
+      let targetCommitSha = query.commit_sha ? query.commit_sha.trim().toLowerCase() : null;
+      if (!targetCommitSha && typeof query.resolveLatestCommit === "function") {
+        const latestRemoteSha = await query.resolveLatestCommit();
+        targetCommitSha = latestRemoteSha ? latestRemoteSha.trim().toLowerCase() : null;
+      }
+
+      if (!targetCommitSha) {
+        return null;
+      }
+
+      for (const record of doneRecords) {
+        const recordSha = record.commit_sha!.trim().toLowerCase();
+        if (recordSha.startsWith(targetCommitSha)) {
+          return record;
+        }
+      }
+
       return null;
     } catch {
       return null;

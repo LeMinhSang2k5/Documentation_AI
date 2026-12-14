@@ -1,5 +1,8 @@
 export type JobStatus = "processing" | "done" | "failed";
 
+/** Độ mịn của tài liệu đầu ra: `module` (1 Feature = 1 DocItem) hoặc `node` (1 node_id = 1 DocItem). */
+export type DocGranularity = "module" | "node";
+
 export interface CodeMapNode {
   node_id: string;
   name: string;
@@ -34,6 +37,8 @@ export interface AnalyzeRequest {
   branch: string;
   commit_sha: string | null;
   changed_files: string[];
+  /** Tùy chọn độ mịn tài liệu cho từng job (`module` | `node`); bỏ trống sẽ lấy mặc định từ biến môi trường DOC_GRANULARITY */
+  granularity?: DocGranularity;
 }
 
 export interface SampleOutputData {

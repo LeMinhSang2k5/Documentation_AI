@@ -2,6 +2,7 @@ import "dotenv/config";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import express, { type ErrorRequestHandler, type Express } from "express";
+import type { DocsControllerOptions } from "./api/controller.js";
 import { TreeSitterJobQueue, type JobQueue } from "./api/jobQueue.js";
 import { createDocsRouter } from "./api/routes.js";
 import { LocalFileStorage } from "./storage/fileStorage.js";
@@ -11,7 +12,11 @@ import { logger } from "./utils/logger.js";
 
 
 
-export function createApp(jobStore: JobStore, jobQueue: JobQueue): Express {
+export function createApp(
+  jobStore: JobStore,
+  jobQueue: JobQueue,
+  options?: DocsControllerOptions
+): Express {
   const app = express();
   // Tắt header x-powered-by, gắn bộ OWASP HTTP Security Headers (SEC-05), đọc JSON tối đa 1mb
   app.disable("x-powered-by");
@@ -24,7 +29,7 @@ export function createApp(jobStore: JobStore, jobQueue: JobQueue): Express {
   });
   app.use(express.json({ limit: "1mb" }));
 
-  app.use("/api/v1/docs", createDocsRouter(jobStore, jobQueue));
+  app.use("/api/v1/docs", createDocsRouter(jobStore, jobQueue, options));
   //Gắn bộ bắt lỗi 404 cho đường dẫn lạ và gắn errorHandler toàn cục ở cuối chuỗi.
   app.use((_req, res) => {
     res.status(404).json({

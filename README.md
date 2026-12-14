@@ -1,4 +1,22 @@
 <div align="center">
+<img src="./doc/assets/logo.svg" alt="Code Documentation Generator Logo" width="108" height="108" />
+
+# Code Documentation Generator
+
+**Hệ thống đọc hiểu mã nguồn bằng Tree-sitter & AI Harness, tự động sinh tài liệu kỹ thuật kèm sơ đồ Mermaid và cung cấp qua HTTP API**
+
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](./tsconfig.json)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](./package.json)
+[![Express](https://img.shields.io/badge/Express-HTTP_API-000000?style=for-the-badge&logo=express&logoColor=white)](./src/api/routes.ts)
+[![Tree-sitter](https://img.shields.io/badge/Tree--sitter-WASM_AST-10B981?style=for-the-badge)](./src/parser/core.ts)
+[![Supabase](https://img.shields.io/badge/Supabase-Postgres_jsonb-3ECF8E?style=for-the-badge&logo=supabase&logoColor=white)](./supabase/schema.sql)
+[![Zod](https://img.shields.io/badge/Zod-Schema_Guard-3E67B1?style=for-the-badge)](./src/api/schemas.ts)
+
+[**Tổng quan**](#-tổng-quan) • [**Live Demo**](#-live-demo) • [**Kiến trúc**](#-kiến-trúc-hệ-thống) • [**Cài đặt nhanh**](#-cài-đặt--khởi-chạy-nhanh) • [**Đặc tả HTTP API**](#-giao-tiếp-http-api-nhóm-21--nhóm-22) • [**Cấu trúc dự án**](#-cấu-trúc-thư-mục-4-trụ-cột) • [**Kiểm thử**](#-kiểm-thử--postman)
+
+
+
+</div>
 
 ## 🎯 Tổng quan
 
@@ -72,25 +90,30 @@ Mở **Supabase Dashboard $\rightarrow$ SQL Editor**, dán toàn bộ nội dung
 
 ### 4. Cấu hình file `.env`
 
-| Biến môi trường           |  Bắt buộc  | Mô tả                                                                                                                                              |
-| :---------------------------- | :-----------: | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PORT`                      |    Không    | Cổng chạy HTTP server (mặc định `3000`)                                                                                                       |
-| `API_KEY`                   | **Có** | Khóa bí mật xác thực header `X-API-Key` giữa Nhóm 2.1 và Nhóm 2.2                                                                         |
-| `SUPABASE_URL`              | **Có** | Project URL của Supabase (`https://<project-ref>.supabase.co`)                                                                                    |
-| `SUPABASE_SERVICE_ROLE_KEY` | **Có** | Secret key (`sb_secret_...` hoặc `service_role`) chỉ dùng ở phía server                                                                     |
-| `LLM_PROVIDER`              |    Không    | Nhà cung cấp LLM (`gemini` \| `openai` \| `mock`)                                                                                            |
-| `LLM_MODEL`                 |    Không    | Tên model cố định (VD: `gemini-3.5-flash-lite`, `gpt-4o-mini`)                                                                               |
-| `LLM_API_KEY`               |  Tùy chọn  | API Key của Gemini / OpenAI / OpenRouter khi chạy chế độ thật                                                                                  |
-| `LLM_BASE_URL`              |  Tùy chọn  | Endpoint tùy chỉnh khi dùng OpenAI-compatible (VD: `https://openrouter.ai/api/v1`)                                                              |
-| `LLM_TEMPERATURE`           |    Không    | Nhiệt độ sinh văn bản của LLM (mặc định `0` cho output ổn định; `0.2` nếu muốn văn phong tự nhiên hơn)                         |
-| `DOC_GRANULARITY`           |    Không    | Độ mịn tài liệu `documents[]`: `module` *(mặc định — 1 Feature = 1 doc)* hoặc `node` *(1 `node_id` = 1 doc cho RAG/Doc-Drift)* |
-| `DOC_GROUPING_MODE`         |    Không    | Cách gom nhóm module: `feature` *(theo Call Graph, mặc định)* hoặc `folder` *(theo thư mục)*                                         |
-| `MAX_AI_MODULES`            |    Không    | Số batch tối đa cho chế độ `module` (mặc định `8`; nên tăng lên `30–50` cho repo lớn)                                            |
-| `MAX_AI_NODE_BATCHES`       |    Không    | Số lô tối đa cho chế độ `node` (mặc định `40`; tăng lên `180–200` cho repo siêu lớn >1.000 hàm)                                |
-| `MAX_NODES_PER_DOC`         |    Không    | Số node `code_map` tối đa gửi trong 1 batch ở chế độ `module` (mặc định `60`)                                                       |
-| `AI_INTER_DOC_DELAY_MS`     |    Không    | Thời gian nghỉ (ms) giữa các lượt gọi LLM để tránh `429` Free Tier (mặc định `2500`)                                                |
-| `MAX_SOURCE_FILE_BYTES`     |    Không    | Giới hạn kích thước tối đa mỗi file nguồn nạp vào Tree-sitter (mặc định `1048576` = 1 MB)                                            |
-| `MAX_PENDING_JOBS`          |    Không    | Trần hàng đợi chờ `pendingQueue` trước khi API trả `503 QUEUE_OVERLOADED` (mặc định `50`)                                           |
+| Biến môi trường                           |  Bắt buộc  | Mô tả                                                                                                                                                                              |
+| :-------------------------------------------- | :-----------: | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PORT`                                      |    Không    | Cổng chạy HTTP server (mặc định `3000`)                                                                                                                                       |
+| `API_KEY`                                   | **Có** | Khóa bí mật xác thực header `X-API-Key` giữa Nhóm 2.1 và Nhóm 2.2                                                                                                         |
+| `SUPABASE_URL`                              | **Có** | Project URL của Supabase (`https://<project-ref>.supabase.co`)                                                                                                                    |
+| `SUPABASE_SERVICE_ROLE_KEY`                 | **Có** | Secret key (`sb_secret_...` hoặc `service_role`) chỉ dùng ở phía server                                                                                                     |
+| `LLM_PROVIDER`                              |    Không    | Nhà cung cấp LLM chính (`gemini` \| `openai` \| `openrouter` \| `groq` \| `mock`)                                                                                       |
+| `LLM_MODEL`                                 |    Không    | Tên model cố định (VD: `gemini-3.5-flash-lite`, `openrouter/free`, `llama-3.3-70b-versatile`, `gpt-4o-mini`)                                                             |
+| `LLM_API_KEY`                               |  Tùy chọn  | API Key của nhà cung cấp chính khi chạy chế độ thật                                                                                                                         |
+| `LLM_BASE_URL`                              |  Tùy chọn  | Endpoint tùy chỉnh khi dùng OpenAI-compatible (VD: `https://api.deepseek.com/v1`, `https://api.mistral.ai/v1`)                                                                |
+| `LLM_FALLBACK_PROVIDERS`                    |    Không    | Chuỗi nhà cung cấp dự phòng tự động khi provider chính dính `503/429` (VD: `groq,openrouter`; để trống = tắt)                                                      |
+| `GROQ_API_KEY` / `GROQ_MODEL`             |  Tùy chọn  | API Key & model cho GroqCloud (mặc định `llama-3.3-70b-versatile`, hỗ trợ thêm `GROQ_FALLBACK_MODELS`)                                                                     |
+| `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` |  Tùy chọn  | API Key & model cho OpenRouter (mặc định `openrouter/free`, hỗ trợ thêm `OPENROUTER_FALLBACK_MODELS`)                                                                      |
+| `LLM_TEMPERATURE`                           |    Không    | Nhiệt độ sinh văn bản của LLM (mặc định `0` cho output ổn định; `0.2` nếu muốn văn phong tự nhiên hơn)                                                         |
+| `DOC_GRANULARITY`                           |    Không    | Độ mịn mặc định `documents[]`: `module` *(mặc định — 1 Feature = 1 doc)* hoặc `node` *(1 `node_id` = 1 doc cho RAG/Doc-Drift)*                                |
+| `ALLOW_CLIENT_GRANULARITY`                  |    Không    | Cho phép client truyền `"granularity": "module" \| "node"` theo từng request (`true` mặc định; `false` khóa cứng, trả `403` nếu ghi đè)                           |
+| `DISABLE_JOB_CACHE`                         |    Không    | Tắt cache tái sử dụng job theo commit (`false` mặc định Production — tự tra `git ls-remote` khi `commit_sha=null`; `true` cho Dev/QA test đo token mỗi lần gọi) |
+| `DOC_GROUPING_MODE`                         |    Không    | Cách gom nhóm module: `feature` *(theo Call Graph, mặc định)* hoặc `folder` *(theo thư mục)*                                                                         |
+| `MAX_AI_MODULES`                            |    Không    | Số batch tối đa cho chế độ `module` (mặc định `8`; nên tăng lên `30–50` cho repo lớn)                                                                            |
+| `MAX_AI_NODE_BATCHES`                       |    Không    | Số lô tối đa cho chế độ `node` (mặc định `40`; tăng lên `180–200` cho repo siêu lớn >1.000 hàm)                                                                |
+| `MAX_NODES_PER_DOC`                         |    Không    | Số node `code_map` tối đa gửi trong 1 batch ở chế độ `module` (mặc định `60`)                                                                                       |
+| `AI_INTER_DOC_DELAY_MS`                     |    Không    | Thời gian nghỉ (ms) giữa các lượt gọi LLM để tránh `429` Free Tier (mặc định `2500`)                                                                                |
+| `MAX_SOURCE_FILE_BYTES`                     |    Không    | Giới hạn kích thước tối đa mỗi file nguồn nạp vào Tree-sitter (mặc định `1048576` = 1 MB)                                                                            |
+| `MAX_PENDING_JOBS`                          |    Không    | Trần hàng đợi chờ `pendingQueue` trước khi API trả `503 QUEUE_OVERLOADED` (mặc định `50`)                                                                           |
 
 ### 5. Các lệnh chạy chính (`npm scripts`)
 
@@ -183,9 +206,12 @@ curl -i -X POST http://localhost:3000/api/v1/docs/analyze \
     "repo_url": "https://github.com/LeMinhSang2k5/TodoAppCloud",
     "branch": "main",
     "commit_sha": "58629bb3d8713716511c1c59263c3f8c86816474",
-    "changed_files": []
+    "changed_files": [],
+    "granularity": "module"
   }'
 ```
+
+*(Trường `granularity` là tùy chọn: `"module"` ưu tiên tốc độ, `"node"` chi tiết 1-1 cho RAG/Doc-Drift; bỏ trống sẽ lấy theo `DOC_GRANULARITY` trên server. Trường `commit_sha` cũng tùy chọn — nếu bỏ trống/null và `DISABLE_JOB_CACHE=false`, server sẽ tự tra commit mới nhất qua `git ls-remote` để tái sử dụng cache khi repo không đổi.)*
 
 **Phản hồi ngay lập tức (`202 Accepted`):**
 

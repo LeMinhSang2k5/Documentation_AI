@@ -76,6 +76,13 @@ export const analyzeRequestSchema = z.object({
     )
     .optional()
     .default([]),
+
+  // Độ mịn tài liệu tùy chọn cho từng request ("module" hoặc "node"); bỏ trống dùng mặc định DOC_GRANULARITY trên server
+  granularity: z
+    .enum(["module", "node"], {
+      error: "granularity must be either 'module' or 'node'",
+    })
+    .optional(),
 });
 
 /** Kiểu TypeScript suy diễn tự động từ `analyzeRequestSchema` sau khi đã validate & gán mặc định. */

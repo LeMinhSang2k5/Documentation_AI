@@ -20,6 +20,7 @@ import type {
   AnalyzeRequest,
   CodeMapNode,
   DetectedProjectInfo,
+  DocGranularity,
   DocItem,
   LocalJobResult,
   ParsedFile,
@@ -56,6 +57,8 @@ export interface JobQueue {
   getPendingCount?(): number;
   /** Kiểm tra job_id hiện có thực sự đang chạy hoặc đang chờ trong hàng đợi RAM của tiến trình này không. */
   hasJob?(jobId: string): boolean;
+  /** Trả về độ mịn mặc định của worker (`module` | `node`) để controller đồng bộ cache & policy. */
+  getDefaultGranularity?(): DocGranularity;
 }
 
 /** Cấu hình tùy chọn cho hàng đợi giả lập MockJobQueue. */
@@ -904,6 +907,11 @@ export class TreeSitterJobQueue implements JobQueue {
     );
   }
 
+  /** Trả về độ mịn tài liệu mặc định của hàng đợi (`module` hoặc `node`). */
+  getDefaultGranularity(): DocGranularity {
+    return this.docGranularity;
+  }
+
   /**
    * Đưa job vào cuối hàng đợi FIFO (`pendingQueue`) và kích hoạt `drainQueue()` qua `setImmediate()`.
    * Đảm bảo Express trả ngay HTTP 202 Accepted mà không bị chặn; ném `QueueOverloadedError` nếu đầy hàng đợi.
@@ -974,12 +982,17 @@ export class TreeSitterJobQueue implements JobQueue {
     const cloneDir = path.join(this.reposBaseDir, jobId);
 
     try {
+      // Ưu tiên độ mịn truyền theo từng request (`payload.granularity`), nếu trống mới dùng mặc định của server
+      const effectiveGranularity: DocGranularity =
+        payload.granularity ?? this.docGranularity;
+
       // === CHẶNG 1: Clone nông (shallow clone) GitHub repository ===
       logger.info("Cloning repository for Tree-sitter + AI Harness analysis", {
         job_id: jobId,
         repo_url: payload.repo_url,
         branch: payload.branch,
         commit_sha: payload.commit_sha,
+        doc_granularity: effectiveGranularity,
       });
 
       const cloned = await cloneGithubRepository(
@@ -1011,7 +1024,7 @@ export class TreeSitterJobQueue implements JobQueue {
       let overviewInputDocs: DocItem[] = [];
       let hadGenerationCalls = false;
 
-      if (this.docGranularity === "node" && codeMap.length > 0) {
+      if (effectiveGranularity === "node" && codeMap.length > 0) {
         // === CHẶNG 3-4 (CHẾ ĐỘ DOC_GRANULARITY=node): Sinh 1 node_id = 1 DocItem theo lô Tô-pô + Graph-Lookup ===
         const enableNodeTools = (process.env.NODE_ENABLE_TOOLS ?? "").trim().toLowerCase() === "true";
         const nodeRes = await generateNodeDocsInBatches({
@@ -1199,9 +1212,10 @@ export class TreeSitterJobQueue implements JobQueue {
         changed_files_count: payload.changed_files.length,
         overview_mode: overviewUsedFallback ? "static_fallback" : "llm_bottom_up",
         overview_module_edges_count: overviewModuleEdgesCount,
-        doc_granularity: this.docGranularity,
+        doc_granularity: effectiveGranularity,
         fallback_docs_count: fallbackDocsCount,
         dropped_mermaid_count: droppedMermaidCount,
+        ...(cloned.requestedCommitFallback ? { commit_fallback_to_head: true } : {}),
         primary_language: projectInfo.primary_language,
         languages: projectInfo.languages,
         frameworks: projectInfo.frameworks,

@@ -3,7 +3,12 @@
  * Các module trong src/api/ hoặc src/cli/ chỉ cần import từ "../ai_harness/index.js".
  */
 
-export { LLMClient, type LLMClientConfig } from "./llmClient.js";
+export {
+  LLMClient,
+  normalizeSafeProviderBaseUrl,
+  type LLMClientConfig,
+  type LLMFallbackProviderConfig,
+} from "./llmClient.js";
 export { MetricsTracker, type RunSummaryMetrics } from "./metrics.js";
 export {
   AI_DOCUMENT_JSON_SCHEMA,

@@ -381,6 +381,60 @@ export function loginUser(email: string, pass: string) {
     expect(fnDocs.every((d) => d.source_node_ids.length === 1)).toBe(true);
   });
 
+  it("TreeSitterJobQueue tôn trọng payload.granularity='node' theo từng request kể cả khi mặc định server là 'module'", async () => {
+    mockCloneGithubRepository.mockImplementation(async (_url: string, destDir: string) => {
+      await fs.mkdir(path.join(destDir, "src"), { recursive: true });
+      await fs.writeFile(
+        path.join(destDir, "src", "calc.ts"),
+        "export function add(a: number, b: number) { return a + b; }\n",
+        "utf-8"
+      );
+      return {
+        repoDir: destDir,
+        branch: "main",
+        commitSha: "1234567890abcdef1234567890abcdef12345678",
+      };
+    });
+
+    const jobId = "doc_job_per_req_granularity_01";
+    await store.create({
+      job_id: jobId,
+      repo_url: "https://github.com/example/demo-per-req",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+      status: "processing",
+      result_path: null,
+      code_map: null,
+      documents: null,
+      metadata: { doc_granularity: "node" },
+      error: null,
+    });
+
+    // Server mặc định ở chế độ "module"
+    const queue = new TreeSitterJobQueue(store, fileStorage, {
+      reposBaseDir: reposDir,
+      llmProvider: "mock",
+      docGranularity: "module",
+      maxNodeBatches: 10,
+      interDocDelayMs: 0,
+    });
+
+    expect(queue.getDefaultGranularity()).toBe("module");
+    queue.enqueue(jobId, {
+      repo_url: "https://github.com/example/demo-per-req",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+      granularity: "node",
+    });
+
+    const finished = await waitForJobTerminal(store, jobId);
+    expect(finished.status).toBe("done");
+    expect(finished.metadata?.doc_granularity).toBe("node");
+    expect((finished.documents ?? []).some((d) => d.path.startsWith("functions/"))).toBe(true);
+  });
+
   it("SEC-03: TreeSitterJobQueue giới hạn trần pendingQueue (maxQueueSize) và ném QueueOverloadedError khi quá tải", async () => {
     // Giữ job đầu tiên chạy chậm để kiểm chứng trạng thái đầy hàng đợi chờ
     let releaseClone!: () => void;

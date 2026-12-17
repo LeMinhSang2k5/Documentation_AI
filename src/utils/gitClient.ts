@@ -12,15 +12,66 @@ const SAFE_BRANCH_RE = /^[A-Za-z0-9._/-]{1,128}$/;
 /** Đường dẫn vô hiệu hóa hoàn toàn git hooks trên cả Windows và POSIX (SEC-04). */
 export const DISABLED_GIT_HOOKS_PATH = process.platform === "win32" ? "NUL" : "/dev/null";
 
-/** Bộ cờ cấu hình bảo mật dùng chung cho mọi lệnh git (chặn symlink escape, git hooks và giao thức file://). */
+/** Bộ cờ cấu hình bảo mật dùng chung cho mọi lệnh git (chặn symlink escape, git hooks, fsmonitor và giao thức file://). */
 const SAFE_GIT_CONFIG_ARGS = [
   "-c",
   "core.symlinks=false",
   "-c",
   `core.hooksPath=${DISABLED_GIT_HOOKS_PATH}`,
   "-c",
+  "core.fsmonitor=false",
+  "-c",
   "protocol.file.allow=never",
 ] as const;
+
+const SAFE_GIT_ENV_ALLOWLIST = [
+  "PATH",
+  "Path",
+  "PATHEXT",
+  "SYSTEMROOT",
+  "SystemRoot",
+  "COMSPEC",
+  "ComSpec",
+  "WINDIR",
+  "TEMP",
+  "TMP",
+  "HOME",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "LANG",
+  "LC_ALL",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+] as const;
+
+/**
+ * Xây dựng môi trường tối thiểu cho tiến trình con `git` (SEC-08):
+ * Tuyệt đối KHÔNG copy `...process.env` để ngăn rò rỉ `API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`,
+ * `LLM_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY` xuống tiến trình con xử lý repo không tin cậy.
+ */
+export function buildSafeGitEnv(
+  sourceEnv: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  const safeEnv: NodeJS.ProcessEnv = {};
+  for (const key of SAFE_GIT_ENV_ALLOWLIST) {
+    const val = sourceEnv[key];
+    if (typeof val === "string" && val.length > 0) {
+      safeEnv[key] = val;
+    }
+  }
+  safeEnv.GIT_TERMINAL_PROMPT = "0";
+  safeEnv.GIT_CONFIG_NOSYSTEM = "1";
+  // Dùng "/dev/null" thay cho os.devNull ("\\.\nul") vì Git for Windows (MSYS2) báo lỗi Invalid argument với "\\.\nul"
+  safeEnv.GIT_CONFIG_GLOBAL = "/dev/null";
+  return safeEnv;
+}
 
 export interface ParsedGithubRepo {
   owner: string;
@@ -112,10 +163,7 @@ export async function resolveGithubBranchHeadCommit(
   const branchRef = hasValidBranch && trimmedBranch ? `refs/heads/${trimmedBranch}` : null;
   const refsToQuery = branchRef ? [branchRef, "HEAD"] : ["HEAD"];
 
-  const gitEnv = {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: "0",
-  };
+  const gitEnv = buildSafeGitEnv();
 
   try {
     const { stdout } = await execFileAsync(
@@ -183,10 +231,7 @@ export async function cloneGithubRepository(
     !trimmedBranch!.startsWith("-") &&
     !trimmedBranch!.includes("..");
 
-  const gitEnv = {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: "0",
-  };
+  const gitEnv = buildSafeGitEnv();
 
   let cloned = false;
   if (hasValidBranch && trimmedBranch) {

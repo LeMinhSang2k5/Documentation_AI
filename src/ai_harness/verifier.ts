@@ -15,6 +15,7 @@ import {
 } from "./promptGuard.js";
 import { AIDocumentOutputSchema, type AIDocumentOutput } from "./schema.js";
 import {
+  autoFixMermaidSyntax,
   kiem_tra_cu_phap_so_do,
   kiem_tra_cu_phap_so_do_chuan,
   stripMarkdownFence,
@@ -414,8 +415,13 @@ export async function generateDocumentWithSelfCheck(params: {
       continue;
     }
 
+    // Ở chế độ module (có tool + Self-Check), giữ nguyên bản thô cho các lượt đầu để đo trung thực
+    // `initialMermaidValid` và cho LLM tự sửa; ở lượt cuối cùng (`attempt === maxRetries`) tự chạy
+    // `autoFixMermaidSyntax` để cứu các lỗi quên bọc nháy kép/từ khóa `end` trước khi chốt kết quả.
     const cleanedMermaid = parsed.mermaid_diagram
-      ? stripMarkdownFence(parsed.mermaid_diagram)
+      ? attempt === maxRetries
+        ? autoFixMermaidSyntax(parsed.mermaid_diagram)
+        : stripMarkdownFence(parsed.mermaid_diagram)
       : null;
 
     const fullKnownSymbols = buildKnownSymbolSet(fullMap);

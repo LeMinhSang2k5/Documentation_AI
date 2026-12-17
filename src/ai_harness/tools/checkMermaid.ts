@@ -37,6 +37,175 @@ export function stripMarkdownFence(code: string): string {
     .trim();
 }
 
+const FLOWCHART_HEADER_RE = /^(?:flowchart|graph)\s+(?:TD|TB|BT|RL|LR)\b/;
+const FLOWCHART_STRUCTURAL_LINE_RE =
+  /^(?:subgraph\b|end$|classDef\b|class\b|style\b|linkStyle\b|click\b|direction\b|%%)/;
+const MERMAID_SPECIAL_LABEL_CHAR_RE = /[():/,<>&;{}\[\]"]/;
+
+function quoteFlowchartLabelIfNeeded(rawLabel: string): string {
+  const trimmed = rawLabel.trim();
+  if (!trimmed) return rawLabel;
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    return trimmed;
+  }
+  if (!MERMAID_SPECIAL_LABEL_CHAR_RE.test(trimmed)) {
+    return rawLabel;
+  }
+  const safeInner = trimmed.replace(/"/g, "'");
+  return `"${safeInner}"`;
+}
+
+function repairFlowchartLine(line: string): string {
+  const trimmed = line.trim();
+  if (!trimmed || FLOWCHART_STRUCTURAL_LINE_RE.test(trimmed)) {
+    return line;
+  }
+
+  let out = "";
+  let i = 0;
+  const len = line.length;
+
+  while (i < len) {
+    const ch = line[i]!;
+
+    // Giữ nguyên chuỗi trong ngoặc kép "..."
+    if (ch === '"') {
+      const start = i;
+      i += 1;
+      while (i < len && line[i] !== '"') {
+        if (line[i] === "\\" && i + 1 < len) i += 2;
+        else i += 1;
+      }
+      if (i < len) i += 1;
+      out += line.slice(start, i);
+      continue;
+    }
+
+    // Giữ nguyên nhãn cạnh |...| (bọc nháy nếu chứa ký tự đặc biệt dễ làm vỡ parser)
+    if (ch === "|") {
+      const closePipe = line.indexOf("|", i + 1);
+      if (closePipe > i + 1) {
+        const inner = line.slice(i + 1, closePipe);
+        out += `|${quoteFlowchartLabelIfNeeded(inner)}|`;
+        i = closePipe + 1;
+        continue;
+      }
+    }
+
+    // Đọc định danh node_id (chữ/số/_/-) và kiểm tra nhãn đi kèm ngay sau nó
+    if (/[A-Za-z_]/.test(ch)) {
+      const idStart = i;
+      while (i < len && /[A-Za-z0-9_-]/.test(line[i]!)) {
+        i += 1;
+      }
+      let ident = line.slice(idStart, i);
+
+      // Đổi từ khóa cấm `end` dùng làm node_id sang `endNode` (tránh mermaid.parse hiểu nhầm đóng subgraph)
+      if (ident === "end") {
+        ident = "endNode";
+      }
+
+      const nextCh = i < len ? line[i] : "";
+      const nextTwo = i + 1 < len ? line.slice(i, i + 2) : "";
+
+      // Nhãn hình chữ nhật đơn: id[...] (bỏ qua [[...]], [(...)], [/.../], [\...\])
+      if (
+        nextCh === "[" &&
+        nextTwo !== "[[" &&
+        nextTwo !== "[(" &&
+        nextTwo !== "[/" &&
+        nextTwo !== "[\\"
+      ) {
+        let j = i + 1;
+        let inQuotes = false;
+        while (j < len) {
+          if (line[j] === '"') inQuotes = !inQuotes;
+          else if (!inQuotes && line[j] === "]") break;
+          j += 1;
+        }
+        if (j < len && line[j] === "]") {
+          const inner = line.slice(i + 1, j);
+          out += `${ident}[${quoteFlowchartLabelIfNeeded(inner)}]`;
+          i = j + 1;
+          continue;
+        }
+      }
+
+      // Nhãn hình thoi điều kiện đơn: id{...} (bỏ qua {{...}})
+      if (nextCh === "{" && nextTwo !== "{{") {
+        let j = i + 1;
+        let inQuotes = false;
+        while (j < len) {
+          if (line[j] === '"') inQuotes = !inQuotes;
+          else if (!inQuotes && line[j] === "}") break;
+          j += 1;
+        }
+        if (j < len && line[j] === "}") {
+          const inner = line.slice(i + 1, j);
+          out += `${ident}{${quoteFlowchartLabelIfNeeded(inner)}}`;
+          i = j + 1;
+          continue;
+        }
+      }
+
+      // Nhãn bo tròn đơn chứa ngoặc lồng nhau: id(foo(x)) -> id("foo(x)") (bỏ qua ((...)), ([...]))
+      if (nextCh === "(" && nextTwo !== "((" && nextTwo !== "([") {
+        let depth = 1;
+        let j = i + 1;
+        let inQuotes = false;
+        while (j < len && depth > 0) {
+          if (line[j] === '"') inQuotes = !inQuotes;
+          else if (!inQuotes && line[j] === "(") depth += 1;
+          else if (!inQuotes && line[j] === ")") depth -= 1;
+          if (depth > 0) j += 1;
+        }
+        if (depth === 0 && j < len && line[j] === ")") {
+          const inner = line.slice(i + 1, j);
+          out += `${ident}(${quoteFlowchartLabelIfNeeded(inner)})`;
+          i = j + 1;
+          continue;
+        }
+      }
+
+      out += ident;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+/**
+ * Tự động sửa các lỗi cú pháp Mermaid phổ biến do LLM sinh ra TRƯỚC khi phải retry tốn token:
+ * - Gỡ dấu rào Markdown ```mermaid ... ``` và NBSP.
+ * - Với `flowchart`/`graph`: tự bọc nháy kép `"..."` quanh nhãn nút/cạnh chứa `()`, `:`, `/`, `,`, `<`, `>`, `&`, `;`.
+ * - Đổi từ khóa cấm `end` dùng làm `node_id` thành `endNode`.
+ * Lưu ý: KHÔNG tự đoán/sửa mũi tên sai cấu trúc (như `->`) để giữ nguyên khả năng phát hiện lỗi thật của parser.
+ */
+export function autoFixMermaidSyntax(mermaidCode: string): string {
+  const cleaned = stripMarkdownFence(mermaidCode);
+  if (!cleaned) return "";
+
+  const lines = cleaned.split(/\r?\n/);
+  const firstNonEmptyIdx = lines.findIndex((l) => {
+    const t = l.trim();
+    return t.length > 0 && !t.startsWith("%%");
+  });
+  if (firstNonEmptyIdx === -1) return cleaned;
+
+  const header = lines[firstNonEmptyIdx]!.trim();
+  if (!FLOWCHART_HEADER_RE.test(header)) {
+    return cleaned;
+  }
+
+  return lines
+    .map((line, idx) => (idx <= firstNonEmptyIdx ? line : repairFlowchartLine(line)))
+    .join("\n");
+}
+
 export function kiem_tra_cu_phap_so_do(mermaidCode: string | null | undefined): MermaidCheckResult {
   const errors: string[] = [];
   const rawTrimmed = (mermaidCode ?? "").trim();

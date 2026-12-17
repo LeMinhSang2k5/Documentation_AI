@@ -15,7 +15,7 @@ import {
   wrapUntrustedSourceCode,
 } from "./promptGuard.js";
 import { AIDocumentOutputSchema, type AIDocumentOutput } from "./schema.js";
-import { kiem_tra_cu_phap_so_do_chuan, stripMarkdownFence } from "./tools/checkMermaid.js";
+import { autoFixMermaidSyntax, kiem_tra_cu_phap_so_do_chuan } from "./tools/checkMermaid.js";
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_OVERVIEW_PROMPT_PATH = path.join(CURRENT_DIR, "prompts", "overview_prompt.txt");
@@ -434,7 +434,7 @@ export async function generateOverviewDocumentWithSelfCheck(
     }
 
     const cleanedMermaid = parsed.mermaid_diagram
-      ? stripMarkdownFence(parsed.mermaid_diagram)
+      ? autoFixMermaidSyntax(parsed.mermaid_diagram)
       : buildFallbackMermaidDiagram(nonOverviewDocs, moduleEdges);
 
     const mermaidCheck = await kiem_tra_cu_phap_so_do_chuan(cleanedMermaid);

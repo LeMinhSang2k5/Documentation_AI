@@ -348,3 +348,74 @@ export async function cloneGithubRepository(
     ...(requestedCommitFallback ? { requestedCommitFallback: true } : {}),
   };
 }
+
+/**
+ * Lấy danh sách các đường dẫn tệp tương đối (POSIX `/`) đã thay đổi giữa `baseCommitSha` (từ job `done` cũ)
+ * và `targetCommitSha` (commit hiện tại của repo vừa clone) để phục vụ **Auto-Incremental Doc Reuse**.
+ * - Dùng `buildSafeGitEnv()` (SEC-08) và `SAFE_GIT_CONFIG_ARGS` (SEC-04).
+ * - Nếu không thể fetch commit nền (VD: repo vừa force-push/rebase hoặc không đủ 40-char SHA),
+ *   trả về `null` an toàn để pipeline tự fallback về phân tích toàn phần.
+ */
+export async function diffChangedFilesBetweenCommits(
+  repoDir: string,
+  baseCommitSha: string,
+  targetCommitSha: string,
+  timeoutMs: number = 15_000
+): Promise<string[] | null> {
+  const baseSha = baseCommitSha.trim();
+  const targetSha = targetCommitSha.trim();
+  if (!/^[0-9a-fA-F]{40}$/.test(baseSha) || !/^[0-9a-fA-F]{7,40}$/.test(targetSha)) {
+    return null;
+  }
+  if (targetSha.toLowerCase().startsWith(baseSha.toLowerCase())) {
+    return [];
+  }
+
+  const resolvedRepo = path.resolve(repoDir);
+  const gitEnv = buildSafeGitEnv();
+
+  try {
+    await execFileAsync(
+      "git",
+      [
+        ...SAFE_GIT_CONFIG_ARGS,
+        "-C",
+        resolvedRepo,
+        "fetch",
+        "--depth",
+        "1",
+        "--no-recurse-submodules",
+        "origin",
+        baseSha,
+      ],
+      { env: gitEnv, timeout: timeoutMs }
+    );
+
+    const { stdout } = await execFileAsync(
+      "git",
+      [
+        ...SAFE_GIT_CONFIG_ARGS,
+        "-C",
+        resolvedRepo,
+        "diff",
+        "--name-only",
+        baseSha,
+        targetSha,
+      ],
+      { env: gitEnv, timeout: timeoutMs }
+    );
+
+    const files = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim().replace(/\\/g, "/"))
+      .filter((line) => line.length > 0);
+    return Array.from(new Set(files));
+  } catch (err) {
+    logger.warn("Could not compute incremental git diff against previous commit; running full analysis", {
+      base_commit_sha: baseSha.slice(0, 12),
+      target_commit_sha: targetSha.slice(0, 12),
+      reason: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+}

@@ -22,6 +22,7 @@ export interface JobStore {
   get(jobId: string): Promise<JobRecord | null>;
   update(jobId: string, patch: JobPatch): Promise<JobRecord>;
   findReusableJob?(query: ReusableJobQuery): Promise<JobRecord | null>;
+  findLatestDoneJob?(repoUrl: string, docGranularity: DocGranularity): Promise<JobRecord | null>;
   markStaleProcessingJobsFailed?(maxAgeMs?: number): Promise<number>;
 }
 
@@ -257,6 +258,59 @@ export class SupabaseJobStore implements JobStore {
         if (recordSha.startsWith(targetCommitSha)) {
           return record;
         }
+      }
+
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Tìm job `done` toàn phần (`changed_files = []`) gần nhất của cùng `(repo_url, doc_granularity)`
+   * để làm điểm tựa cho cơ chế **Auto-Incremental Doc Reuse** khi repo có commit mới.
+   */
+  async findLatestDoneJob(
+    repoUrl: string,
+    docGranularity: DocGranularity
+  ): Promise<JobRecord | null> {
+    try {
+      const urlVariants = getRepoUrlQueryVariants(repoUrl);
+      if (urlVariants.length === 0) return null;
+
+      const byJobId = new Map<string, JobRecord>();
+      for (const candidateUrl of urlVariants) {
+        const builder = this.supabase
+          .from(TABLE_NAME)
+          .select("*")
+          .eq("repo_url", candidateUrl);
+
+        if (typeof builder.order !== "function") return null;
+
+        const { data, error } = await builder
+          .order("created_at", { ascending: false })
+          .limit(20);
+
+        if (error || !Array.isArray(data)) continue;
+        for (const raw of data) {
+          const rec = raw as JobRecord;
+          if (rec?.job_id && !byJobId.has(rec.job_id)) {
+            byJobId.set(rec.job_id, rec);
+          }
+        }
+      }
+
+      const sorted = [...byJobId.values()].sort((a, b) =>
+        String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""))
+      );
+
+      for (const record of sorted) {
+        if (record.status !== "done") continue;
+        if (!record.commit_sha || !/^[0-9a-fA-F]{40}$/.test(record.commit_sha.trim())) continue;
+        if (Array.isArray(record.changed_files) && record.changed_files.length > 0) continue;
+        if (resolveRecordGranularity(record) !== docGranularity) continue;
+        // Hydrate đầy đủ code_map & documents qua `this.get` (tận dụng Dual Storage Local/Supabase)
+        return (await this.get(record.job_id)) ?? record;
       }
 
       return null;

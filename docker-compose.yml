@@ -1,0 +1,25 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: code-doc-generator-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Luôn chạy cổng 3000 bên trong container để khớp EXPOSE & HEALTHCHECK;
+      # cổng mở ra máy host lấy tự động theo biến PORT trong .env (mặc định 3000)
+      PORT: "3000"
+      NODE_ENV: ${NODE_ENV:-production}
+      ENABLE_SWAGGER_DOCS: ${ENABLE_SWAGGER_DOCS:-}
+    ports:
+      - "${PORT:-3000}:3000"
+    volumes:
+      # Giữ lại file kết quả phân tích (result.json, metrics.json) trên ổ đĩa host sau khi restart container
+      - ./data/jobs:/app/data/jobs
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

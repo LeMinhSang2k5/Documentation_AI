@@ -597,4 +597,50 @@ describe("HTTP API Blackbox, Security & Dual Storage (TC-API-01..08, TC-SEC-01..
     expect(raceRecord?.status).toBe("failed");
     expect(raceRecord?.error?.code).toBe("QUEUE_OVERLOADED");
   });
+
+  it("GET /health trả 200 công khai và Swagger UI (/docs, /openapi.json) chỉ bật ở môi trường dev", async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevSwagger = process.env.ENABLE_SWAGGER_DOCS;
+
+    try {
+      // 1. Môi trường dev -> /health công khai + /docs & /openapi.json hoạt động
+      process.env.NODE_ENV = "development";
+      delete process.env.ENABLE_SWAGGER_DOCS;
+      const devApp = createApp(jobStore, queue);
+
+      const healthRes = await request(devApp).get("/health");
+      expect(healthRes.status).toBe(200);
+      expect(healthRes.body.status).toBe("ok");
+
+      const specRes = await request(devApp).get("/openapi.json");
+      expect(specRes.status).toBe(200);
+      expect(specRes.body.openapi).toBe("3.0.3");
+
+      const docsRes = await request(devApp).get("/docs");
+      expect(docsRes.status).toBe(200);
+      expect(docsRes.text).toContain("SwaggerUIBundle");
+
+      const swaggerRedirect = await request(devApp).get("/swagger-ui");
+      expect(swaggerRedirect.status).toBe(302);
+      expect(swaggerRedirect.headers.location).toBe("/docs");
+
+      // 2. Môi trường production -> /health vẫn 200 nhưng /docs & /openapi.json bị ẩn (404)
+      process.env.NODE_ENV = "production";
+      delete process.env.ENABLE_SWAGGER_DOCS;
+      const prodApp = createApp(jobStore, queue);
+
+      const prodHealth = await request(prodApp).get("/health");
+      expect(prodHealth.status).toBe(200);
+
+      const prodDocs = await request(prodApp).get("/docs");
+      expect(prodDocs.status).toBe(404);
+      const prodSpec = await request(prodApp).get("/openapi.json");
+      expect(prodSpec.status).toBe(404);
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevSwagger === undefined) delete process.env.ENABLE_SWAGGER_DOCS;
+      else process.env.ENABLE_SWAGGER_DOCS = prevSwagger;
+    }
+  });
 });

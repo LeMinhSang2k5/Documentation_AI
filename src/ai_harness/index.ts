@@ -59,6 +59,7 @@ export {
   buildFeatureRollupDocs,
   buildNodeDocPath,
   generateNodeDocsInBatches,
+  groupBatchesIntoTopologicalWaves,
   planTopologicalNodeBatches,
   SHORT_TIER_NODE_BATCH_PROMPT,
   type NodeBatchGenerationParams,

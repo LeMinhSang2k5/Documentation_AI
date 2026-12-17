@@ -66,8 +66,12 @@ export interface NodeBatchGenerationParams {
   interBatchDelayMs?: number;
   /** Mặc định false: đi thẳng 1 request kèm JSON Schema vì mã nguồn + Graph-Lookup đã nạp sẵn */
   enableTools?: boolean;
-  /** Ngưỡng tỷ lệ tài liệu fallback do lỗi 429/quota để Fail-Fast báo lỗi job (mặc định 0.5 = 50%) */
+  /** Ngưỡng tỷ lệ tài liệu fallback do lỗi 429/quota để Fail-Fast báo lỗi job (mặc định 0.2 = 20%) */
   maxQuotaFallbackRatio?: number;
+  /** Số lô độc lập cùng tầng Tô-pô được chạy song song (Wave-level Concurrency, 1..5; mặc định đọc NODE_BATCH_CONCURRENCY hoặc 1) */
+  batchConcurrency?: number;
+  /** Bản đồ summary có sẵn của các node không thay đổi (từ Auto-Incremental Doc Reuse) để nuôi Graph-Lookup */
+  initialSummaryCache?: Map<string, string>;
   systemPrompt?: string;
 }
 
@@ -443,6 +447,85 @@ export function planTopologicalNodeBatches(
   return orderedIndices.map((idx) => selectedBatches[idx]!);
 }
 
+/**
+ * Chia danh sách lô đã lập lịch thành các **Làn sóng Tô-pô (Topological Waves)**:
+ * Mọi lô nằm trong CÙNG 1 làn sóng đều KHÔNG phụ thuộc lẫn nhau (in-degree = 0 với nhau)
+ * nên có thể chạy song song an toàn bằng `Promise.all` mà vẫn bảo toàn 100% tính đúng đắn
+ * của `summaryCache` Bottom-Up cho làn sóng kế tiếp.
+ */
+export function groupBatchesIntoTopologicalWaves(
+  batches: PlannedNodeBatch[]
+): PlannedNodeBatch[][] {
+  if (batches.length <= 1) {
+    return batches.length === 1 ? [batches] : [];
+  }
+
+  const nodeToBatchIdx = new Map<string, number>();
+  batches.forEach((batch, idx) => {
+    for (const node of batch.nodes) {
+      nodeToBatchIdx.set(node.node_id, idx);
+    }
+  });
+
+  const depsOf = batches.map(() => new Set<number>());
+  const dependentsOf = batches.map(() => new Set<number>());
+
+  batches.forEach((batch, batchIdx) => {
+    for (const node of batch.nodes) {
+      for (const calleeId of node.calls) {
+        const calleeBatchIdx = nodeToBatchIdx.get(calleeId);
+        if (calleeBatchIdx !== undefined && calleeBatchIdx !== batchIdx) {
+          depsOf[batchIdx]!.add(calleeBatchIdx);
+          dependentsOf[calleeBatchIdx]!.add(batchIdx);
+        }
+      }
+    }
+  });
+
+  const remaining = new Set<number>(batches.map((_, idx) => idx));
+  const unresolvedCount = batches.map((_, idx) => depsOf[idx]!.size);
+  const waves: PlannedNodeBatch[][] = [];
+
+  while (remaining.size > 0) {
+    const ready = [...remaining]
+      .filter((idx) => unresolvedCount[idx] === 0)
+      .sort((a, b) => a - b);
+
+    const waveIndices =
+      ready.length > 0
+        ? ready
+        : [
+            [...remaining].sort(
+              (a, b) => unresolvedCount[a]! - unresolvedCount[b]! || a - b
+            )[0]!,
+          ];
+
+    waves.push(waveIndices.map((idx) => batches[idx]!));
+
+    for (const idx of waveIndices) {
+      remaining.delete(idx);
+    }
+    for (const idx of waveIndices) {
+      for (const dependentIdx of dependentsOf[idx]!) {
+        if (remaining.has(dependentIdx)) {
+          unresolvedCount[dependentIdx] = Math.max(0, unresolvedCount[dependentIdx]! - 1);
+        }
+      }
+    }
+  }
+
+  return waves;
+}
+
+function resolveBatchConcurrency(explicit?: number): number {
+  const raw =
+    explicit !== undefined
+      ? explicit
+      : Number(process.env.NODE_BATCH_CONCURRENCY ?? 1);
+  if (!Number.isFinite(raw) || raw < 1) return 1;
+  return Math.min(5, Math.floor(raw));
+}
+
 /** Đọc 3 dòng đầu (chữ ký hàm) từ đĩa khi hàm gọi chéo chưa có summary trong cache */
 async function readFunctionSignatureSnippet(node: CodeMapNode, repoDir: string): Promise<string> {
   try {
@@ -716,10 +799,12 @@ export async function generateNodeDocsInBatches(
   const isRealLlm = params.llm.getProviderInfo().provider !== "mock";
   const interBatchDelayMs = params.interBatchDelayMs ?? 0;
 
-  const summaryCache = new Map<string, string>();
+  const summaryCache = new Map<string, string>(params.initialSummaryCache ?? []);
   const acceptedEntries: Array<{ featureKey: string; doc: DocItem; summary: string }> = [];
   const checks: NodeDocCheckRecord[] = [];
   const totalPlannedNodes = batches.reduce((acc, b) => acc + b.nodes.length, 0);
+  const waves = groupBatchesIntoTopologicalWaves(batches);
+  let effectiveConcurrency = resolveBatchConcurrency(params.batchConcurrency);
 
   let totalTokens = 0;
   let toolCallsCount = 0;
@@ -728,11 +813,31 @@ export async function generateNodeDocsInBatches(
   let droppedMermaidCount = 0;
   let quotaFallbackNodesCount = 0;
 
-  for (let bIdx = 0; bIdx < batches.length; bIdx++) {
-    const batch = batches[bIdx]!;
-    if (bIdx > 0 && isRealLlm && interBatchDelayMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, interBatchDelayMs));
-    }
+  const runSingleBatch = async (
+    batch: PlannedNodeBatch,
+    stepNum: number,
+    waveNum: number
+  ): Promise<{
+    entries: Array<{ featureKey: string; doc: DocItem; summary: string }>;
+    batchChecks: NodeDocCheckRecord[];
+    batchSummaries: Array<[string, string]>;
+    tokens: number;
+    toolCalls: number;
+    attempts: number;
+    fallbacks: number;
+    droppedMermaids: number;
+    quotaFallbacks: number;
+    hitQuotaError: boolean;
+  }> => {
+    const batchEntries: Array<{ featureKey: string; doc: DocItem; summary: string }> = [];
+    const batchChecks: NodeDocCheckRecord[] = [];
+    const batchSummaries: Array<[string, string]> = [];
+    let batchTokens = 0;
+    let batchToolCalls = 0;
+    let batchAttempts = 0;
+    let batchFallbacks = 0;
+    let batchDroppedMermaids = 0;
+    let batchQuotaFallbacks = 0;
 
     // Bước 1: Dùng sẵn tool `doc_nhieu_ma_nguon_ham` đọc thân mã nguồn thực tế của các hàm trong lô (cho lượt đầu)
     const batchIds = batch.nodes.map((n) => n.node_id);
@@ -742,7 +847,7 @@ export async function generateNodeDocsInBatches(
       params.repoDir
     );
 
-    // Bước 2: Graph-Lookup rút chữ ký + tóm tắt các hàm gọi chéo nằm ngoài lô (cho lượt đầu)
+    // Bước 2: Graph-Lookup rút chữ ký + tóm tắt các hàm gọi chéo nằm ngoài lô (chỉ đọc từ các làn sóng trước)
     const initialCrossContext = await buildCrossBatchContext(
       batch.nodes,
       params.fullRepoCodeMap,
@@ -751,7 +856,8 @@ export async function generateNodeDocsInBatches(
     );
 
     logger.info("AI Harness generating per-node documentation batch", {
-      step: `${bIdx + 1}/${batches.length}`,
+      step: `${stepNum}/${batches.length}`,
+      wave: `${waveNum}/${waves.length}`,
       batch_id: batch.batchId,
       feature: batch.featureKey,
       tier: batch.tier,
@@ -778,7 +884,7 @@ export async function generateNodeDocsInBatches(
     >();
 
     for (let attempt = 0; attempt <= maxRetries && pendingNodes.length > 0; attempt++) {
-      attemptsUsed += 1;
+      batchAttempts += 1;
 
       // Tối ưu Partial Retry: ở các lần thử lại (attempt > 0) chỉ gửi mã nguồn & Graph-Lookup của đúng pendingNodes còn lỗi
       const isNarrowedRetry = attempt > 0 && pendingNodes.length < batch.nodes.length;
@@ -862,8 +968,8 @@ export async function generateNodeDocsInBatches(
         });
 
         rawText = res.rawText;
-        totalTokens += res.usage.totalTokens;
-        toolCallsCount += res.toolCallsCount ?? 0;
+        batchTokens += res.usage.totalTokens;
+        batchToolCalls += res.toolCallsCount ?? 0;
         batchHitQuotaError = false;
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
@@ -1055,8 +1161,8 @@ export async function generateNodeDocsInBatches(
             doc: candidateDoc,
             summary: safeSummary,
           });
-          summaryCache.set(node.node_id, safeSummary);
-          checks.push({
+          batchSummaries.push([node.node_id, safeSummary]);
+          batchChecks.push({
             hallucinatedCount: verification.hallucinatedSymbols.length,
             referencedCount: verification.referencedSymbolCount,
             validBeforeRetry: requireMermaid ? (initialMermaidByNode.get(node.node_id) ?? true) : true,
@@ -1104,7 +1210,7 @@ export async function generateNodeDocsInBatches(
         batch.tier === "core" && shouldRequireMermaidDiagram(node, nodeComplexity);
       const okEntry = acceptedInBatch.get(node.node_id);
       if (okEntry) {
-        acceptedEntries.push({
+        batchEntries.push({
           featureKey: nodeFeatureKey,
           doc: okEntry.doc,
           summary: okEntry.summary,
@@ -1117,7 +1223,7 @@ export async function generateNodeDocsInBatches(
         // Nếu chỉ lỗi Mermaid, hạ mermaid_diagram về null nhưng ghi nhận trung thực validAfterRetry=false và tăng droppedMermaidCount
         const droppedDiagram = lastTry.requireMermaid && !lastTry.mermaidValid;
         if (droppedDiagram) {
-          droppedMermaidCount += 1;
+          batchDroppedMermaids += 1;
         }
         const safeDoc: DocItem = lastTry.mermaidValid
           ? lastTry.doc
@@ -1126,13 +1232,13 @@ export async function generateNodeDocsInBatches(
         const safeSummaryForCache = lastTry.summaryClean
           ? lastTry.summary
           : buildStaticFallbackNodeDoc(node, params.fullRepoCodeMap).summary;
-        summaryCache.set(node.node_id, safeSummaryForCache);
-        acceptedEntries.push({
+        batchSummaries.push([node.node_id, safeSummaryForCache]);
+        batchEntries.push({
           featureKey: nodeFeatureKey,
           doc: safeDoc,
           summary: safeSummaryForCache,
         });
-        checks.push({
+        batchChecks.push({
           hallucinatedCount: lastTry.hallucinatedCount,
           referencedCount: lastTry.referencedCount,
           validBeforeRetry: lastTry.requireMermaid
@@ -1143,17 +1249,17 @@ export async function generateNodeDocsInBatches(
         });
       } else {
         const fallback = buildStaticFallbackNodeDoc(node, params.fullRepoCodeMap);
-        fallbackDocsCount += 1;
+        batchFallbacks += 1;
         if (batchHitQuotaError) {
-          quotaFallbackNodesCount += 1;
+          batchQuotaFallbacks += 1;
         }
-        summaryCache.set(node.node_id, fallback.summary);
-        acceptedEntries.push({
+        batchSummaries.push([node.node_id, fallback.summary]);
+        batchEntries.push({
           featureKey: nodeFeatureKey,
           doc: fallback.doc,
           summary: fallback.summary,
         });
-        checks.push({
+        batchChecks.push({
           hallucinatedCount: 0,
           referencedCount: 0,
           validBeforeRetry: false,
@@ -1163,21 +1269,88 @@ export async function generateNodeDocsInBatches(
       }
     }
 
-    // Chặn báo `done` giả khi lỗi 429/quota kéo dài khiến tỷ lệ tài liệu fallback vượt ngưỡng cho phép
-    if (
-      batchHitQuotaError &&
-      totalPlannedNodes > 0 &&
-      quotaFallbackNodesCount / totalPlannedNodes > maxQuotaFallbackRatio
-    ) {
-      const pct = Math.round((quotaFallbackNodesCount / totalPlannedNodes) * 100);
-      logger.error("Per-node generation aborted due to excessive LLM quota (429) fallbacks", {
-        quota_fallback_nodes: quotaFallbackNodesCount,
-        total_planned_nodes: totalPlannedNodes,
-        fallback_percent: pct,
-      });
-      throw new Error(
-        `LLM_QUOTA_EXCEEDED: Hết hạn mức gọi LLM (429) khiến ${quotaFallbackNodesCount}/${totalPlannedNodes} hàm (${pct}%) phải dùng khung mẫu tĩnh.`
+    return {
+      entries: batchEntries,
+      batchChecks,
+      batchSummaries,
+      tokens: batchTokens,
+      toolCalls: batchToolCalls,
+      attempts: batchAttempts,
+      fallbacks: batchFallbacks,
+      droppedMermaids: batchDroppedMermaids,
+      quotaFallbacks: batchQuotaFallbacks,
+      hitQuotaError: batchHitQuotaError,
+    };
+  };
+
+  // Thực thi từng Làn sóng Tô-pô (Wave-level Concurrency): các lô trong cùng làn sóng không phụ thuộc nhau -> chạy song song an toàn
+  let dispatchedCount = 0;
+  let sliceCount = 0;
+
+  for (let wIdx = 0; wIdx < waves.length; wIdx++) {
+    const wave = waves[wIdx]!;
+    let offset = 0;
+
+    while (offset < wave.length) {
+      const sliceSize = Math.max(1, effectiveConcurrency);
+      const slice = wave.slice(offset, offset + sliceSize);
+      offset += slice.length;
+
+      if (sliceCount > 0 && isRealLlm && interBatchDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, interBatchDelayMs));
+      }
+      sliceCount += 1;
+
+      const sliceResults = await Promise.all(
+        slice.map((batch) => {
+          dispatchedCount += 1;
+          return runSingleBatch(batch, dispatchedCount, wIdx + 1);
+        })
       );
+
+      let sliceHitQuotaError = false;
+      for (const r of sliceResults) {
+        for (const [nodeId, summary] of r.batchSummaries) {
+          summaryCache.set(nodeId, summary);
+        }
+        acceptedEntries.push(...r.entries);
+        checks.push(...r.batchChecks);
+        totalTokens += r.tokens;
+        toolCallsCount += r.toolCalls;
+        attemptsUsed += r.attempts;
+        fallbackDocsCount += r.fallbacks;
+        droppedMermaidCount += r.droppedMermaids;
+        quotaFallbackNodesCount += r.quotaFallbacks;
+        if (r.hitQuotaError) {
+          sliceHitQuotaError = true;
+        }
+      }
+
+      // Adaptive Throttling: nếu gặp lỗi 429 khi đang chạy song song -> tự hạ về tuần tự (1) cho các làn sóng còn lại
+      if (sliceHitQuotaError && effectiveConcurrency > 1) {
+        logger.warn("Adaptive throttling: lowering node batch concurrency to 1 after HTTP 429", {
+          previous_concurrency: effectiveConcurrency,
+          wave: wIdx + 1,
+        });
+        effectiveConcurrency = 1;
+      }
+
+      // Chặn báo `done` giả khi lỗi 429/quota kéo dài khiến tỷ lệ tài liệu fallback vượt ngưỡng cho phép
+      if (
+        sliceHitQuotaError &&
+        totalPlannedNodes > 0 &&
+        quotaFallbackNodesCount / totalPlannedNodes > maxQuotaFallbackRatio
+      ) {
+        const pct = Math.round((quotaFallbackNodesCount / totalPlannedNodes) * 100);
+        logger.error("Per-node generation aborted due to excessive LLM quota (429) fallbacks", {
+          quota_fallback_nodes: quotaFallbackNodesCount,
+          total_planned_nodes: totalPlannedNodes,
+          fallback_percent: pct,
+        });
+        throw new Error(
+          `LLM_QUOTA_EXCEEDED: Hết hạn mức gọi LLM (429) khiến ${quotaFallbackNodesCount}/${totalPlannedNodes} hàm (${pct}%) phải dùng khung mẫu tĩnh.`
+        );
+      }
     }
   }
 

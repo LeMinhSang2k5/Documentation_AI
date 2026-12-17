@@ -10,6 +10,23 @@ export function escape(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
+/**
+ * Làm sạch HTML sinh ra từ `marked.parse` / `marked.parseInline` (SEC-02):
+ * - Gỡ bỏ thẻ thực thi nguy hiểm (`script`, `iframe`, `object`, `embed`, `style`, `form`, `meta`, `link`).
+ * - Gỡ bỏ thuộc tính sự kiện inline (`onload=`, `onerror=`, `onclick=...`).
+ * - Vô hiệu hóa giao thức `javascript:`, `vbscript:`, `data:text/html` trong `href`/`src`.
+ */
+export function sanitizeHtml(html: string): string {
+  return html
+    .replace(/<\s*(script|iframe|object|embed|style|form|meta|link)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "")
+    .replace(/<\s*(script|iframe|object|embed|style|form|meta|link)\b[^>]*\/?>/gi, "")
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(
+      /(\s(?:href|src)\s*=\s*)(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^']*')/gi,
+      '$1"#blocked"'
+    );
+}
+
 /** Số kiểu Việt Nam (67.403), thiếu thì "—". */
 export const num = (v?: number): string => (v === undefined ? "—" : v.toLocaleString("vi-VN"));
 

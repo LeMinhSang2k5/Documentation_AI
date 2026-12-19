@@ -18,15 +18,25 @@ export function createDocsRouter(
   const router = Router();
   const controller = createDocsController(jobStore, jobQueue, options);
 
-  // Bắt buộc mọi endpoint dưới /api/v1/docs/* phải đi qua xác thực X-API-Key + rate-limit theo key
+  // Bắt buộc mọi endpoint dưới /api/v1/docs/* phải đi qua xác thực X-API-Key
   router.use(requireApiKey);
-  router.use(createApiKeyRateLimiter());
+
+  // Tách Rate Limit riêng giữa endpoint nặng (POST /analyze: clone/parse/LLM) và endpoint tra cứu (GET /jobs/:job_id)
+  const analyzeRateLimiter = createApiKeyRateLimiter({
+    scope: "analyze",
+    maxRequestsEnvVar: "ANALYZE_RATE_LIMIT_MAX",
+    defaultMaxRequests: 15,
+  });
+  const jobsReadRateLimiter = createApiKeyRateLimiter({
+    scope: "jobs",
+    defaultMaxRequests: 120,
+  });
 
   // POST /api/v1/docs/analyze -> Tạo job phân tích bất đồng bộ và trả 202 Accepted ngay
-  router.post("/analyze", controller.analyzeRepo);
+  router.post("/analyze", analyzeRateLimiter, controller.analyzeRepo);
 
   // GET /api/v1/docs/jobs/:job_id -> Tra cứu trạng thái (processing | done | failed) và kết quả JSON
-  router.get("/jobs/:job_id", controller.getJobStatus);
+  router.get("/jobs/:job_id", jobsReadRateLimiter, controller.getJobStatus);
 
   return router;
 }

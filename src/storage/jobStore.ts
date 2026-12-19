@@ -48,6 +48,13 @@ function resolveRecordGranularity(record: JobRecord): DocGranularity {
 
 const TABLE_NAME = "doc_jobs";
 
+/**
+ * Danh sách cột nhẹ không kèm 2 cột JSONB nặng (`code_map`, `documents`) để tiết kiệm tối đa
+ * băng thông Supabase Egress khi kiểm tra cache hoặc khi file `result.json` local đã tồn tại sẵn.
+ */
+const LIGHTWEIGHT_JOB_COLUMNS =
+  "job_id, repo_url, branch, commit_sha, changed_files, status, result_path, metadata, error, created_at, updated_at";
+
 export class SupabaseJobStore implements JobStore {
   constructor(
     private readonly supabase: SupabaseClient,
@@ -85,9 +92,10 @@ export class SupabaseJobStore implements JobStore {
       return null;
     }
 
+    // Truy vấn các cột nhẹ trước để tránh kéo hàng MB `code_map`/`documents` từ Supabase Cloud khi đã có file local
     const { data, error } = await this.supabase
       .from(TABLE_NAME)
-      .select("*")
+      .select(LIGHTWEIGHT_JOB_COLUMNS)
       .eq("job_id", jobId)
       .maybeSingle();
 
@@ -99,30 +107,53 @@ export class SupabaseJobStore implements JobStore {
       return null;
     }
 
-    const record = data as JobRecord;
+    const record: JobRecord = {
+      ...(data as JobRecord),
+      code_map: (data as JobRecord).code_map ?? null,
+      documents: (data as JobRecord).documents ?? null,
+    };
 
     // Ưu tiên đọc từ file JSON local nếu job đã hoàn tất và có result_path;
-    // Nếu file local bị xóa hoặc chạy trên máy khác, tự động fallback sang bản backup trên Supabase.
-    if (record.status === "done" && record.result_path) {
-      try {
-        const localData = await this.fileStorage.readJobResult(record.result_path);
-        if (localData) {
+    // Chỉ truy vấn bổ sung 2 cột backup (`code_map`, `documents`) từ Supabase khi file local bị thiếu hoặc không đọc được.
+    if (record.status === "done") {
+      if (record.result_path) {
+        try {
+          const localData = await this.fileStorage.readJobResult(record.result_path);
+          if (localData) {
+            return {
+              ...record,
+              commit_sha: localData.commit_sha,
+              code_map: localData.code_map,
+              documents: localData.documents,
+            };
+          }
+          logger.warn("Local result file missing; falling back to Supabase backup", {
+            job_id: jobId,
+            result_path: record.result_path,
+          });
+        } catch (readErr) {
+          logger.warn("Failed reading local result file; falling back to Supabase backup", {
+            job_id: jobId,
+            reason: readErr instanceof Error ? readErr.message : String(readErr),
+          });
+        }
+      }
+
+      if (record.code_map === null || record.documents === null) {
+        const { data: backupData, error: backupError } = await this.supabase
+          .from(TABLE_NAME)
+          .select("code_map, documents")
+          .eq("job_id", jobId)
+          .maybeSingle();
+
+        if (!backupError && backupData) {
+          const payload = backupData as Pick<JobRecord, "code_map" | "documents">;
           return {
             ...record,
-            commit_sha: localData.commit_sha,
-            code_map: localData.code_map,
-            documents: localData.documents,
+            code_map: payload.code_map ?? null,
+            documents: payload.documents ?? null,
           };
         }
-        logger.warn("Local result file missing; falling back to Supabase backup", {
-          job_id: jobId,
-          result_path: record.result_path,
-        });
-      } catch (readErr) {
-        logger.warn("Failed reading local result file; falling back to Supabase backup", {
-          job_id: jobId,
-          reason: readErr instanceof Error ? readErr.message : String(readErr),
-        });
       }
     }
 
@@ -139,7 +170,7 @@ export class SupabaseJobStore implements JobStore {
       .from(TABLE_NAME)
       .update(updatePayload)
       .eq("job_id", jobId)
-      .select("*")
+      .select(LIGHTWEIGHT_JOB_COLUMNS)
       .single();
 
     if (error || !data) {
@@ -169,7 +200,7 @@ export class SupabaseJobStore implements JobStore {
       for (const candidateUrl of urlVariants) {
         const builder = this.supabase
           .from(TABLE_NAME)
-          .select("*")
+          .select(LIGHTWEIGHT_JOB_COLUMNS)
           .eq("repo_url", candidateUrl);
 
         if (typeof builder.order !== "function") {
@@ -282,7 +313,7 @@ export class SupabaseJobStore implements JobStore {
       for (const candidateUrl of urlVariants) {
         const builder = this.supabase
           .from(TABLE_NAME)
-          .select("*")
+          .select(LIGHTWEIGHT_JOB_COLUMNS)
           .eq("repo_url", candidateUrl);
 
         if (typeof builder.order !== "function") return null;

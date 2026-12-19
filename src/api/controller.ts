@@ -292,11 +292,22 @@ export function createDocsController(
         return;
       }
 
-      // Trạng thái 3: Hoàn tất thành công -> trả trọn bộ bản đồ code_map & tài liệu documents
+      // Trạng thái 3: Hoàn tất thành công -> gắn ETag bất biến để client gửi If-None-Match nhận 304 (0 byte)
+      const commitSha = job.commit_sha ?? "";
+      const etag = `W/"${job.job_id}-${commitSha || "done"}"`;
+      res.setHeader("ETag", etag);
+      res.setHeader("Cache-Control", "private, max-age=0, must-revalidate");
+
+      const ifNoneMatch = req.header("if-none-match")?.trim();
+      if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === `*` || ifNoneMatch === `"${job.job_id}-${commitSha || "done"}"`)) {
+        res.status(304).end();
+        return;
+      }
+
       res.status(200).json({
         job_id: job.job_id,
         status: "done",
-        commit_sha: job.commit_sha ?? "",
+        commit_sha: commitSha,
         code_map: job.code_map ?? [],
         documents: job.documents ?? [],
       });

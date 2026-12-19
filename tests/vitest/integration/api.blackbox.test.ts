@@ -708,4 +708,161 @@ describe("HTTP API Blackbox, Security & Dual Storage (TC-API-01..08, TC-SEC-01..
     expect(afterDone.status).toBe(404);
     expect(storeGetCalls).toBe(1);
   });
+
+  it("Tối ưu băng thông & bảo vệ spam: ETag 304 cho job done, tách rate limit POST/GET và tránh select(*) kéo JSONB từ Supabase", async () => {
+    const prevAnalyzeMax = process.env.ANALYZE_RATE_LIMIT_MAX;
+    const prevApiMax = process.env.API_RATE_LIMIT_MAX;
+    const prevWin = process.env.API_RATE_LIMIT_WINDOW_MS;
+
+    try {
+      // 1. ETag & 304 Not Modified cho job done (0 byte body khi If-None-Match khớp)
+      const doneJobId = "doc_job_etag_304_01";
+      const resultPath = await fileStorage.saveJobResult(doneJobId, {
+        job_id: doneJobId,
+        status: "done",
+        commit_sha: "abc1234567890",
+        code_map: [
+          {
+            node_id: "fn_demo",
+            name: "demo",
+            file_path: "src/demo.ts",
+            start_line: 1,
+            end_line: 3,
+            calls: [],
+          },
+        ],
+        documents: [
+          {
+            doc_id: "doc_overview",
+            title: "Overview",
+            path: "overview.md",
+            markdown: "# Demo",
+            mermaid_diagram: null,
+            source_node_ids: ["fn_demo"],
+          },
+        ],
+      });
+
+      const selectColsHistory: string[] = [];
+      const rawRow: JobRecord = {
+        job_id: doneJobId,
+        repo_url: "https://github.com/example/etag-repo",
+        branch: "main",
+        commit_sha: "abc1234567890",
+        changed_files: [],
+        status: "done",
+        result_path: resultPath,
+        code_map: [
+          {
+            node_id: "fn_demo",
+            name: "demo",
+            file_path: "src/demo.ts",
+            start_line: 1,
+            end_line: 3,
+            calls: [],
+          },
+        ],
+        documents: [
+          {
+            doc_id: "doc_overview",
+            title: "Overview",
+            path: "overview.md",
+            markdown: "# Demo",
+            mermaid_diagram: null,
+            source_node_ids: ["fn_demo"],
+          },
+        ],
+        metadata: { doc_granularity: "module" },
+        error: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+
+      const spyClient = {
+        from() {
+          return {
+            select(cols: string) {
+              selectColsHistory.push(cols);
+              return {
+                eq() {
+                  return {
+                    async maybeSingle() {
+                      if (cols === "code_map, documents") {
+                        return {
+                          data: { code_map: rawRow.code_map, documents: rawRow.documents },
+                          error: null,
+                        };
+                      }
+                      const { code_map: _c, documents: _d, ...lightweight } = rawRow;
+                      return { data: lightweight, error: null };
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+      } as unknown as SupabaseClient;
+
+      const spyStore = new SupabaseJobStore(spyClient, fileStorage);
+      const etagApp = createApp(spyStore, queue);
+
+      // Lần đọc 1: file local tồn tại -> CHỈ query cột nhẹ từ Supabase (không kéo code_map/documents)
+      const firstGet = await request(etagApp)
+        .get(`/api/v1/docs/jobs/${doneJobId}`)
+        .set("X-API-Key", VALID_API_KEY);
+      expect(firstGet.status).toBe(200);
+      expect(firstGet.body.status).toBe("done");
+      expect(firstGet.body.documents.length).toBe(1);
+      expect(firstGet.headers.etag).toBe(`W/"${doneJobId}-abc1234567890"`);
+      expect(selectColsHistory).toHaveLength(1);
+      expect(selectColsHistory[0]).not.toContain("code_map");
+      expect(selectColsHistory[0]).not.toContain("documents");
+
+      // Lần đọc 2 gửi If-None-Match khớp ETag -> trả 304 Not Modified (body rỗng 0 byte)
+      const cachedGet = await request(etagApp)
+        .get(`/api/v1/docs/jobs/${doneJobId}`)
+        .set("X-API-Key", VALID_API_KEY)
+        .set("If-None-Match", firstGet.headers.etag as string);
+      expect(cachedGet.status).toBe(304);
+      expect(cachedGet.text).toBe("");
+
+      // Xóa file local -> lúc này jobStore.get() mới truy vấn fallback `code_map, documents` từ Supabase
+      await fs.rm(path.resolve(tmpRoot, resultPath), { force: true });
+      const recovered = await spyStore.get(doneJobId);
+      expect(recovered?.documents?.length).toBe(1);
+      expect(selectColsHistory[selectColsHistory.length - 1]).toBe("code_map, documents");
+
+      // 2. Tách Rate Limit riêng: POST /analyze giới hạn chặt (1/min), không chặn GET /jobs/:job_id (10/min)
+      process.env.ANALYZE_RATE_LIMIT_MAX = "1";
+      process.env.API_RATE_LIMIT_MAX = "10";
+      process.env.API_RATE_LIMIT_WINDOW_MS = "60000";
+
+      const splitApp = createApp(jobStore, queue);
+      const p1 = await request(splitApp)
+        .post("/api/v1/docs/analyze")
+        .set("X-API-Key", VALID_API_KEY)
+        .send({ repo_url: "https://github.com/example/split-1" });
+      const p2 = await request(splitApp)
+        .post("/api/v1/docs/analyze")
+        .set("X-API-Key", VALID_API_KEY)
+        .send({ repo_url: "https://github.com/example/split-2" });
+      expect(p1.status).toBe(202);
+      expect(p2.status).toBe(429);
+      expect(p2.body.error.code).toBe("RATE_LIMITED");
+
+      // Trong khi đó GET /jobs/:job_id vẫn hoạt động bình thường nhờ bucket riêng
+      const g1 = await request(splitApp)
+        .get(`/api/v1/docs/jobs/${p1.body.job_id}`)
+        .set("X-API-Key", VALID_API_KEY);
+      expect(g1.status).toBe(200);
+    } finally {
+      if (prevAnalyzeMax === undefined) delete process.env.ANALYZE_RATE_LIMIT_MAX;
+      else process.env.ANALYZE_RATE_LIMIT_MAX = prevAnalyzeMax;
+      if (prevApiMax === undefined) delete process.env.API_RATE_LIMIT_MAX;
+      else process.env.API_RATE_LIMIT_MAX = prevApiMax;
+      if (prevWin === undefined) delete process.env.API_RATE_LIMIT_WINDOW_MS;
+      else process.env.API_RATE_LIMIT_WINDOW_MS = prevWin;
+    }
+  });
 });

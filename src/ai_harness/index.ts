@@ -23,6 +23,7 @@ export {
   type AINodeDocItemOutput,
 } from "./schema.js";
 export {
+  autoFixMermaidSyntax,
   createMermaidLiveUrl,
   kiem_tra_cu_phap_so_do,
   kiem_tra_cu_phap_so_do_chuan,
@@ -55,11 +56,15 @@ export {
   type OverviewGenerationResult,
 } from "./overviewGenerator.js";
 export {
+  buildFeatureRollupDocs,
   buildNodeDocPath,
   generateNodeDocsInBatches,
+  groupBatchesIntoTopologicalWaves,
   planTopologicalNodeBatches,
+  SHORT_TIER_NODE_BATCH_PROMPT,
   type NodeBatchGenerationParams,
   type NodeBatchGenerationResult,
+  type NodeBatchProgressUpdate,
   type NodeBatchTier,
   type NodeDocCheckRecord,
   type PlanNodeBatchesOptions,

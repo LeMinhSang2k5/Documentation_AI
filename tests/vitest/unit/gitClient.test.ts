@@ -11,6 +11,7 @@ vi.mock("node:child_process", () => ({
 
 import {
   cloneGithubRepository,
+  diffChangedFilesBetweenCommits,
   DISABLED_GIT_HOOKS_PATH,
   resolveGithubBranchHeadCommit,
 } from "../../../src/utils/gitClient.js";
@@ -242,5 +243,49 @@ describe("gitClient.resolveGithubBranchHeadCommit", () => {
       "main"
     );
     expect(sha).toBeNull();
+  });
+});
+
+describe("gitClient.diffChangedFilesBetweenCommits", () => {
+  beforeEach(() => {
+    execFileMock.mockReset();
+  });
+
+  it("fetch commit nền bằng cờ an toàn SEC-04/SEC-08 và trả danh sách file thay đổi đã chuẩn hóa", async () => {
+    const baseSha = "1".repeat(40);
+    const targetSha = "2".repeat(40);
+
+    execFileMock.mockImplementation(
+      (
+        _cmd: string,
+        args: string[],
+        _opts: unknown,
+        cb: (err: Error | null, res?: { stdout: string; stderr: string }) => void
+      ) => {
+        if (args.includes("diff")) {
+          cb(null, { stdout: "src\\api\\controller.ts\nsrc/utils/gitClient.ts\nsrc/utils/gitClient.ts\n", stderr: "" });
+          return;
+        }
+        cb(null, { stdout: "", stderr: "" });
+      }
+    );
+
+    const files = await diffChangedFilesBetweenCommits("/tmp/repo", baseSha, targetSha);
+    expect(files).toEqual(["src/api/controller.ts", "src/utils/gitClient.ts"]);
+    expect(execFileMock).toHaveBeenCalledTimes(2);
+    const fetchArgs = execFileMock.mock.calls[0]?.[1] as string[];
+    expect(fetchArgs).toContain("fetch");
+    expect(fetchArgs).toContain("core.fsmonitor=false");
+  });
+
+  it("trả null an toàn nếu fetch/diff commit nền thất bại", async () => {
+    execFileMock.mockImplementation(
+      (_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null) => void) => {
+        cb(new Error("fatal: couldn't find remote ref"));
+      }
+    );
+
+    const files = await diffChangedFilesBetweenCommits("/tmp/repo", "a".repeat(40), "b".repeat(40));
+    expect(files).toBeNull();
   });
 });

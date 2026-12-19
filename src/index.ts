@@ -5,6 +5,7 @@ import express, { type ErrorRequestHandler, type Express } from "express";
 import type { DocsControllerOptions } from "./api/controller.js";
 import { TreeSitterJobQueue, type JobQueue } from "./api/jobQueue.js";
 import { createDocsRouter } from "./api/routes.js";
+import { createSwaggerRouter, isSwaggerEnabled } from "./api/swagger.js";
 import { LocalFileStorage } from "./storage/fileStorage.js";
 import { SupabaseJobStore, type JobStore } from "./storage/jobStore.js";
 import { createSupabaseAdminClient } from "./storage/supabaseClient.js";
@@ -28,6 +29,21 @@ export function createApp(
     next();
   });
   app.use(express.json({ limit: "1mb" }));
+
+  // Endpoint kiểm tra sức khỏe dịch vụ cho Docker HEALTHCHECK / Render / Railway / VPS (không cần X-API-Key)
+  app.get("/health", (_req, res) => {
+    res.status(200).json({
+      status: "ok",
+      service: "code-documentation-generator",
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Giao diện Swagger UI giống Spring Boot — chỉ tự động bật ở môi trường dev (`NODE_ENV !== "production"`)
+  // hoặc khi cấu hình tường minh `ENABLE_SWAGGER_DOCS=true`
+  if (isSwaggerEnabled()) {
+    app.use(createSwaggerRouter());
+  }
 
   app.use("/api/v1/docs", createDocsRouter(jobStore, jobQueue, options));
   //Gắn bộ bắt lỗi 404 cho đường dẫn lạ và gắn errorHandler toàn cục ở cuối chuỗi.
@@ -99,7 +115,12 @@ function startServer(): void {
   });
 
   app.listen(port, () => {
-    logger.info("Code Documentation Generator HTTP API started", { port });
+    const swaggerEnabled = isSwaggerEnabled();
+    logger.info("Code Documentation Generator HTTP API started", {
+      port,
+      health_url: `http://localhost:${port}/health`,
+      ...(swaggerEnabled ? { swagger_ui_url: `http://localhost:${port}/docs` } : {}),
+    });
   });
 }
 

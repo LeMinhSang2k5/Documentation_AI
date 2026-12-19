@@ -32,6 +32,31 @@ export interface JobError {
   message: string;
 }
 
+/** Các giai đoạn thực thi thực tế của một job phân tích đang chạy nền. */
+export type JobProgressStage =
+  | "queued"
+  | "cloning"
+  | "parsing"
+  | "generating_docs"
+  | "generating_overview"
+  | "saving";
+
+/** Tiến độ trực tiếp (đọc từ RAM, 0 query DB) trả về trong `GET /api/v1/docs/jobs/:job_id` khi `status === "processing"`. */
+export interface JobProgress {
+  /** Phần trăm tiến độ hoàn thành thực tế (0..99 khi đang chạy). */
+  percent: number;
+  /** Giai đoạn hiện tại trong pipeline. */
+  stage: JobProgressStage;
+  /** Mô tả ngắn gọn bằng tiếng Việt để hiển thị trực tiếp lên UI. */
+  message: string;
+  /** Số bước (lô / module) đã hoàn thành trong giai đoạn sinh tài liệu. */
+  completed_steps: number;
+  /** Tổng số bước (lô / module) cần xử lý (0 khi chưa tới giai đoạn sinh tài liệu). */
+  total_steps: number;
+  /** Thời gian đã chạy tính bằng giây (đồng hồ đếm tiến, chính xác 100%). */
+  elapsed_seconds: number;
+}
+
 export interface AnalyzeRequest {
   repo_url: string;
   branch: string;

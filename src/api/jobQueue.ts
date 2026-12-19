@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
+  buildFeatureRollupDocs,
   DEFAULT_STRUCTURED_JSON_PROMPT,
   generateDocumentWithSelfCheck,
   generateNodeDocsInBatches,
@@ -22,13 +23,124 @@ import type {
   DetectedProjectInfo,
   DocGranularity,
   DocItem,
+  JobProgress,
+  JobProgressStage,
   LocalJobResult,
   ParsedFile,
   SampleOutputData,
 } from "../types/index.js";
 import { fileExists, readJsonFile } from "../utils/fileIO.js";
-import { cloneGithubRepository } from "../utils/gitClient.js";
+import {
+  cloneGithubRepository,
+  diffChangedFilesBetweenCommits,
+} from "../utils/gitClient.js";
 import { logger } from "../utils/logger.js";
+
+/**
+ * Rút tóm tắt ngắn (1 câu) từ một `DocItem` tái sử dụng để nạp vào `initialSummaryCache`
+ * phục vụ Graph-Lookup cho các hàm cha cần viết lại.
+ */
+function extractReusableSummary(doc: DocItem): string {
+  const purposeSpec = doc.specs?.find((s) => /mục đích|purpose/i.test(s.key)) ?? doc.specs?.[0];
+  if (purposeSpec?.value?.trim()) {
+    return purposeSpec.value.trim().slice(0, 260);
+  }
+  const firstLine = doc.markdown
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.length > 0 && !l.startsWith("#"));
+  return (firstLine ?? doc.title).slice(0, 260);
+}
+
+export interface IncrementalNodeReusePlan {
+  nodesToRegenerate: CodeMapNode[];
+  reusedDocs: DocItem[];
+  reusedSummaryCache: Map<string, string>;
+}
+
+/**
+ * Lập kế hoạch **Auto-Incremental Doc Reuse** ở chế độ `node` (1 node_id = 1 DocItem):
+ * - Đánh dấu bẩn (dirty) mọi node nằm trong `changedFiles`, node mới xuất hiện chưa có doc,
+ *   hoặc node có danh sách `calls` thay đổi so với `prevCodeMap`.
+ * - Mở rộng **bán kính ảnh hưởng 1-hop (Blast Radius)**: mọi hàm cha gọi trực tiếp tới hàm bẩn
+ *   cũng được đưa vào `nodesToRegenerate` để cập nhật ngữ cảnh mới.
+ * - Các hàm hoàn toàn không đổi được tái sử dụng nguyên vẹn `DocItem` từ commit trước và nạp summary vào `reusedSummaryCache`.
+ */
+export function planIncrementalNodeReuse(
+  fullCodeMap: CodeMapNode[],
+  prevCodeMap: CodeMapNode[],
+  prevDocuments: DocItem[],
+  changedFiles: string[]
+): IncrementalNodeReusePlan {
+  const changedFileSet = new Set(
+    changedFiles.map((f) => f.trim().replace(/\\/g, "/").replace(/^\/+/, ""))
+  );
+
+  const prevDocByNodeId = new Map<string, DocItem>();
+  for (const doc of prevDocuments) {
+    if (doc.path === "overview.md") continue;
+    if (doc.source_node_ids.length === 1) {
+      prevDocByNodeId.set(doc.source_node_ids[0]!, doc);
+    }
+  }
+
+  const prevCallsSigByNodeId = new Map<string, string>();
+  for (const n of prevCodeMap) {
+    prevCallsSigByNodeId.set(n.node_id, [...n.calls].sort().join("|"));
+  }
+
+  const directlyDirty = new Set<string>();
+  for (const node of fullCodeMap) {
+    const normalizedPath = node.file_path.replace(/\\/g, "/").replace(/^\/+/, "");
+    const currCallsSig = [...node.calls].sort().join("|");
+    const prevCallsSig = prevCallsSigByNodeId.get(node.node_id);
+
+    if (
+      changedFileSet.has(normalizedPath) ||
+      !prevDocByNodeId.has(node.node_id) ||
+      prevCallsSig !== currCallsSig
+    ) {
+      directlyDirty.add(node.node_id);
+    }
+  }
+
+  // Mở rộng 1-hop callers (hàm cha gọi trực tiếp tới hàm thay đổi)
+  const dirtyNodeIds = new Set<string>(directlyDirty);
+  for (const node of fullCodeMap) {
+    if (dirtyNodeIds.has(node.node_id)) continue;
+    if (node.calls.some((calleeId) => directlyDirty.has(calleeId))) {
+      dirtyNodeIds.add(node.node_id);
+    }
+  }
+
+  const nodesToRegenerate: CodeMapNode[] = [];
+  const reusedDocs: DocItem[] = [];
+  const reusedSummaryCache = new Map<string, string>();
+
+  for (const node of fullCodeMap) {
+    if (dirtyNodeIds.has(node.node_id)) {
+      nodesToRegenerate.push(node);
+    } else {
+      const prevDoc = prevDocByNodeId.get(node.node_id);
+      if (prevDoc) {
+        reusedDocs.push(prevDoc);
+        reusedSummaryCache.set(node.node_id, extractReusableSummary(prevDoc));
+      } else {
+        nodesToRegenerate.push(node);
+      }
+    }
+  }
+
+  return { nodesToRegenerate, reusedDocs, reusedSummaryCache };
+}
+
+function isEnvTruthyFlag(val: string | undefined, defaultValue: boolean): boolean {
+  if (val === undefined || val.trim() === "") return defaultValue;
+  const n = val.trim().toLowerCase();
+  if (n === "true" || n === "1" || n === "yes") return true;
+  if (n === "false" || n === "0" || n === "no") return false;
+  return defaultValue;
+}
 
 /** Số lượng job chờ mặc định tối đa trong pendingQueue trước khi từ chối 503 (SEC-03). */
 export const DEFAULT_MAX_PENDING_JOBS = 50;
@@ -41,6 +153,31 @@ export class QueueOverloadedError extends Error {
     super(`Analysis job queue is full (max pending jobs: ${maxQueueSize})`);
     this.name = "QueueOverloadedError";
   }
+}
+
+interface InternalJobProgress {
+  percent: number;
+  stage: JobProgressStage;
+  message: string;
+  completed_steps: number;
+  total_steps: number;
+  startedAtMs: number;
+}
+
+function toJobProgress(entry: InternalJobProgress): JobProgress {
+  return {
+    percent: entry.percent,
+    stage: entry.stage,
+    message: entry.message,
+    completed_steps: entry.completed_steps,
+    total_steps: entry.total_steps,
+    elapsed_seconds: Math.max(0, Math.floor((Date.now() - entry.startedAtMs) / 1000)),
+  };
+}
+
+function computeDocGenPercent(completed: number, total: number): number {
+  if (total <= 0) return 85;
+  return Math.min(85, Math.max(25, 25 + Math.round((completed / total) * 60)));
 }
 
 /**
@@ -57,6 +194,8 @@ export interface JobQueue {
   getPendingCount?(): number;
   /** Kiểm tra job_id hiện có thực sự đang chạy hoặc đang chờ trong hàng đợi RAM của tiến trình này không. */
   hasJob?(jobId: string): boolean;
+  /** Đọc tiến độ trực tiếp từ RAM (0 query DB) khi job đang chạy; trả `null` nếu job đã xong hoặc không có trong RAM. */
+  getProgress?(jobId: string): JobProgress | null;
   /** Trả về độ mịn mặc định của worker (`module` | `node`) để controller đồng bộ cache & policy. */
   getDefaultGranularity?(): DocGranularity;
 }
@@ -77,6 +216,7 @@ export class MockJobQueue implements JobQueue {
   private readonly delayMs: number;
   private readonly sampleFilePath: string;
   private readonly activeJobIds = new Set<string>();
+  private readonly progressByJobId = new Map<string, InternalJobProgress>();
 
   constructor(
     private readonly jobStore: JobStore,
@@ -92,6 +232,11 @@ export class MockJobQueue implements JobQueue {
     return this.activeJobIds.has(jobId);
   }
 
+  getProgress(jobId: string): JobProgress | null {
+    const entry = this.progressByJobId.get(jobId);
+    return entry ? toJobProgress(entry) : null;
+  }
+
   /**
    * Lên lịch chạy ngầm sau khoảng delayMs để mô phỏng trạng thái "processing" -> "done".
    * Gọi timer.unref() để bộ đếm giờ không giữ tiến trình test bị treo nếu test kết thúc sớm.
@@ -99,10 +244,19 @@ export class MockJobQueue implements JobQueue {
   enqueue(jobId: string, payload: AnalyzeRequest): void {
     const startedAt = Date.now();
     this.activeJobIds.add(jobId);
+    this.progressByJobId.set(jobId, {
+      percent: 10,
+      stage: "queued",
+      message: "Đang xử lý tác vụ giả lập",
+      completed_steps: 0,
+      total_steps: 1,
+      startedAtMs: startedAt,
+    });
 
     const timer = setTimeout(() => {
       void this.processMockJob(jobId, payload, startedAt).finally(() => {
         this.activeJobIds.delete(jobId);
+        this.progressByJobId.delete(jobId);
       });
     }, this.delayMs);
 
@@ -170,6 +324,7 @@ export class MockJobQueue implements JobQueue {
         },
         error: null,
       });
+      this.progressByJobId.delete(jobId);
 
       logger.info("Job completed successfully", { job_id: jobId, result_path: resultPath });
     } catch (err) {
@@ -190,6 +345,8 @@ export class MockJobQueue implements JobQueue {
           job_id: jobId,
           reason: updateErr instanceof Error ? updateErr.message : String(updateErr),
         });
+      } finally {
+        this.progressByJobId.delete(jobId);
       }
     }
   }
@@ -838,6 +995,8 @@ export class TreeSitterJobQueue implements JobQueue {
   private activeJobs = 0;
   /** Tập mã job_id đang thực thi thực sự trong tiến trình hiện tại (dùng phát hiện job mồ côi sau restart). */
   private readonly activeJobIds = new Set<string>();
+  /** Bản đồ tiến độ trực tiếp trong RAM cho các job đang chờ/chạy (phục vụ GET fast-path 0 query DB). */
+  private readonly progressByJobId = new Map<string, InternalJobProgress>();
 
   constructor(
     private readonly jobStore: JobStore,
@@ -907,6 +1066,31 @@ export class TreeSitterJobQueue implements JobQueue {
     );
   }
 
+  /** Trả tiến độ trực tiếp từ RAM (0 query Supabase) cho job đang chờ/chạy; trả `null` khi job đã xong hoặc không có trong RAM. */
+  getProgress(jobId: string): JobProgress | null {
+    const entry = this.progressByJobId.get(jobId);
+    return entry ? toJobProgress(entry) : null;
+  }
+
+  private setProgress(
+    jobId: string,
+    startedAtMs: number,
+    stage: JobProgressStage,
+    percent: number,
+    message: string,
+    completedSteps: number = 0,
+    totalSteps: number = 0
+  ): void {
+    this.progressByJobId.set(jobId, {
+      percent,
+      stage,
+      message,
+      completed_steps: completedSteps,
+      total_steps: totalSteps,
+      startedAtMs,
+    });
+  }
+
   /** Trả về độ mịn tài liệu mặc định của hàng đợi (`module` hoặc `node`). */
   getDefaultGranularity(): DocGranularity {
     return this.docGranularity;
@@ -926,6 +1110,7 @@ export class TreeSitterJobQueue implements JobQueue {
       throw new QueueOverloadedError(this.maxQueueSize);
     }
     const startedAt = Date.now();
+    this.setProgress(jobId, startedAt, "queued", 2, "Đang chờ trong hàng đợi phân tích");
     this.pendingQueue.push({ jobId, payload, startedAt });
     setImmediate(() => {
       this.drainQueue();
@@ -945,6 +1130,7 @@ export class TreeSitterJobQueue implements JobQueue {
       this.activeJobIds.add(next.jobId);
       void this.processRealJob(next.jobId, next.payload, next.startedAt).finally(() => {
         this.activeJobIds.delete(next.jobId);
+        this.progressByJobId.delete(next.jobId);
         this.activeJobs = Math.max(0, this.activeJobs - 1);
         this.drainQueue();
       });
@@ -987,6 +1173,7 @@ export class TreeSitterJobQueue implements JobQueue {
         payload.granularity ?? this.docGranularity;
 
       // === CHẶNG 1: Clone nông (shallow clone) GitHub repository ===
+      this.setProgress(jobId, startedAt, "cloning", 8, "Đang tải mã nguồn từ GitHub");
       logger.info("Cloning repository for Tree-sitter + AI Harness analysis", {
         job_id: jobId,
         repo_url: payload.repo_url,
@@ -1005,6 +1192,7 @@ export class TreeSitterJobQueue implements JobQueue {
       // === CHẶNG 2: Quét & phân tích AST bằng Tree-sitter ===
       // - codeMap: đã lọc theo payload.changed_files (nếu client chỉ định file cần phân tích)
       // - fullCodeMap: bản đồ toàn bộ repo giúp AI vẫn tra cứu được hàm nằm ở file khác qua Tool Calling
+      this.setProgress(jobId, startedAt, "parsing", 18, "Đang phân tích AST và đồ thị gọi hàm");
       const { projectInfo, parsedFiles, codeMap, fullCodeMap } =
         await analyzeRepositoryToCodeMap(cloned.repoDir, payload.changed_files);
 
@@ -1018,6 +1206,9 @@ export class TreeSitterJobQueue implements JobQueue {
       let totalAttemptsUsed = 0;
       let fallbackDocsCount = 0;
       let droppedMermaidCount = 0;
+      let incrementalReuseBaseCommit: string | null = null;
+      let reusedDocsCount = 0;
+      let regeneratedNodesCount = 0;
       /** Danh sách tài liệu chính đưa vào result.json (theo module hoặc theo từng node_id) */
       let contentDocs: DocItem[] = [];
       /** Danh sách tài liệu cấp module dùng để tổng hợp overview.md (tránh nhồi 200+ hàm vào overview) */
@@ -1027,17 +1218,111 @@ export class TreeSitterJobQueue implements JobQueue {
       if (effectiveGranularity === "node" && codeMap.length > 0) {
         // === CHẶNG 3-4 (CHẾ ĐỘ DOC_GRANULARITY=node): Sinh 1 node_id = 1 DocItem theo lô Tô-pô + Graph-Lookup ===
         const enableNodeTools = (process.env.NODE_ENABLE_TOOLS ?? "").trim().toLowerCase() === "true";
-        const nodeRes = await generateNodeDocsInBatches({
-          llm,
-          codeMap,
-          fullRepoCodeMap: fullCodeMap,
-          parsedFiles,
-          repoDir: cloned.repoDir,
-          maxNodeBatches: this.maxNodeBatches,
-          interBatchDelayMs: this.interDocDelayMs,
-          enableTools: enableNodeTools,
-          maxRetries: 2,
-        });
+        const disableJobCache = isEnvTruthyFlag(process.env.DISABLE_JOB_CACHE, false);
+        const enableAutoIncrementalReuse =
+          !disableJobCache &&
+          isEnvTruthyFlag(process.env.ENABLE_AUTO_INCREMENTAL_REUSE, true);
+
+        let targetCodeMapForNodes = codeMap;
+        let reusedDocs: DocItem[] = [];
+        let initialSummaryCache: Map<string, string> | undefined;
+
+        // Auto-Incremental Doc Reuse: chỉ kích hoạt khi DISABLE_JOB_CACHE=false, changed_files=[] và có job `done` trước đó
+        if (
+          enableAutoIncrementalReuse &&
+          payload.changed_files.length === 0 &&
+          typeof this.jobStore.findLatestDoneJob === "function"
+        ) {
+          const prevJob = await this.jobStore.findLatestDoneJob(payload.repo_url, "node");
+          if (
+            prevJob &&
+            prevJob.commit_sha &&
+            prevJob.commit_sha.toLowerCase() !== resolvedCommitSha.toLowerCase() &&
+            Array.isArray(prevJob.documents) &&
+            prevJob.documents.length > 0 &&
+            Array.isArray(prevJob.code_map)
+          ) {
+            const diffFiles = await diffChangedFilesBetweenCommits(
+              cloned.repoDir,
+              prevJob.commit_sha,
+              resolvedCommitSha
+            );
+            if (diffFiles !== null) {
+              const reusePlan = planIncrementalNodeReuse(
+                codeMap,
+                prevJob.code_map,
+                prevJob.documents,
+                diffFiles
+              );
+              if (reusePlan.reusedDocs.length > 0 && reusePlan.nodesToRegenerate.length < codeMap.length) {
+                targetCodeMapForNodes = reusePlan.nodesToRegenerate;
+                reusedDocs = reusePlan.reusedDocs;
+                initialSummaryCache = reusePlan.reusedSummaryCache;
+                incrementalReuseBaseCommit = prevJob.commit_sha;
+                reusedDocsCount = reusedDocs.length;
+                regeneratedNodesCount = targetCodeMapForNodes.length;
+                logger.info("Auto-Incremental Doc Reuse activated for node job", {
+                  job_id: jobId,
+                  base_commit_sha: prevJob.commit_sha.slice(0, 12),
+                  target_commit_sha: resolvedCommitSha.slice(0, 12),
+                  diff_files_count: diffFiles.length,
+                  reused_docs_count: reusedDocsCount,
+                  regenerated_nodes_count: regeneratedNodesCount,
+                });
+              }
+            }
+          }
+        }
+
+        if (targetCodeMapForNodes.length === 0) {
+          this.setProgress(
+            jobId,
+            startedAt,
+            "generating_docs",
+            85,
+            "Tái sử dụng 100% tài liệu không thay đổi",
+            reusedDocs.length,
+            reusedDocs.length
+          );
+        }
+
+        const nodeRes =
+          targetCodeMapForNodes.length > 0
+            ? await generateNodeDocsInBatches({
+                llm,
+                codeMap: targetCodeMapForNodes,
+                fullRepoCodeMap: fullCodeMap,
+                parsedFiles,
+                repoDir: cloned.repoDir,
+                maxNodeBatches: this.maxNodeBatches,
+                interBatchDelayMs: this.interDocDelayMs,
+                enableTools: enableNodeTools,
+                maxRetries: 2,
+                ...(initialSummaryCache ? { initialSummaryCache } : {}),
+                onProgress: ({ completedBatches, totalBatches }) => {
+                  this.setProgress(
+                    jobId,
+                    startedAt,
+                    "generating_docs",
+                    computeDocGenPercent(completedBatches, totalBatches),
+                    `Đang sinh tài liệu AI (${completedBatches}/${totalBatches} lô)`,
+                    completedBatches,
+                    totalBatches
+                  );
+                },
+              })
+            : {
+                documents: [],
+                featureRollupDocs: [],
+                summaryByNodeId: initialSummaryCache ?? new Map<string, string>(),
+                batchesProcessed: 0,
+                totalTokens: 0,
+                toolCallsCount: 0,
+                attemptsUsed: 0,
+                fallbackDocsCount: 0,
+                droppedMermaidCount: 0,
+                checks: [],
+              };
 
         for (const check of nodeRes.checks) {
           metrics.recordDocumentCheck(check);
@@ -1047,9 +1332,46 @@ export class TreeSitterJobQueue implements JobQueue {
         totalAttemptsUsed += nodeRes.attemptsUsed;
         fallbackDocsCount += nodeRes.fallbackDocsCount;
         droppedMermaidCount += nodeRes.droppedMermaidCount;
-        contentDocs = nodeRes.documents;
-        overviewInputDocs = nodeRes.featureRollupDocs;
         hadGenerationCalls = nodeRes.batchesProcessed > 0;
+
+        if (reusedDocs.length > 0) {
+          // Hợp nhất tài liệu tái sử dụng + tài liệu mới sinh theo đúng thứ tự codeMap
+          const docByNodeId = new Map<string, DocItem>();
+          for (const d of reusedDocs) {
+            if (d.source_node_ids[0]) docByNodeId.set(d.source_node_ids[0], d);
+          }
+          for (const d of nodeRes.documents) {
+            if (d.source_node_ids[0]) docByNodeId.set(d.source_node_ids[0], d);
+          }
+          contentDocs = codeMap
+            .map((n) => docByNodeId.get(n.node_id))
+            .filter((d): d is DocItem => Boolean(d));
+
+          // Tái tạo featureRollupDocs trên TOÀN BỘ repo (cả cũ + mới) để overview.md luôn đầy đủ
+          const fileToFeature = new Map<string, string>();
+          const featureBuckets = groupFilesByBusinessFeature(parsedFiles, fullCodeMap, (fp) => {
+            const dir = path.posix.dirname(fp);
+            return dir === "." ? "root" : dir;
+          });
+          for (const [fk, files] of featureBuckets.entries()) {
+            for (const f of files) fileToFeature.set(f.file_path, fk);
+          }
+          const nodeById = new Map(fullCodeMap.map((n) => [n.node_id, n]));
+          const allRollupEntries = contentDocs.map((doc) => {
+            const nid = doc.source_node_ids[0];
+            const node = nid ? nodeById.get(nid) : undefined;
+            const fp = node?.file_path ?? "";
+            const featureKey = fileToFeature.get(fp) ?? (path.posix.dirname(fp) || "root");
+            const summary =
+              (nid ? nodeRes.summaryByNodeId.get(nid) : undefined) ??
+              extractReusableSummary(doc);
+            return { featureKey, doc, summary };
+          });
+          overviewInputDocs = buildFeatureRollupDocs(allRollupEntries, fullCodeMap);
+        } else {
+          contentDocs = nodeRes.documents;
+          overviewInputDocs = nodeRes.featureRollupDocs;
+        }
       } else {
         // === CHẶNG 3-4 (CHẾ ĐỘ MẶC ĐỊNH DOC_GRANULARITY=module): Gom Feature/Folder + AI Harness v3 ===
         const systemPrompt = await loadSystemPromptV3();
@@ -1062,6 +1384,17 @@ export class TreeSitterJobQueue implements JobQueue {
 
         const generatedModuleEntries: Array<{ group: ModuleGroup; doc: DocItem }> = [];
         hadGenerationCalls = moduleGroups.length > 0;
+        if (moduleGroups.length > 0) {
+          this.setProgress(
+            jobId,
+            startedAt,
+            "generating_docs",
+            25,
+            `Đang sinh tài liệu AI (0/${moduleGroups.length} module)`,
+            0,
+            moduleGroups.length
+          );
+        }
 
         for (let i = 0; i < moduleGroups.length; i++) {
           const group = moduleGroups[i];
@@ -1117,6 +1450,15 @@ export class TreeSitterJobQueue implements JobQueue {
           totalToolCalls += genResult.toolCallsCount;
           totalAttemptsUsed += genResult.attemptsUsed;
           generatedModuleEntries.push({ group, doc: genResult.document });
+          this.setProgress(
+            jobId,
+            startedAt,
+            "generating_docs",
+            computeDocGenPercent(i + 1, moduleGroups.length),
+            `Đang sinh tài liệu AI (${i + 1}/${moduleGroups.length} module)`,
+            i + 1,
+            moduleGroups.length
+          );
         }
 
         // Gộp Map-Reduce các phần cùng module thành 1 DocItem duy nhất
@@ -1127,6 +1469,13 @@ export class TreeSitterJobQueue implements JobQueue {
 
       // === CHẶNG 5: Tổng hợp trang kiến trúc tổng quan `overview.md` bằng Bottom-Up LLM (KAN-6) ===
       // Tự động fallback về bản tĩnh nếu LLM gặp lỗi 429/503 hoặc hết quota để không làm hỏng job.
+      this.setProgress(
+        jobId,
+        startedAt,
+        "generating_overview",
+        88,
+        "Đang tổng hợp tài liệu kiến trúc tổng quan"
+      );
       if (isRealLlm && hadGenerationCalls && this.interDocDelayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, this.interDocDelayMs));
       }
@@ -1176,11 +1525,12 @@ export class TreeSitterJobQueue implements JobQueue {
       }
 
       const documents: DocItem[] =
-        this.docGranularity === "node"
+        effectiveGranularity === "node"
           ? [overviewDoc, ...contentDocs]
           : [...contentDocs, overviewDoc];
 
       // === CHẶNG 6: Lưu trữ kép (Dual-Write: đĩa cứng Local + metrics.json + Backup Supabase) ===
+      this.setProgress(jobId, startedAt, "saving", 96, "Đang lưu kết quả tài liệu");
       const resultPayload: LocalJobResult = {
         job_id: jobId,
         status: "done",
@@ -1215,6 +1565,13 @@ export class TreeSitterJobQueue implements JobQueue {
         doc_granularity: effectiveGranularity,
         fallback_docs_count: fallbackDocsCount,
         dropped_mermaid_count: droppedMermaidCount,
+        ...(incrementalReuseBaseCommit
+          ? {
+              incremental_reuse_base_commit: incrementalReuseBaseCommit,
+              reused_docs_count: reusedDocsCount,
+              regenerated_nodes_count: regeneratedNodesCount,
+            }
+          : {}),
         ...(cloned.requestedCommitFallback ? { commit_fallback_to_head: true } : {}),
         primary_language: projectInfo.primary_language,
         languages: projectInfo.languages,
@@ -1249,6 +1606,9 @@ export class TreeSitterJobQueue implements JobQueue {
         metadata,
         error: null,
       });
+      // Xóa ngay progress trong RAM sau khi đã ghi `done` (trước khi chạy fs.rm dọn cloneDir)
+      // để lần GET kế tiếp nhận kết quả `done` lập tức mà không phải chờ dọn đĩa.
+      this.progressByJobId.delete(jobId);
 
       logger.info("Tree-sitter + AI Harness job completed successfully", {
         job_id: jobId,
@@ -1283,6 +1643,8 @@ export class TreeSitterJobQueue implements JobQueue {
           job_id: jobId,
           reason: updateErr instanceof Error ? updateErr.message : String(updateErr),
         });
+      } finally {
+        this.progressByJobId.delete(jobId);
       }
     } finally {
       // === CHẶNG 7b: Luôn dọn sạch thư mục repo đã clone (trừ khi bật keepClonedRepo = true) ===

@@ -5,12 +5,40 @@ export interface RateLimitOptions {
   windowMs?: number;
   /** Số request tối đa cho mỗi API key trong cửa sổ (mặc định: env API_RATE_LIMIT_MAX hoặc 120; 0 để tắt) */
   maxRequests?: number;
+  /** Tên biến môi trường đọc trần riêng cho endpoint (VD: "ANALYZE_RATE_LIMIT_MAX") */
+  maxRequestsEnvVar?: string;
+  /** Giá trị mặc định khi chưa cấu hình biến môi trường riêng */
+  defaultMaxRequests?: number;
+  /** Phạm vi tách bucket đếm giữa các nhóm endpoint (VD: "analyze" vs "jobs") */
+  scope?: string;
 }
 
 function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
   if (raw === undefined || raw.trim() === "") return fallback;
   const n = Number(raw.trim());
   return Number.isInteger(n) && n >= 0 ? n : fallback;
+}
+
+function resolveMaxRequests(options: RateLimitOptions): number {
+  if (options.maxRequests !== undefined) {
+    return options.maxRequests;
+  }
+  if (options.maxRequestsEnvVar) {
+    const specificRaw = process.env[options.maxRequestsEnvVar];
+    if (specificRaw !== undefined && specificRaw.trim() !== "") {
+      return parseNonNegativeInt(specificRaw, options.defaultMaxRequests ?? 120);
+    }
+    const globalRaw = process.env.API_RATE_LIMIT_MAX;
+    if (globalRaw !== undefined && globalRaw.trim() !== "") {
+      const globalMax = parseNonNegativeInt(globalRaw, 120);
+      if (globalMax === 0) return 0;
+      return options.defaultMaxRequests !== undefined
+        ? Math.min(options.defaultMaxRequests, globalMax)
+        : globalMax;
+    }
+    return options.defaultMaxRequests ?? 120;
+  }
+  return parseNonNegativeInt(process.env.API_RATE_LIMIT_MAX, options.defaultMaxRequests ?? 120);
 }
 
 /**
@@ -24,12 +52,10 @@ function parseNonNegativeInt(raw: string | undefined, fallback: number): number 
  */
 export function createApiKeyRateLimiter(options: RateLimitOptions = {}): RequestHandler {
   const buckets = new Map<string, number[]>();
+  const scope = options.scope ?? "global";
 
   return (req, res, next) => {
-    const maxRequests =
-      options.maxRequests !== undefined
-        ? options.maxRequests
-        : parseNonNegativeInt(process.env.API_RATE_LIMIT_MAX, 120);
+    const maxRequests = resolveMaxRequests(options);
     const windowMs =
       options.windowMs !== undefined
         ? options.windowMs
@@ -40,7 +66,7 @@ export function createApiKeyRateLimiter(options: RateLimitOptions = {}): Request
       return;
     }
 
-    const key = req.header("x-api-key") || req.ip || "anonymous";
+    const key = `${scope}:${req.header("x-api-key") || req.ip || "anonymous"}`;
     const now = Date.now();
     const cutoff = now - windowMs;
 

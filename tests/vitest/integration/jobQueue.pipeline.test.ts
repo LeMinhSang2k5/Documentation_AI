@@ -552,8 +552,21 @@ export function loginUser(email: string, pass: string) {
         changed_files: [],
         granularity: "node",
       });
+      // Ngay sau khi enqueue, tiến độ phải sẵn sàng trong RAM ở giai đoạn queued
+      const queuedProgress = queue.getProgress(job1);
+      expect(queuedProgress).toEqual(
+        expect.objectContaining({
+          stage: "queued",
+          percent: 2,
+          completed_steps: 0,
+          total_steps: 0,
+        })
+      );
+
       const done1 = await waitForJobTerminal(store, job1);
       expect(done1.status).toBe("done");
+      // Sau khi job hoàn tất, progress trong RAM phải được dọn sạch để GET trả về kết quả `done`
+      expect(queue.getProgress(job1)).toBeNull();
 
       // Chạy lần 2 (commit B mới hơn, diff chỉ sửa src/edit.ts) -> tái sử dụng keepStable, chỉ sinh lại editedFn!
       mockCloneGithubRepository.mockImplementationOnce(async (_url: string, destDir: string) => {

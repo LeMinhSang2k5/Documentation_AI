@@ -246,6 +246,18 @@ export function createDocsController(
         return;
       }
 
+      // Fast-path đọc tiến độ trực tiếp từ RAM khi job đang chờ/chạy trong tiến trình hiện tại
+      // -> 0 query Supabase, phản hồi < 1ms dù client (Nhóm 2.2) poll định kỳ 3-5 giây/lần
+      const liveProgress = jobQueue.getProgress?.(jobId) ?? null;
+      if (liveProgress) {
+        res.status(200).json({
+          job_id: jobId,
+          status: "processing",
+          progress: liveProgress,
+        });
+        return;
+      }
+
       // Tra cứu bản ghi job qua JobStore (tự ưu tiên file local & fallback sang Supabase nếu cần)
       const job = await jobStore.get(jobId);
       if (!job) {

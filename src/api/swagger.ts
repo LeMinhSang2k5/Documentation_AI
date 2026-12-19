@@ -141,11 +141,42 @@ export function buildOpenApiSpec(serverUrl: string = "/"): Record<string, unknow
             source_node_ids: { type: "array", items: { type: "string" } },
           },
         },
+        JobProgress: {
+          type: "object",
+          description:
+            "Tiến độ thực tế đọc trực tiếp từ RAM (0 query DB) khi job đang ở trạng thái `processing`.",
+          properties: {
+            percent: { type: "integer", minimum: 0, maximum: 99, example: 62 },
+            stage: {
+              type: "string",
+              enum: [
+                "queued",
+                "cloning",
+                "parsing",
+                "generating_docs",
+                "generating_overview",
+                "saving",
+              ],
+              example: "generating_docs",
+            },
+            message: {
+              type: "string",
+              example: "Đang sinh tài liệu AI (12/20 lô)",
+            },
+            completed_steps: { type: "integer", minimum: 0, example: 12 },
+            total_steps: { type: "integer", minimum: 0, example: 20 },
+            elapsed_seconds: { type: "integer", minimum: 0, example: 84 },
+          },
+        },
         JobStatusResponse: {
           type: "object",
           properties: {
             job_id: { type: "string", example: "doc_job_1797162626345_55189a" },
             status: { type: "string", enum: ["processing", "done", "failed"] },
+            progress: {
+              $ref: "#/components/schemas/JobProgress",
+              description: "Chỉ xuất hiện khi `status === 'processing'` và job đang chạy trên server.",
+            },
             commit_sha: { type: "string", nullable: true },
             code_map: { type: "array", items: { $ref: "#/components/schemas/CodeMapNode" } },
             documents: { type: "array", items: { $ref: "#/components/schemas/DocItem" } },
@@ -283,7 +314,7 @@ export function buildOpenApiSpec(serverUrl: string = "/"): Record<string, unknow
           tags: ["Documentation Analysis"],
           summary: "Tra cứu trạng thái & nhận kết quả phân tích theo job_id",
           description:
-            "Polling endpoint: trả `processing` khi đang chạy, trả đủ `code_map` + `documents` khi `done` (có Dual Storage fallback từ Supabase nếu mất file local), hoặc `error` khi `failed`.",
+            "Polling endpoint: trả `processing` kèm `progress` (đọc trực tiếp từ RAM, 0 query DB) khi đang chạy, trả đủ `code_map` + `documents` khi `done` (có Dual Storage fallback từ Supabase nếu mất file local), hoặc `error` khi `failed`.",
           security: [{ ApiKeyAuth: [] }],
           parameters: [
             {

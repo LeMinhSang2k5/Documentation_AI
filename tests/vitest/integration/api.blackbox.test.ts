@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueueOverloadedError, type JobQueue } from "../../../src/api/jobQueue.js";
 import { createApp } from "../../../src/index.js";
 import { LocalFileStorage } from "../../../src/storage/fileStorage.js";
-import { SupabaseJobStore } from "../../../src/storage/jobStore.js";
+import { SupabaseJobStore, type JobStore } from "../../../src/storage/jobStore.js";
 import type { AnalyzeRequest, JobRecord, LocalJobResult } from "../../../src/types/index.js";
 
 function createInMemorySupabaseMock(): {
@@ -615,6 +615,7 @@ describe("HTTP API Blackbox, Security & Dual Storage (TC-API-01..08, TC-SEC-01..
       const specRes = await request(devApp).get("/openapi.json");
       expect(specRes.status).toBe(200);
       expect(specRes.body.openapi).toBe("3.0.3");
+      expect(specRes.body.components?.schemas?.JobProgress).toBeDefined();
 
       const docsRes = await request(devApp).get("/docs");
       expect(docsRes.status).toBe(200);
@@ -642,5 +643,69 @@ describe("HTTP API Blackbox, Security & Dual Storage (TC-API-01..08, TC-SEC-01..
       if (prevSwagger === undefined) delete process.env.ENABLE_SWAGGER_DOCS;
       else process.env.ENABLE_SWAGGER_DOCS = prevSwagger;
     }
+  });
+
+  it("GET /jobs/:job_id đọc progress trực tiếp từ RAM fast-path (0 query jobStore.get khi đang chạy)", async () => {
+    let storeGetCalls = 0;
+    const trackedStore: JobStore = {
+      async create(job) {
+        return jobStore.create(job);
+      },
+      async get(jobId) {
+        storeGetCalls += 1;
+        return jobStore.get(jobId);
+      },
+      async update(jobId, patch) {
+        return jobStore.update(jobId, patch);
+      },
+    };
+
+    let activeProgress: {
+      percent: number;
+      stage: "generating_docs";
+      message: string;
+      completed_steps: number;
+      total_steps: number;
+      elapsed_seconds: number;
+    } | null = {
+      percent: 61,
+      stage: "generating_docs",
+      message: "Đang sinh tài liệu AI (12/20 lô)",
+      completed_steps: 12,
+      total_steps: 20,
+      elapsed_seconds: 42,
+    };
+
+    const fastQueue: JobQueue = {
+      enqueue: () => undefined,
+      getProgress: (id) => (id === "doc_job_live_ram_01" ? activeProgress : null),
+    };
+
+    const fastApp = createApp(trackedStore, fastQueue);
+
+    // 1. Khi job đang chạy trong RAM -> trả thẳng 200 kèm progress mà KHÔNG gọi jobStore.get() lần nào
+    const poll1 = await request(fastApp)
+      .get("/api/v1/docs/jobs/doc_job_live_ram_01")
+      .set("X-API-Key", VALID_API_KEY);
+    const poll2 = await request(fastApp)
+      .get("/api/v1/docs/jobs/doc_job_live_ram_01")
+      .set("X-API-Key", VALID_API_KEY);
+
+    expect(poll1.status).toBe(200);
+    expect(poll1.body).toEqual({
+      job_id: "doc_job_live_ram_01",
+      status: "processing",
+      progress: activeProgress,
+    });
+    expect(poll2.status).toBe(200);
+    expect(storeGetCalls).toBe(0);
+
+    // 2. Khi job kết thúc (RAM xóa progress -> trả null) -> rơi về đọc jobStore.get() bình thường
+    activeProgress = null;
+    const afterDone = await request(fastApp)
+      .get("/api/v1/docs/jobs/doc_job_live_ram_01")
+      .set("X-API-Key", VALID_API_KEY);
+    expect(afterDone.status).toBe(404);
+    expect(storeGetCalls).toBe(1);
   });
 });

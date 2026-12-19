@@ -23,6 +23,8 @@ import type {
   DetectedProjectInfo,
   DocGranularity,
   DocItem,
+  JobProgress,
+  JobProgressStage,
   LocalJobResult,
   ParsedFile,
   SampleOutputData,
@@ -153,6 +155,31 @@ export class QueueOverloadedError extends Error {
   }
 }
 
+interface InternalJobProgress {
+  percent: number;
+  stage: JobProgressStage;
+  message: string;
+  completed_steps: number;
+  total_steps: number;
+  startedAtMs: number;
+}
+
+function toJobProgress(entry: InternalJobProgress): JobProgress {
+  return {
+    percent: entry.percent,
+    stage: entry.stage,
+    message: entry.message,
+    completed_steps: entry.completed_steps,
+    total_steps: entry.total_steps,
+    elapsed_seconds: Math.max(0, Math.floor((Date.now() - entry.startedAtMs) / 1000)),
+  };
+}
+
+function computeDocGenPercent(completed: number, total: number): number {
+  if (total <= 0) return 85;
+  return Math.min(85, Math.max(25, 25 + Math.round((completed / total) * 60)));
+}
+
 /**
  * Giao diện chuẩn (Interface) cho hàng đợi xử lý tác vụ chạy ngầm.
  * Controller chỉ phụ thuộc vào interface này (Dependency Inversion) để dễ dàng
@@ -167,6 +194,8 @@ export interface JobQueue {
   getPendingCount?(): number;
   /** Kiểm tra job_id hiện có thực sự đang chạy hoặc đang chờ trong hàng đợi RAM của tiến trình này không. */
   hasJob?(jobId: string): boolean;
+  /** Đọc tiến độ trực tiếp từ RAM (0 query DB) khi job đang chạy; trả `null` nếu job đã xong hoặc không có trong RAM. */
+  getProgress?(jobId: string): JobProgress | null;
   /** Trả về độ mịn mặc định của worker (`module` | `node`) để controller đồng bộ cache & policy. */
   getDefaultGranularity?(): DocGranularity;
 }
@@ -187,6 +216,7 @@ export class MockJobQueue implements JobQueue {
   private readonly delayMs: number;
   private readonly sampleFilePath: string;
   private readonly activeJobIds = new Set<string>();
+  private readonly progressByJobId = new Map<string, InternalJobProgress>();
 
   constructor(
     private readonly jobStore: JobStore,
@@ -202,6 +232,11 @@ export class MockJobQueue implements JobQueue {
     return this.activeJobIds.has(jobId);
   }
 
+  getProgress(jobId: string): JobProgress | null {
+    const entry = this.progressByJobId.get(jobId);
+    return entry ? toJobProgress(entry) : null;
+  }
+
   /**
    * Lên lịch chạy ngầm sau khoảng delayMs để mô phỏng trạng thái "processing" -> "done".
    * Gọi timer.unref() để bộ đếm giờ không giữ tiến trình test bị treo nếu test kết thúc sớm.
@@ -209,10 +244,19 @@ export class MockJobQueue implements JobQueue {
   enqueue(jobId: string, payload: AnalyzeRequest): void {
     const startedAt = Date.now();
     this.activeJobIds.add(jobId);
+    this.progressByJobId.set(jobId, {
+      percent: 10,
+      stage: "queued",
+      message: "Đang xử lý tác vụ giả lập",
+      completed_steps: 0,
+      total_steps: 1,
+      startedAtMs: startedAt,
+    });
 
     const timer = setTimeout(() => {
       void this.processMockJob(jobId, payload, startedAt).finally(() => {
         this.activeJobIds.delete(jobId);
+        this.progressByJobId.delete(jobId);
       });
     }, this.delayMs);
 
@@ -280,6 +324,7 @@ export class MockJobQueue implements JobQueue {
         },
         error: null,
       });
+      this.progressByJobId.delete(jobId);
 
       logger.info("Job completed successfully", { job_id: jobId, result_path: resultPath });
     } catch (err) {
@@ -300,6 +345,8 @@ export class MockJobQueue implements JobQueue {
           job_id: jobId,
           reason: updateErr instanceof Error ? updateErr.message : String(updateErr),
         });
+      } finally {
+        this.progressByJobId.delete(jobId);
       }
     }
   }
@@ -948,6 +995,8 @@ export class TreeSitterJobQueue implements JobQueue {
   private activeJobs = 0;
   /** Tập mã job_id đang thực thi thực sự trong tiến trình hiện tại (dùng phát hiện job mồ côi sau restart). */
   private readonly activeJobIds = new Set<string>();
+  /** Bản đồ tiến độ trực tiếp trong RAM cho các job đang chờ/chạy (phục vụ GET fast-path 0 query DB). */
+  private readonly progressByJobId = new Map<string, InternalJobProgress>();
 
   constructor(
     private readonly jobStore: JobStore,
@@ -1017,6 +1066,31 @@ export class TreeSitterJobQueue implements JobQueue {
     );
   }
 
+  /** Trả tiến độ trực tiếp từ RAM (0 query Supabase) cho job đang chờ/chạy; trả `null` khi job đã xong hoặc không có trong RAM. */
+  getProgress(jobId: string): JobProgress | null {
+    const entry = this.progressByJobId.get(jobId);
+    return entry ? toJobProgress(entry) : null;
+  }
+
+  private setProgress(
+    jobId: string,
+    startedAtMs: number,
+    stage: JobProgressStage,
+    percent: number,
+    message: string,
+    completedSteps: number = 0,
+    totalSteps: number = 0
+  ): void {
+    this.progressByJobId.set(jobId, {
+      percent,
+      stage,
+      message,
+      completed_steps: completedSteps,
+      total_steps: totalSteps,
+      startedAtMs,
+    });
+  }
+
   /** Trả về độ mịn tài liệu mặc định của hàng đợi (`module` hoặc `node`). */
   getDefaultGranularity(): DocGranularity {
     return this.docGranularity;
@@ -1036,6 +1110,7 @@ export class TreeSitterJobQueue implements JobQueue {
       throw new QueueOverloadedError(this.maxQueueSize);
     }
     const startedAt = Date.now();
+    this.setProgress(jobId, startedAt, "queued", 2, "Đang chờ trong hàng đợi phân tích");
     this.pendingQueue.push({ jobId, payload, startedAt });
     setImmediate(() => {
       this.drainQueue();
@@ -1055,6 +1130,7 @@ export class TreeSitterJobQueue implements JobQueue {
       this.activeJobIds.add(next.jobId);
       void this.processRealJob(next.jobId, next.payload, next.startedAt).finally(() => {
         this.activeJobIds.delete(next.jobId);
+        this.progressByJobId.delete(next.jobId);
         this.activeJobs = Math.max(0, this.activeJobs - 1);
         this.drainQueue();
       });
@@ -1097,6 +1173,7 @@ export class TreeSitterJobQueue implements JobQueue {
         payload.granularity ?? this.docGranularity;
 
       // === CHẶNG 1: Clone nông (shallow clone) GitHub repository ===
+      this.setProgress(jobId, startedAt, "cloning", 8, "Đang tải mã nguồn từ GitHub");
       logger.info("Cloning repository for Tree-sitter + AI Harness analysis", {
         job_id: jobId,
         repo_url: payload.repo_url,
@@ -1115,6 +1192,7 @@ export class TreeSitterJobQueue implements JobQueue {
       // === CHẶNG 2: Quét & phân tích AST bằng Tree-sitter ===
       // - codeMap: đã lọc theo payload.changed_files (nếu client chỉ định file cần phân tích)
       // - fullCodeMap: bản đồ toàn bộ repo giúp AI vẫn tra cứu được hàm nằm ở file khác qua Tool Calling
+      this.setProgress(jobId, startedAt, "parsing", 18, "Đang phân tích AST và đồ thị gọi hàm");
       const { projectInfo, parsedFiles, codeMap, fullCodeMap } =
         await analyzeRepositoryToCodeMap(cloned.repoDir, payload.changed_files);
 
@@ -1196,6 +1274,18 @@ export class TreeSitterJobQueue implements JobQueue {
           }
         }
 
+        if (targetCodeMapForNodes.length === 0) {
+          this.setProgress(
+            jobId,
+            startedAt,
+            "generating_docs",
+            85,
+            "Tái sử dụng 100% tài liệu không thay đổi",
+            reusedDocs.length,
+            reusedDocs.length
+          );
+        }
+
         const nodeRes =
           targetCodeMapForNodes.length > 0
             ? await generateNodeDocsInBatches({
@@ -1209,6 +1299,17 @@ export class TreeSitterJobQueue implements JobQueue {
                 enableTools: enableNodeTools,
                 maxRetries: 2,
                 ...(initialSummaryCache ? { initialSummaryCache } : {}),
+                onProgress: ({ completedBatches, totalBatches }) => {
+                  this.setProgress(
+                    jobId,
+                    startedAt,
+                    "generating_docs",
+                    computeDocGenPercent(completedBatches, totalBatches),
+                    `Đang sinh tài liệu AI (${completedBatches}/${totalBatches} lô)`,
+                    completedBatches,
+                    totalBatches
+                  );
+                },
               })
             : {
                 documents: [],
@@ -1283,6 +1384,17 @@ export class TreeSitterJobQueue implements JobQueue {
 
         const generatedModuleEntries: Array<{ group: ModuleGroup; doc: DocItem }> = [];
         hadGenerationCalls = moduleGroups.length > 0;
+        if (moduleGroups.length > 0) {
+          this.setProgress(
+            jobId,
+            startedAt,
+            "generating_docs",
+            25,
+            `Đang sinh tài liệu AI (0/${moduleGroups.length} module)`,
+            0,
+            moduleGroups.length
+          );
+        }
 
         for (let i = 0; i < moduleGroups.length; i++) {
           const group = moduleGroups[i];
@@ -1338,6 +1450,15 @@ export class TreeSitterJobQueue implements JobQueue {
           totalToolCalls += genResult.toolCallsCount;
           totalAttemptsUsed += genResult.attemptsUsed;
           generatedModuleEntries.push({ group, doc: genResult.document });
+          this.setProgress(
+            jobId,
+            startedAt,
+            "generating_docs",
+            computeDocGenPercent(i + 1, moduleGroups.length),
+            `Đang sinh tài liệu AI (${i + 1}/${moduleGroups.length} module)`,
+            i + 1,
+            moduleGroups.length
+          );
         }
 
         // Gộp Map-Reduce các phần cùng module thành 1 DocItem duy nhất
@@ -1348,6 +1469,13 @@ export class TreeSitterJobQueue implements JobQueue {
 
       // === CHẶNG 5: Tổng hợp trang kiến trúc tổng quan `overview.md` bằng Bottom-Up LLM (KAN-6) ===
       // Tự động fallback về bản tĩnh nếu LLM gặp lỗi 429/503 hoặc hết quota để không làm hỏng job.
+      this.setProgress(
+        jobId,
+        startedAt,
+        "generating_overview",
+        88,
+        "Đang tổng hợp tài liệu kiến trúc tổng quan"
+      );
       if (isRealLlm && hadGenerationCalls && this.interDocDelayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, this.interDocDelayMs));
       }
@@ -1402,6 +1530,7 @@ export class TreeSitterJobQueue implements JobQueue {
           : [...contentDocs, overviewDoc];
 
       // === CHẶNG 6: Lưu trữ kép (Dual-Write: đĩa cứng Local + metrics.json + Backup Supabase) ===
+      this.setProgress(jobId, startedAt, "saving", 96, "Đang lưu kết quả tài liệu");
       const resultPayload: LocalJobResult = {
         job_id: jobId,
         status: "done",
@@ -1477,6 +1606,9 @@ export class TreeSitterJobQueue implements JobQueue {
         metadata,
         error: null,
       });
+      // Xóa ngay progress trong RAM sau khi đã ghi `done` (trước khi chạy fs.rm dọn cloneDir)
+      // để lần GET kế tiếp nhận kết quả `done` lập tức mà không phải chờ dọn đĩa.
+      this.progressByJobId.delete(jobId);
 
       logger.info("Tree-sitter + AI Harness job completed successfully", {
         job_id: jobId,
@@ -1511,6 +1643,8 @@ export class TreeSitterJobQueue implements JobQueue {
           job_id: jobId,
           reason: updateErr instanceof Error ? updateErr.message : String(updateErr),
         });
+      } finally {
+        this.progressByJobId.delete(jobId);
       }
     } finally {
       // === CHẶNG 7b: Luôn dọn sạch thư mục repo đã clone (trừ khi bật keepClonedRepo = true) ===

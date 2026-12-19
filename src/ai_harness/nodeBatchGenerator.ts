@@ -62,6 +62,13 @@ export interface NodeDocCheckRecord {
   hasDiagram?: boolean;
 }
 
+export interface NodeBatchProgressUpdate {
+  completedBatches: number;
+  totalBatches: number;
+  currentWave: number;
+  totalWaves: number;
+}
+
 export interface NodeBatchGenerationParams {
   llm: LLMClient;
   codeMap: CodeMapNode[];
@@ -81,6 +88,8 @@ export interface NodeBatchGenerationParams {
   batchConcurrency?: number;
   /** Bản đồ summary có sẵn của các node không thay đổi (từ Auto-Incremental Doc Reuse) để nuôi Graph-Lookup */
   initialSummaryCache?: Map<string, string>;
+  /** Callback báo tiến độ theo thời gian thực ngay sau khi lập kế hoạch và sau mỗi lượt slice hoàn thành */
+  onProgress?: (update: NodeBatchProgressUpdate) => void;
   systemPrompt?: string;
 }
 
@@ -824,6 +833,13 @@ export async function generateNodeDocsInBatches(
   const waves = groupBatchesIntoTopologicalWaves(batches);
   let effectiveConcurrency = resolveBatchConcurrency(params.batchConcurrency);
 
+  params.onProgress?.({
+    completedBatches: 0,
+    totalBatches: batches.length,
+    currentWave: waves.length > 0 ? 1 : 0,
+    totalWaves: waves.length,
+  });
+
   let totalTokens = 0;
   let toolCallsCount = 0;
   let attemptsUsed = 0;
@@ -1303,6 +1319,7 @@ export async function generateNodeDocsInBatches(
 
   // Thực thi từng Làn sóng Tô-pô (Wave-level Concurrency): các lô trong cùng làn sóng không phụ thuộc nhau -> chạy song song an toàn
   let dispatchedCount = 0;
+  let completedBatches = 0;
   let sliceCount = 0;
 
   for (let wIdx = 0; wIdx < waves.length; wIdx++) {
@@ -1343,6 +1360,14 @@ export async function generateNodeDocsInBatches(
           sliceHitQuotaError = true;
         }
       }
+
+      completedBatches += slice.length;
+      params.onProgress?.({
+        completedBatches,
+        totalBatches: batches.length,
+        currentWave: wIdx + 1,
+        totalWaves: waves.length,
+      });
 
       // Adaptive Throttling: nếu gặp lỗi 429 khi đang chạy song song -> tự hạ về tuần tự (1) cho các làn sóng còn lại
       if (sliceHitQuotaError && effectiveConcurrency > 1) {

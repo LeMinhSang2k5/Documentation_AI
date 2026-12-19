@@ -64,6 +64,7 @@ export {
   SHORT_TIER_NODE_BATCH_PROMPT,
   type NodeBatchGenerationParams,
   type NodeBatchGenerationResult,
+  type NodeBatchProgressUpdate,
   type NodeBatchTier,
   type NodeDocCheckRecord,
   type PlanNodeBatchesOptions,

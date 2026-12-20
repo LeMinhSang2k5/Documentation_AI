@@ -32,6 +32,14 @@ export function createApp(
 
   // Endpoint kiểm tra sức khỏe dịch vụ cho Docker HEALTHCHECK / Render / Railway / VPS (không cần X-API-Key)
   app.get("/health", (_req, res) => {
+    if (jobQueue.isShuttingDown?.()) {
+      res.status(503).json({
+        status: "shutting_down",
+        service: "code-documentation-generator",
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
     res.status(200).json({
       status: "ok",
       service: "code-documentation-generator",
@@ -85,6 +93,145 @@ export function createApp(
   return app;
 }
 
+export interface CloseableHttpServer {
+  close(callback: (err?: Error) => void): unknown;
+  closeIdleConnections?(): void;
+  closeAllConnections?(): void;
+}
+
+export interface SignalTarget {
+  on(event: string, listener: (...args: unknown[]) => void): unknown;
+  off?(event: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
+}
+
+export interface GracefulShutdownOptions {
+  server: CloseableHttpServer;
+  jobQueue: JobQueue;
+  timeoutMs?: number;
+  signals?: NodeJS.Signals[];
+  processRef?: SignalTarget;
+  onExit?: (exitCode: number) => void;
+}
+
+export interface GracefulShutdownHandle {
+  shutdown: (signal?: string) => Promise<void>;
+  dispose: () => void;
+}
+
+/**
+ * Đăng ký bộ xử lý Graceful Shutdown cho SIGTERM / SIGINT (idempotent):
+ * 1. Gọi `jobQueue.shutdown()` ngay lập tức để khóa nhận job mới, hủy job chờ và chờ job đang chạy.
+ * 2. Đóng HTTP server (`server.close` + `closeIdleConnections`); nếu socket treo quá `timeoutMs` gọi `closeAllConnections`.
+ * 3. Gọi `onExit(0)` khi đóng sạch hoặc `onExit(1)` nếu có ngoại lệ.
+ */
+export function registerGracefulShutdown(
+  options: GracefulShutdownOptions
+): GracefulShutdownHandle {
+  const {
+    server,
+    jobQueue,
+    timeoutMs = 15_000,
+    signals = ["SIGTERM", "SIGINT"],
+    processRef = process,
+    onExit = (code: number) => process.exit(code),
+  } = options;
+
+  let inFlight: Promise<void> | null = null;
+  let exitCalled = false;
+
+  const safeExit = (code: number) => {
+    if (exitCalled) return;
+    exitCalled = true;
+    onExit(code);
+  };
+
+  const closeServerWithTimeout = (): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        logger.warn("HTTP server close timed out; forcing open connections closed", {
+          timeout_ms: timeoutMs,
+        });
+        server.closeAllConnections?.();
+        resolve();
+      }, timeoutMs);
+      timer.unref?.();
+
+      server.closeIdleConnections?.();
+      server.close((err?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (err) {
+          reject(err);
+          return;
+        }
+        resolve();
+      });
+    });
+
+  const shutdown = (signal: string = "SIGTERM"): Promise<void> => {
+    if (inFlight) {
+      return inFlight;
+    }
+
+    inFlight = (async () => {
+      logger.info("Graceful shutdown initiated", { signal, timeout_ms: timeoutMs });
+      try {
+        const queuePromise = jobQueue.shutdown
+          ? jobQueue.shutdown({ timeoutMs })
+          : Promise.resolve(undefined);
+        const serverPromise = closeServerWithTimeout();
+        const [, queueSummary] = await Promise.all([serverPromise, queuePromise]);
+        logger.info("Graceful shutdown completed", {
+          signal,
+          ...(queueSummary
+            ? {
+                aborted_queued_jobs: queueSummary.abortedQueuedJobIds.length,
+                completed_active_jobs: queueSummary.completedActiveJobIds.length,
+                timed_out_active_jobs: queueSummary.timedOutActiveJobIds.length,
+              }
+            : {}),
+        });
+        safeExit(0);
+      } catch (err) {
+        logger.error("Graceful shutdown encountered an error", {
+          signal,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+        safeExit(1);
+      }
+    })();
+
+    return inFlight;
+  };
+
+  const listeners = new Map<NodeJS.Signals, () => void>();
+  for (const sig of signals) {
+    const handler = () => {
+      void shutdown(sig);
+    };
+    listeners.set(sig, handler);
+    processRef.on(sig, handler);
+  }
+
+  const dispose = () => {
+    for (const [sig, handler] of listeners.entries()) {
+      if (processRef.off) {
+        processRef.off(sig, handler);
+      } else if (processRef.removeListener) {
+        processRef.removeListener(sig, handler);
+      }
+    }
+    listeners.clear();
+  };
+
+  return { shutdown, dispose };
+}
+
 function startServer(): void {
 
   // Đọc và kiểm tra tính hợp lệ của API_KEY và PORT từ process.env
@@ -114,7 +261,7 @@ function startServer(): void {
     });
   });
 
-  app.listen(port, () => {
+  const server = app.listen(port, () => {
     const swaggerEnabled = isSwaggerEnabled();
     logger.info("Code Documentation Generator HTTP API started", {
       port,
@@ -122,6 +269,8 @@ function startServer(): void {
       ...(swaggerEnabled ? { swagger_ui_url: `http://localhost:${port}/docs` } : {}),
     });
   });
+
+  registerGracefulShutdown({ server, jobQueue });
 }
 
 

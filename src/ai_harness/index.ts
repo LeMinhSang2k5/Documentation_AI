@@ -58,6 +58,7 @@ export {
 export {
   buildFeatureRollupDocs,
   buildNodeDocPath,
+  buildUniqueNodeDocPaths,
   generateNodeDocsInBatches,
   groupBatchesIntoTopologicalWaves,
   planTopologicalNodeBatches,

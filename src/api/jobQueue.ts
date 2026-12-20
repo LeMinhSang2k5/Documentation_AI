@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   buildFeatureRollupDocs,
   DEFAULT_STRUCTURED_JSON_PROMPT,
@@ -155,6 +156,22 @@ export class QueueOverloadedError extends Error {
   }
 }
 
+/**
+ * Lỗi ném ra khi nhận yêu cầu enqueue mới trong lúc server đang thực hiện Graceful Shutdown.
+ */
+export class QueueShuttingDownError extends Error {
+  constructor() {
+    super("Analysis job queue is shutting down and no longer accepts new jobs");
+    this.name = "QueueShuttingDownError";
+  }
+}
+
+export interface JobQueueShutdownResult {
+  abortedQueuedJobIds: string[];
+  completedActiveJobIds: string[];
+  timedOutActiveJobIds: string[];
+}
+
 interface InternalJobProgress {
   percent: number;
   stage: JobProgressStage;
@@ -198,6 +215,10 @@ export interface JobQueue {
   getProgress?(jobId: string): JobProgress | null;
   /** Trả về độ mịn mặc định của worker (`module` | `node`) để controller đồng bộ cache & policy. */
   getDefaultGranularity?(): DocGranularity;
+  /** Cho biết hàng đợi đang trong trạng thái Graceful Shutdown (từ chối nhận job mới). */
+  isShuttingDown?(): boolean;
+  /** Dừng nhận job mới, hủy job đang chờ và chờ job đang chạy kết thúc trong giới hạn `timeoutMs`. */
+  shutdown?(options?: { timeoutMs?: number }): Promise<JobQueueShutdownResult>;
 }
 
 /** Cấu hình tùy chọn cho hàng đợi giả lập MockJobQueue. */
@@ -942,20 +963,22 @@ function buildOverviewDocument(params: {
   };
 }
 
+const JOB_QUEUE_CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
+
 /**
  * Tải System Prompt phiên bản v3 (hướng dẫn AI sử dụng 3 Tools & xuất specs chi tiết).
+ * Ưu tiên đường dẫn tương đối theo `import.meta.url` để chạy đúng cả trên bản biên dịch `dist/`.
  * Nếu file prompt chưa có trên đĩa sẽ tự fallback về hằng số DEFAULT_STRUCTURED_JSON_PROMPT.
  */
 async function loadSystemPromptV3(): Promise<string> {
-  const promptPath = path.resolve(
-    process.cwd(),
-    "src",
-    "ai_harness",
-    "prompts",
-    "system_prompt_v3.txt"
-  );
-  if (await fileExists(promptPath)) {
-    return fs.readFile(promptPath, "utf-8");
+  const candidates = [
+    path.resolve(JOB_QUEUE_CURRENT_DIR, "..", "ai_harness", "prompts", "system_prompt_v3.txt"),
+    path.resolve(process.cwd(), "src", "ai_harness", "prompts", "system_prompt_v3.txt"),
+  ];
+  for (const promptPath of candidates) {
+    if (await fileExists(promptPath)) {
+      return fs.readFile(promptPath, "utf-8");
+    }
   }
   return DEFAULT_STRUCTURED_JSON_PROMPT;
 }
@@ -995,8 +1018,14 @@ export class TreeSitterJobQueue implements JobQueue {
   private activeJobs = 0;
   /** Tập mã job_id đang thực thi thực sự trong tiến trình hiện tại (dùng phát hiện job mồ côi sau restart). */
   private readonly activeJobIds = new Set<string>();
+  /** Bản đồ Promise của các job đang thực thi để chờ hoàn tất khi Graceful Shutdown. */
+  private readonly activeJobPromises = new Map<string, Promise<void>>();
+  /** Tập job đã bị cưỡng chế đánh dấu failed do shutdown timeout (ngăn worker trễ ghi đè về done). */
+  private readonly forceAbortedJobIds = new Set<string>();
   /** Bản đồ tiến độ trực tiếp trong RAM cho các job đang chờ/chạy (phục vụ GET fast-path 0 query DB). */
   private readonly progressByJobId = new Map<string, InternalJobProgress>();
+  private shuttingDown = false;
+  private shutdownPromise: Promise<JobQueueShutdownResult> | null = null;
 
   constructor(
     private readonly jobStore: JobStore,
@@ -1096,11 +1125,118 @@ export class TreeSitterJobQueue implements JobQueue {
     return this.docGranularity;
   }
 
+  /** Cho biết hàng đợi đang thực hiện Graceful Shutdown hay không. */
+  isShuttingDown(): boolean {
+    return this.shuttingDown;
+  }
+
+  /**
+   * Thực hiện Graceful Shutdown idempotent:
+   * 1. Ngừng nhận job mới (`shuttingDown = true`).
+   * 2. Hủy ngay mọi job còn nằm trong `pendingQueue` và đánh dấu `failed` (`SERVER_SHUTDOWN`).
+   * 3. Chờ các job đang thực thi hoàn tất tối đa `timeoutMs`.
+   * 4. Cưỡng chế đánh dấu `failed` (`SERVER_SHUTDOWN`) và dọn `cloneDir` cho các job vẫn treo quá hạn.
+   */
+  shutdown(options: { timeoutMs?: number } = {}): Promise<JobQueueShutdownResult> {
+    if (this.shutdownPromise) {
+      return this.shutdownPromise;
+    }
+    this.shuttingDown = true;
+    const timeoutMs =
+      options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs >= 0
+        ? options.timeoutMs
+        : 15_000;
+
+    this.shutdownPromise = this.performShutdown(timeoutMs);
+    return this.shutdownPromise;
+  }
+
+  private async performShutdown(timeoutMs: number): Promise<JobQueueShutdownResult> {
+    const queuedItems = this.pendingQueue.splice(0, this.pendingQueue.length);
+    const activeSnapshotIds = Array.from(this.activeJobIds);
+    const activePromises = Array.from(this.activeJobPromises.values());
+    const abortedQueuedJobIds: string[] = [];
+
+    for (const item of queuedItems) {
+      abortedQueuedJobIds.push(item.jobId);
+      this.progressByJobId.delete(item.jobId);
+      await this.jobStore
+        .update(item.jobId, {
+          status: "failed",
+          error: {
+            code: "SERVER_SHUTDOWN",
+            message: "Server shut down before queued analysis job started.",
+          },
+        })
+        .catch((err) => {
+          logger.error("Failed to mark queued job failed during shutdown", {
+            job_id: item.jobId,
+            reason: err instanceof Error ? err.message : String(err),
+          });
+        });
+    }
+
+    if (activePromises.length > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), timeoutMs);
+        timer.unref?.();
+      });
+      await Promise.race([Promise.allSettled(activePromises).then(() => "done" as const), timeoutPromise]);
+      if (timer) clearTimeout(timer);
+    }
+
+    const timedOutActiveJobIds: string[] = [];
+    const completedActiveJobIds: string[] = [];
+
+    for (const jobId of activeSnapshotIds) {
+      if (this.activeJobIds.has(jobId)) {
+        timedOutActiveJobIds.push(jobId);
+        this.forceAbortedJobIds.add(jobId);
+        this.progressByJobId.delete(jobId);
+        await this.jobStore
+          .update(jobId, {
+            status: "failed",
+            error: {
+              code: "SERVER_SHUTDOWN",
+              message: "Server shut down while analysis job was still running.",
+            },
+          })
+          .catch((err) => {
+            logger.error("Failed to mark timed-out active job failed during shutdown", {
+              job_id: jobId,
+              reason: err instanceof Error ? err.message : String(err),
+            });
+          });
+
+        if (!this.keepClonedRepo) {
+          const cloneDir = path.join(this.reposBaseDir, jobId);
+          await fs.rm(cloneDir, { recursive: true, force: true }).catch(() => undefined);
+        }
+      } else {
+        completedActiveJobIds.push(jobId);
+      }
+    }
+
+    return {
+      abortedQueuedJobIds,
+      completedActiveJobIds,
+      timedOutActiveJobIds,
+    };
+  }
+
   /**
    * Đưa job vào cuối hàng đợi FIFO (`pendingQueue`) và kích hoạt `drainQueue()` qua `setImmediate()`.
-   * Đảm bảo Express trả ngay HTTP 202 Accepted mà không bị chặn; ném `QueueOverloadedError` nếu đầy hàng đợi.
+   * Đảm bảo Express trả ngay HTTP 202 Accepted mà không bị chặn; ném `QueueOverloadedError` nếu đầy hàng đợi
+   * hoặc `QueueShuttingDownError` nếu server đang tắt.
    */
   enqueue(jobId: string, payload: AnalyzeRequest): void {
+    if (this.shuttingDown) {
+      logger.warn("Rejecting job enqueue because server is shutting down", {
+        job_id: jobId,
+      });
+      throw new QueueShuttingDownError();
+    }
     if (this.isFull()) {
       logger.warn("Pending job queue limit reached, rejecting job enqueue", {
         job_id: jobId,
@@ -1123,17 +1259,22 @@ export class TreeSitterJobQueue implements JobQueue {
    * và gọi lại `drainQueue()` để kéo job kế tiếp vào chạy.
    */
   private drainQueue(): void {
-    while (this.activeJobs < this.maxConcurrency && this.pendingQueue.length > 0) {
+    while (!this.shuttingDown && this.activeJobs < this.maxConcurrency && this.pendingQueue.length > 0) {
       const next = this.pendingQueue.shift();
       if (!next) break;
       this.activeJobs += 1;
       this.activeJobIds.add(next.jobId);
-      void this.processRealJob(next.jobId, next.payload, next.startedAt).finally(() => {
+      const jobPromise = this.processRealJob(next.jobId, next.payload, next.startedAt).finally(() => {
+        this.activeJobPromises.delete(next.jobId);
         this.activeJobIds.delete(next.jobId);
         this.progressByJobId.delete(next.jobId);
+        this.forceAbortedJobIds.delete(next.jobId);
         this.activeJobs = Math.max(0, this.activeJobs - 1);
-        this.drainQueue();
+        if (!this.shuttingDown) {
+          this.drainQueue();
+        }
       });
+      this.activeJobPromises.set(next.jobId, jobPromise);
     }
   }
 
@@ -1206,6 +1347,7 @@ export class TreeSitterJobQueue implements JobQueue {
       let totalAttemptsUsed = 0;
       let fallbackDocsCount = 0;
       let droppedMermaidCount = 0;
+      let truncatedNodesCount = 0;
       let incrementalReuseBaseCommit: string | null = null;
       let reusedDocsCount = 0;
       let regeneratedNodesCount = 0;
@@ -1321,6 +1463,7 @@ export class TreeSitterJobQueue implements JobQueue {
                 attemptsUsed: 0,
                 fallbackDocsCount: 0,
                 droppedMermaidCount: 0,
+                truncatedNodesCount: 0,
                 checks: [],
               };
 
@@ -1332,6 +1475,7 @@ export class TreeSitterJobQueue implements JobQueue {
         totalAttemptsUsed += nodeRes.attemptsUsed;
         fallbackDocsCount += nodeRes.fallbackDocsCount;
         droppedMermaidCount += nodeRes.droppedMermaidCount;
+        truncatedNodesCount += nodeRes.truncatedNodesCount;
         hadGenerationCalls = nodeRes.batchesProcessed > 0;
 
         if (reusedDocs.length > 0) {
@@ -1565,6 +1709,7 @@ export class TreeSitterJobQueue implements JobQueue {
         doc_granularity: effectiveGranularity,
         fallback_docs_count: fallbackDocsCount,
         dropped_mermaid_count: droppedMermaidCount,
+        truncated_nodes_count: truncatedNodesCount,
         ...(incrementalReuseBaseCommit
           ? {
               incremental_reuse_base_commit: incrementalReuseBaseCommit,
@@ -1596,6 +1741,11 @@ export class TreeSitterJobQueue implements JobQueue {
         });
       }
 
+      // Nếu job đã bị cưỡng chế hủy do Graceful Shutdown timeout thì tuyệt đối không ghi đè về "done"
+      if (this.forceAbortedJobIds.has(jobId)) {
+        return;
+      }
+
       // 6c. Cập nhật bản ghi trên Supabase sang "done" kèm bản sao lưu jsonb & metadata
       await this.jobStore.update(jobId, {
         status: "done",
@@ -1622,6 +1772,11 @@ export class TreeSitterJobQueue implements JobQueue {
         result_path: resultPath,
       });
     } catch (err) {
+      // Nếu job đã bị cưỡng chế hủy do Graceful Shutdown timeout thì không ghi đè lỗi SERVER_SHUTDOWN
+      if (this.forceAbortedJobIds.has(jobId)) {
+        return;
+      }
+
       // === CHẶNG 7a: Bắt mọi lỗi trong quá trình chạy nền để không làm sập server Express ===
       const message =
         err instanceof Error ? err.message : "Unexpected Tree-sitter / AI Harness processing error";

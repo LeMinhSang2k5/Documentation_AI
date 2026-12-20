@@ -169,6 +169,33 @@ async function detectOtherFrameworks(
   }
 }
 
+export const IGNORED_PROJECT_DETECTION_DIRS: ReadonlySet<string> = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  "target",
+  "venv",
+  "__pycache__",
+  "coverage",
+  "vendor",
+  "examples",
+  "example",
+  "fixtures",
+  "fixture",
+  "test",
+  "tests",
+  "__tests__",
+  "__mocks__",
+  "samples",
+  "sample",
+  "demos",
+  "demo",
+  "docs",
+  "doc",
+  "experiments",
+  "scripts",
+]);
+
 export async function detectProjectInfo(
   repoRoot: string,
   scannedFiles: string[]
@@ -200,23 +227,17 @@ export async function detectProjectInfo(
 
   // Quét thư mục gốc và tối đa 2 cấp thư mục con để hỗ trợ cả monorepo lồng nhau
   // (VD: frontend/project/package.json, backend/api/requirements.txt)
-  const ignoredDirs = new Set([
-    "node_modules",
-    "dist",
-    "build",
-    "target",
-    "venv",
-    "__pycache__",
-    "coverage",
-    "vendor",
-  ]);
   const dirsToInspect: string[] = [resolvedRoot];
   const level1Dirs: string[] = [];
 
   try {
     const entries = await fs.readdir(resolvedRoot, { withFileTypes: true });
     for (const entry of entries) {
-      if (entry.isDirectory() && !entry.name.startsWith(".") && !ignoredDirs.has(entry.name)) {
+      if (
+        entry.isDirectory() &&
+        !entry.name.startsWith(".") &&
+        !IGNORED_PROJECT_DETECTION_DIRS.has(entry.name.toLowerCase())
+      ) {
         const subDir = path.join(resolvedRoot, entry.name);
         dirsToInspect.push(subDir);
         level1Dirs.push(subDir);
@@ -230,7 +251,11 @@ export async function detectProjectInfo(
     try {
       const subEntries = await fs.readdir(parentDir, { withFileTypes: true });
       for (const entry of subEntries) {
-        if (entry.isDirectory() && !entry.name.startsWith(".") && !ignoredDirs.has(entry.name)) {
+        if (
+          entry.isDirectory() &&
+          !entry.name.startsWith(".") &&
+          !IGNORED_PROJECT_DETECTION_DIRS.has(entry.name.toLowerCase())
+        ) {
           dirsToInspect.push(path.join(parentDir, entry.name));
         }
       }

@@ -4,9 +4,28 @@ import { logger } from "../utils/logger.js";
 import { normalizeRelativePath, resolveMaxSourceFileBytes } from "./astReader.js";
 import { isSupportedSourceFile } from "./core.js";
 
+/** Số file mã nguồn tối đa quét trong 1 repo để tránh DoS kiểu "nhiều file nhỏ" (mặc định 2000; 0 = không giới hạn). */
+export const DEFAULT_MAX_REPO_FILES = 2000;
+
 export interface ScanSourceOptions {
   /** Giới hạn kích thước tối đa (byte) cho mỗi file nguồn (mặc định: env MAX_SOURCE_FILE_BYTES hoặc 1 MB). */
   maxFileBytes?: number;
+  /** Giới hạn tổng số file mã nguồn quét trong 1 repo (mặc định: env MAX_REPO_FILES hoặc 2000; 0 = không giới hạn). */
+  maxFiles?: number;
+}
+
+export function resolveMaxRepoFiles(override?: number): number {
+  if (override !== undefined && Number.isInteger(override) && override >= 0) {
+    return override;
+  }
+  const raw = process.env.MAX_REPO_FILES?.trim();
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  return DEFAULT_MAX_REPO_FILES;
 }
 
 const IGNORED_DIRS = new Set([
@@ -72,11 +91,18 @@ export async function scanRepositoryFiles(
 ): Promise<string[]> {
   const resolvedRoot = path.resolve(repoRoot);
   const maxFileBytes = resolveMaxSourceFileBytes(options.maxFileBytes);
+  const maxFiles = resolveMaxRepoFiles(options.maxFiles);
   const results: string[] = [];
+  let limitReached = false;
 
   async function walk(currentDir: string): Promise<void> {
+    if (limitReached) return;
     const entries = await fs.readdir(currentDir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+
     for (const entry of entries) {
+      if (limitReached) return;
+
       if (entry.isDirectory()) {
         if (IGNORED_DIRS.has(entry.name)) continue;
         await walk(path.join(currentDir, entry.name));
@@ -101,6 +127,15 @@ export async function scanRepositoryFiles(
         }
       } catch {
         continue;
+      }
+
+      if (maxFiles > 0 && results.length >= maxFiles) {
+        limitReached = true;
+        logger.warn("Reached max scannable repository file limit; truncating scan", {
+          max_files: maxFiles,
+          repo_root: resolvedRoot,
+        });
+        return;
       }
 
       results.push(relPath);

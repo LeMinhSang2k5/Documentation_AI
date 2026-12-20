@@ -5,6 +5,8 @@ services:
       dockerfile: Dockerfile
     container_name: code-doc-generator-api
     restart: unless-stopped
+    # Chờ đủ 20s sau SIGTERM (> timeout 15s của registerGracefulShutdown) để tránh Docker SIGKILL ở giây thứ 10
+    stop_grace_period: 20s
     env_file:
       - .env
     environment:

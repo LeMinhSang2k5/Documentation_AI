@@ -1,0 +1,36 @@
+# Dependencies & build artifacts
+node_modules
+dist
+build
+coverage
+
+# Secrets & local env (tuyệt đối không đóng gói .env vào Docker image)
+.env
+.env.*
+!.env.example
+
+# Runtime data & local outputs
+data
+output
+review
+*.log
+
+# Git & editor / agent metadata
+.git
+.github
+.agents
+.agent
+.specify
+.vscode
+.idea
+.DS_Store
+
+# Non-runtime docs, tests & experiments
+docs
+doc
+experiments
+tests
+supabase
+README.md
+vitest.config.ts
+docker-compose.yml

@@ -7,6 +7,7 @@ import type { JobStore } from "../../../src/storage/jobStore.js";
 import type { JobPatch, JobRecord, NewJobRecord } from "../../../src/types/index.js";
 
 const mockCloneGithubRepository = vi.fn();
+const mockDiffChangedFilesBetweenCommits = vi.fn();
 
 vi.mock("../../../src/utils/gitClient.js", async () => {
   const actual = await vi.importActual<typeof import("../../../src/utils/gitClient.js")>(
@@ -15,6 +16,8 @@ vi.mock("../../../src/utils/gitClient.js", async () => {
   return {
     ...actual,
     cloneGithubRepository: (...args: unknown[]) => mockCloneGithubRepository(...args),
+    diffChangedFilesBetweenCommits: (...args: unknown[]) =>
+      mockDiffChangedFilesBetweenCommits(...args),
   };
 });
 
@@ -38,6 +41,20 @@ class InMemoryJobStore implements JobStore {
 
   async get(jobId: string): Promise<JobRecord | null> {
     return this.records.get(jobId) ?? null;
+  }
+
+  async findLatestDoneJob(repoUrl: string, docGranularity: "module" | "node"): Promise<JobRecord | null> {
+    const clean = repoUrl.replace(/\.git$/i, "");
+    const done = [...this.records.values()]
+      .filter(
+        (r) =>
+          r.status === "done" &&
+          r.repo_url.replace(/\.git$/i, "") === clean &&
+          (r.metadata?.doc_granularity ?? "module") === docGranularity &&
+          r.changed_files.length === 0
+      )
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return done[0] ?? null;
   }
 
   async update(jobId: string, patch: JobPatch): Promise<JobRecord> {
@@ -473,5 +490,124 @@ export function loginUser(email: string, pass: string) {
 
     releaseClone();
     await new Promise((r) => setTimeout(r, 40));
+  });
+
+  it("Auto-Incremental Doc Reuse: tự diff với job done trước ở chế độ node, tái sử dụng hàm không đổi và ghi metadata rõ ràng", async () => {
+    const prevDisableCache = process.env.DISABLE_JOB_CACHE;
+    const prevEnableReuse = process.env.ENABLE_AUTO_INCREMENTAL_REUSE;
+    delete process.env.DISABLE_JOB_CACHE;
+    delete process.env.ENABLE_AUTO_INCREMENTAL_REUSE;
+
+    try {
+      const baseSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const newSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+      const writeDemoRepo = async (destDir: string) => {
+        await fs.mkdir(path.join(destDir, "src"), { recursive: true });
+        await fs.writeFile(
+          path.join(destDir, "src", "keep.ts"),
+          "export function keepStable(x: number) { return x * 2; }\n",
+          "utf-8"
+        );
+        await fs.writeFile(
+          path.join(destDir, "src", "edit.ts"),
+          "export function editedFn(y: number) { return y + 1; }\n",
+          "utf-8"
+        );
+      };
+
+      // Chạy lần 1 (commit A) để tạo baseline job done trong store
+      mockCloneGithubRepository.mockImplementationOnce(async (_url: string, destDir: string) => {
+        await writeDemoRepo(destDir);
+        return { repoDir: destDir, branch: "main", commitSha: baseSha };
+      });
+      mockDiffChangedFilesBetweenCommits.mockResolvedValue(["src/edit.ts"]);
+
+      const queue = new TreeSitterJobQueue(store, fileStorage, {
+        reposBaseDir: reposDir,
+        llmProvider: "mock",
+        docGranularity: "node",
+        maxNodeBatches: 10,
+        interDocDelayMs: 0,
+      });
+
+      const job1 = "doc_job_inc_base_01";
+      await store.create({
+        job_id: job1,
+        repo_url: "https://github.com/example/demo-inc",
+        branch: "main",
+        commit_sha: null,
+        changed_files: [],
+        status: "processing",
+        result_path: null,
+        code_map: null,
+        documents: null,
+        metadata: { doc_granularity: "node" },
+        error: null,
+      });
+      queue.enqueue(job1, {
+        repo_url: "https://github.com/example/demo-inc",
+        branch: "main",
+        commit_sha: null,
+        changed_files: [],
+        granularity: "node",
+      });
+      // Ngay sau khi enqueue, tiến độ phải sẵn sàng trong RAM ở giai đoạn queued
+      const queuedProgress = queue.getProgress(job1);
+      expect(queuedProgress).toEqual(
+        expect.objectContaining({
+          stage: "queued",
+          percent: 2,
+          completed_steps: 0,
+          total_steps: 0,
+        })
+      );
+
+      const done1 = await waitForJobTerminal(store, job1);
+      expect(done1.status).toBe("done");
+      // Sau khi job hoàn tất, progress trong RAM phải được dọn sạch để GET trả về kết quả `done`
+      expect(queue.getProgress(job1)).toBeNull();
+
+      // Chạy lần 2 (commit B mới hơn, diff chỉ sửa src/edit.ts) -> tái sử dụng keepStable, chỉ sinh lại editedFn!
+      mockCloneGithubRepository.mockImplementationOnce(async (_url: string, destDir: string) => {
+        await writeDemoRepo(destDir);
+        return { repoDir: destDir, branch: "main", commitSha: newSha };
+      });
+
+      const job2 = "doc_job_inc_next_02";
+      await store.create({
+        job_id: job2,
+        repo_url: "https://github.com/example/demo-inc",
+        branch: "main",
+        commit_sha: null,
+        changed_files: [],
+        status: "processing",
+        result_path: null,
+        code_map: null,
+        documents: null,
+        metadata: { doc_granularity: "node" },
+        error: null,
+      });
+      queue.enqueue(job2, {
+        repo_url: "https://github.com/example/demo-inc",
+        branch: "main",
+        commit_sha: null,
+        changed_files: [],
+        granularity: "node",
+      });
+      const done2 = await waitForJobTerminal(store, job2);
+
+      expect(done2.status).toBe("done");
+      expect(done2.metadata?.incremental_reuse_base_commit).toBe(baseSha);
+      expect(done2.metadata?.reused_docs_count).toBe(1);
+      expect(done2.metadata?.regenerated_nodes_count).toBe(1);
+      // Output cuối vẫn giữ đủ 100% tài liệu toàn repo (1 overview + 2 hàm)
+      expect((done2.documents ?? []).length).toBe(3);
+    } finally {
+      if (prevDisableCache === undefined) delete process.env.DISABLE_JOB_CACHE;
+      else process.env.DISABLE_JOB_CACHE = prevDisableCache;
+      if (prevEnableReuse === undefined) delete process.env.ENABLE_AUTO_INCREMENTAL_REUSE;
+      else process.env.ENABLE_AUTO_INCREMENTAL_REUSE = prevEnableReuse;
+    }
   });
 });

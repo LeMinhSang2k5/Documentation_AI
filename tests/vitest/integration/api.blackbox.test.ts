@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueueOverloadedError, type JobQueue } from "../../../src/api/jobQueue.js";
 import { createApp } from "../../../src/index.js";
 import { LocalFileStorage } from "../../../src/storage/fileStorage.js";
-import { SupabaseJobStore } from "../../../src/storage/jobStore.js";
+import { SupabaseJobStore, type JobStore } from "../../../src/storage/jobStore.js";
 import type { AnalyzeRequest, JobRecord, LocalJobResult } from "../../../src/types/index.js";
 
 function createInMemorySupabaseMock(): {
@@ -596,5 +596,273 @@ describe("HTTP API Blackbox, Security & Dual Storage (TC-API-01..08, TC-SEC-01..
     );
     expect(raceRecord?.status).toBe("failed");
     expect(raceRecord?.error?.code).toBe("QUEUE_OVERLOADED");
+  });
+
+  it("GET /health trả 200 công khai và Swagger UI (/docs, /openapi.json) chỉ bật ở môi trường dev", async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevSwagger = process.env.ENABLE_SWAGGER_DOCS;
+
+    try {
+      // 1. Môi trường dev -> /health công khai + /docs & /openapi.json hoạt động
+      process.env.NODE_ENV = "development";
+      delete process.env.ENABLE_SWAGGER_DOCS;
+      const devApp = createApp(jobStore, queue);
+
+      const healthRes = await request(devApp).get("/health");
+      expect(healthRes.status).toBe(200);
+      expect(healthRes.body.status).toBe("ok");
+
+      const specRes = await request(devApp).get("/openapi.json");
+      expect(specRes.status).toBe(200);
+      expect(specRes.body.openapi).toBe("3.0.3");
+      expect(specRes.body.components?.schemas?.JobProgress).toBeDefined();
+
+      const docsRes = await request(devApp).get("/docs");
+      expect(docsRes.status).toBe(200);
+      expect(docsRes.text).toContain("SwaggerUIBundle");
+
+      const swaggerRedirect = await request(devApp).get("/swagger-ui");
+      expect(swaggerRedirect.status).toBe(302);
+      expect(swaggerRedirect.headers.location).toBe("/docs");
+
+      // 2. Môi trường production -> /health vẫn 200 nhưng /docs & /openapi.json bị ẩn (404)
+      process.env.NODE_ENV = "production";
+      delete process.env.ENABLE_SWAGGER_DOCS;
+      const prodApp = createApp(jobStore, queue);
+
+      const prodHealth = await request(prodApp).get("/health");
+      expect(prodHealth.status).toBe(200);
+
+      const prodDocs = await request(prodApp).get("/docs");
+      expect(prodDocs.status).toBe(404);
+      const prodSpec = await request(prodApp).get("/openapi.json");
+      expect(prodSpec.status).toBe(404);
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevSwagger === undefined) delete process.env.ENABLE_SWAGGER_DOCS;
+      else process.env.ENABLE_SWAGGER_DOCS = prevSwagger;
+    }
+  });
+
+  it("GET /jobs/:job_id đọc progress trực tiếp từ RAM fast-path (0 query jobStore.get khi đang chạy)", async () => {
+    let storeGetCalls = 0;
+    const trackedStore: JobStore = {
+      async create(job) {
+        return jobStore.create(job);
+      },
+      async get(jobId) {
+        storeGetCalls += 1;
+        return jobStore.get(jobId);
+      },
+      async update(jobId, patch) {
+        return jobStore.update(jobId, patch);
+      },
+    };
+
+    let activeProgress: {
+      percent: number;
+      stage: "generating_docs";
+      message: string;
+      completed_steps: number;
+      total_steps: number;
+      elapsed_seconds: number;
+    } | null = {
+      percent: 61,
+      stage: "generating_docs",
+      message: "Đang sinh tài liệu AI (12/20 lô)",
+      completed_steps: 12,
+      total_steps: 20,
+      elapsed_seconds: 42,
+    };
+
+    const fastQueue: JobQueue = {
+      enqueue: () => undefined,
+      getProgress: (id) => (id === "doc_job_live_ram_01" ? activeProgress : null),
+    };
+
+    const fastApp = createApp(trackedStore, fastQueue);
+
+    // 1. Khi job đang chạy trong RAM -> trả thẳng 200 kèm progress mà KHÔNG gọi jobStore.get() lần nào
+    const poll1 = await request(fastApp)
+      .get("/api/v1/docs/jobs/doc_job_live_ram_01")
+      .set("X-API-Key", VALID_API_KEY);
+    const poll2 = await request(fastApp)
+      .get("/api/v1/docs/jobs/doc_job_live_ram_01")
+      .set("X-API-Key", VALID_API_KEY);
+
+    expect(poll1.status).toBe(200);
+    expect(poll1.body).toEqual({
+      job_id: "doc_job_live_ram_01",
+      status: "processing",
+      progress: activeProgress,
+    });
+    expect(poll2.status).toBe(200);
+    expect(storeGetCalls).toBe(0);
+
+    // 2. Khi job kết thúc (RAM xóa progress -> trả null) -> rơi về đọc jobStore.get() bình thường
+    activeProgress = null;
+    const afterDone = await request(fastApp)
+      .get("/api/v1/docs/jobs/doc_job_live_ram_01")
+      .set("X-API-Key", VALID_API_KEY);
+    expect(afterDone.status).toBe(404);
+    expect(storeGetCalls).toBe(1);
+  });
+
+  it("Tối ưu băng thông & bảo vệ spam: ETag 304 cho job done, tách rate limit POST/GET và tránh select(*) kéo JSONB từ Supabase", async () => {
+    const prevAnalyzeMax = process.env.ANALYZE_RATE_LIMIT_MAX;
+    const prevApiMax = process.env.API_RATE_LIMIT_MAX;
+    const prevWin = process.env.API_RATE_LIMIT_WINDOW_MS;
+
+    try {
+      // 1. ETag & 304 Not Modified cho job done (0 byte body khi If-None-Match khớp)
+      const doneJobId = "doc_job_etag_304_01";
+      const resultPath = await fileStorage.saveJobResult(doneJobId, {
+        job_id: doneJobId,
+        status: "done",
+        commit_sha: "abc1234567890",
+        code_map: [
+          {
+            node_id: "fn_demo",
+            name: "demo",
+            file_path: "src/demo.ts",
+            start_line: 1,
+            end_line: 3,
+            calls: [],
+          },
+        ],
+        documents: [
+          {
+            doc_id: "doc_overview",
+            title: "Overview",
+            path: "overview.md",
+            markdown: "# Demo",
+            mermaid_diagram: null,
+            source_node_ids: ["fn_demo"],
+          },
+        ],
+      });
+
+      const selectColsHistory: string[] = [];
+      const rawRow: JobRecord = {
+        job_id: doneJobId,
+        repo_url: "https://github.com/example/etag-repo",
+        branch: "main",
+        commit_sha: "abc1234567890",
+        changed_files: [],
+        status: "done",
+        result_path: resultPath,
+        code_map: [
+          {
+            node_id: "fn_demo",
+            name: "demo",
+            file_path: "src/demo.ts",
+            start_line: 1,
+            end_line: 3,
+            calls: [],
+          },
+        ],
+        documents: [
+          {
+            doc_id: "doc_overview",
+            title: "Overview",
+            path: "overview.md",
+            markdown: "# Demo",
+            mermaid_diagram: null,
+            source_node_ids: ["fn_demo"],
+          },
+        ],
+        metadata: { doc_granularity: "module" },
+        error: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+
+      const spyClient = {
+        from() {
+          return {
+            select(cols: string) {
+              selectColsHistory.push(cols);
+              return {
+                eq() {
+                  return {
+                    async maybeSingle() {
+                      if (cols === "code_map, documents") {
+                        return {
+                          data: { code_map: rawRow.code_map, documents: rawRow.documents },
+                          error: null,
+                        };
+                      }
+                      const { code_map: _c, documents: _d, ...lightweight } = rawRow;
+                      return { data: lightweight, error: null };
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+      } as unknown as SupabaseClient;
+
+      const spyStore = new SupabaseJobStore(spyClient, fileStorage);
+      const etagApp = createApp(spyStore, queue);
+
+      // Lần đọc 1: file local tồn tại -> CHỈ query cột nhẹ từ Supabase (không kéo code_map/documents)
+      const firstGet = await request(etagApp)
+        .get(`/api/v1/docs/jobs/${doneJobId}`)
+        .set("X-API-Key", VALID_API_KEY);
+      expect(firstGet.status).toBe(200);
+      expect(firstGet.body.status).toBe("done");
+      expect(firstGet.body.documents.length).toBe(1);
+      expect(firstGet.headers.etag).toBe(`W/"${doneJobId}-abc1234567890"`);
+      expect(selectColsHistory).toHaveLength(1);
+      expect(selectColsHistory[0]).not.toContain("code_map");
+      expect(selectColsHistory[0]).not.toContain("documents");
+
+      // Lần đọc 2 gửi If-None-Match khớp ETag -> trả 304 Not Modified (body rỗng 0 byte)
+      const cachedGet = await request(etagApp)
+        .get(`/api/v1/docs/jobs/${doneJobId}`)
+        .set("X-API-Key", VALID_API_KEY)
+        .set("If-None-Match", firstGet.headers.etag as string);
+      expect(cachedGet.status).toBe(304);
+      expect(cachedGet.text).toBe("");
+
+      // Xóa file local -> lúc này jobStore.get() mới truy vấn fallback `code_map, documents` từ Supabase
+      await fs.rm(path.resolve(tmpRoot, resultPath), { force: true });
+      const recovered = await spyStore.get(doneJobId);
+      expect(recovered?.documents?.length).toBe(1);
+      expect(selectColsHistory[selectColsHistory.length - 1]).toBe("code_map, documents");
+
+      // 2. Tách Rate Limit riêng: POST /analyze giới hạn chặt (1/min), không chặn GET /jobs/:job_id (10/min)
+      process.env.ANALYZE_RATE_LIMIT_MAX = "1";
+      process.env.API_RATE_LIMIT_MAX = "10";
+      process.env.API_RATE_LIMIT_WINDOW_MS = "60000";
+
+      const splitApp = createApp(jobStore, queue);
+      const p1 = await request(splitApp)
+        .post("/api/v1/docs/analyze")
+        .set("X-API-Key", VALID_API_KEY)
+        .send({ repo_url: "https://github.com/example/split-1" });
+      const p2 = await request(splitApp)
+        .post("/api/v1/docs/analyze")
+        .set("X-API-Key", VALID_API_KEY)
+        .send({ repo_url: "https://github.com/example/split-2" });
+      expect(p1.status).toBe(202);
+      expect(p2.status).toBe(429);
+      expect(p2.body.error.code).toBe("RATE_LIMITED");
+
+      // Trong khi đó GET /jobs/:job_id vẫn hoạt động bình thường nhờ bucket riêng
+      const g1 = await request(splitApp)
+        .get(`/api/v1/docs/jobs/${p1.body.job_id}`)
+        .set("X-API-Key", VALID_API_KEY);
+      expect(g1.status).toBe(200);
+    } finally {
+      if (prevAnalyzeMax === undefined) delete process.env.ANALYZE_RATE_LIMIT_MAX;
+      else process.env.ANALYZE_RATE_LIMIT_MAX = prevAnalyzeMax;
+      if (prevApiMax === undefined) delete process.env.API_RATE_LIMIT_MAX;
+      else process.env.API_RATE_LIMIT_MAX = prevApiMax;
+      if (prevWin === undefined) delete process.env.API_RATE_LIMIT_WINDOW_MS;
+      else process.env.API_RATE_LIMIT_WINDOW_MS = prevWin;
+    }
   });
 });

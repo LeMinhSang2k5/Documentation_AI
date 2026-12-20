@@ -8,11 +8,19 @@ export const HTML = {
     <meta name="color-scheme" content="dark">
     <link rel="stylesheet" href="style.css">`,
 
-  // sidebar: tên dự án GitHub (hoặc job_id) + thông tin job + danh sách tài liệu (phẳng, bấm để nhảy tới)
-  sidebar: (title: string, meta: string, files: string) => `
+  // sidebar: tên dự án GitHub (hoặc job_id) + thông tin job + ô tìm kiếm + cây thư mục gập/mở
+  sidebar: (title: string, meta: string, files: string, totalDocs = 0) => `
     <aside id="sidebar">
       <h1>${title}</h1>
       ${meta}
+      <div class="sidebar-tools">
+        <input id="doc-search" type="search" placeholder="Tìm hàm, file... (/)" aria-label="Tìm nhanh tài liệu" autocomplete="off">
+        <div class="tree-actions">
+          <span id="search-count" class="search-count">${totalDocs > 0 ? `${totalDocs} tài liệu` : ""}</span>
+          <button type="button" class="tree-btn" data-tree-action="expand">Mở hết</button>
+          <button type="button" class="tree-btn" data-tree-action="collapse">Gập hết</button>
+        </div>
+      </div>
       <nav aria-label="Tài liệu trong job"><ul class="files">${files}</ul></nav>
     </aside>`,
   // tên dự án kiểu GitHub: "owner/" nhạt + "repo" đậm, bấm mở repo
@@ -20,7 +28,11 @@ export const HTML = {
     `<a href="${url}" target="_blank" rel="noopener"><span class="owner">${owner}/</span>${name}</a>`,
   meta: (text: string) => `<p class="meta">${text}</p>`,
   // chỉ hiện tên file (path đầy đủ đã có ở đầu mỗi tài liệu); rê chuột vẫn xem được path qua title
-  file: (id: string, name: string, path: string) => `<li><a href="#${id}" title="${path}">${name}</a></li>`,
+  file: (id: string, name: string, path: string, searchText = "") =>
+    `<li class="tree-file" data-search="${searchText || path.toLowerCase()}"><a href="#${id}" title="${path}">${name}</a></li>`,
+  // nút thư mục gập/mở trong cây sidebar
+  folder: (name: string, count: number, childrenHtml: string, open = false) =>
+    `<li class="tree-folder"><details class="tree-dir"${open ? " open" : ""}><summary><span class="dir-name" title="${name}">${name}</span><span class="dir-count">${count}</span></summary><ul class="tree-list">${childrenHtml}</ul></details></li>`,
 
   // phần top của content: các nhóm số liệu
   top: (groups: string) => `<header id="top">${groups}</header>`,
@@ -66,16 +78,30 @@ export const HTML = {
     diagram: string,
     sources: string,
     hidden: boolean,
-    specs = ""
+    specs = "",
+    relations = ""
   ) => `
     <section class="doc" data-doc="${id}"${hidden ? " hidden" : ""}>
       <p class="path">${path}</p>
       <h2 class="title">${title}</h2>
+      ${relations}
       ${specs}
       <article>${markdown}</article>
       ${diagram}
       ${sources}
     </section>`,
+
+  // khối nhảy chéo giữa các hàm liên quan (Calls -> / <- Called by)
+  relations: (groupsHtml: string) => `
+    <section class="relations" aria-label="Hàm liên quan">
+      ${groupsHtml}
+    </section>`,
+  relationGroup: (label: string, chipsHtml: string) => `
+    <div class="rel-group"><span class="rel-label">${label}</span><div class="rel-chips">${chipsHtml}</div></div>`,
+  relationChipLink: (docId: string, name: string, hint: string) =>
+    `<a class="rel-chip" href="#${docId}" title="${hint}"><code>${name}</code></a>`,
+  relationChipStatic: (name: string, hint: string) =>
+    `<span class="rel-chip rel-chip--static" title="${hint}"><code>${name}</code></span>`,
 
   // sơ đồ + nút mở trên mermaid.live (để xem / sửa / kiểm tra cú pháp, kể cả khi sơ đồ lỗi)
   diagram: (code: string, liveUrl: string) => `

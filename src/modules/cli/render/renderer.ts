@@ -4,12 +4,14 @@ import type { LocalJobResult } from "../../../types/index.js";
 import { SLOTS, TEMPLATE } from "../constants.js";
 import { TemplateSlotError } from "../errors.js";
 import type { JobMetrics, PageRenderer } from "../types.js";
-import { escape, mermaidLiveUrl } from "../utils.js";
+import { escape, mermaidLiveUrl, sanitizeHtml } from "../utils.js";
 import { DocumentOrder } from "./order.js";
 import {
   renderExperiment,
   renderJobStats,
   renderMeta,
+  renderRelations,
+  renderSidebarTree,
   renderSources,
   renderSpecs,
   renderTechStack,
@@ -24,12 +26,40 @@ export class PreviewRenderer implements PageRenderer {
   async render(job: LocalJobResult, metrics: JobMetrics | null = null): Promise<string> {
     const nodes = new Map(job.code_map.map((n) => [n.node_id, n]));
 
-    // xếp tài liệu theo cấu trúc, từ ngoài vào trong (danh sách bên trái và content cùng một thứ tự)
+    // xếp tài liệu theo cấu trúc, từ ngoài vào trong (sidebar cây thư mục & content cùng thứ tự)
     const ordered = new DocumentOrder(job).sorted();
 
-    const files = ordered
-      .map((doc) => HTML.file(escape(doc.doc_id), escape(doc.path.split("/").pop() || doc.path), escape(doc.path)))
-      .join("");
+    // Xây ánh xạ node_id -> doc_id (ưu tiên doc 1-1 chế độ node, fallback sang doc module chứa node đó)
+    const nodeToDocId = new Map<string, string>();
+    for (const doc of ordered) {
+      if (doc.path === "overview.md") continue;
+      if (doc.source_node_ids.length === 1) {
+        nodeToDocId.set(doc.source_node_ids[0]!, doc.doc_id);
+      }
+    }
+    for (const doc of ordered) {
+      if (doc.path === "overview.md") continue;
+      for (const id of doc.source_node_ids) {
+        if (!nodeToDocId.has(id)) {
+          nodeToDocId.set(id, doc.doc_id);
+        }
+      }
+    }
+
+    // Xây đồ thị ngược calledBy (hàm nào đang gọi tới node_id này)
+    const calledByMap = new Map<string, string[]>();
+    for (const node of job.code_map) {
+      for (const targetId of node.calls) {
+        if (targetId === node.node_id || !nodes.has(targetId)) continue;
+        const list = calledByMap.get(targetId) ?? [];
+        if (!list.includes(node.node_id)) {
+          list.push(node.node_id);
+        }
+        calledByMap.set(targetId, list);
+      }
+    }
+
+    const files = renderSidebarTree(ordered);
 
     const docs = ordered
       .map((doc, i) =>
@@ -37,11 +67,12 @@ export class PreviewRenderer implements PageRenderer {
           escape(doc.doc_id),
           escape(doc.title),
           escape(doc.path),
-          marked.parse(doc.markdown, { async: false }),
+          sanitizeHtml(marked.parse(doc.markdown, { async: false })),
           doc.mermaid_diagram ? HTML.diagram(escape(doc.mermaid_diagram), mermaidLiveUrl(doc.mermaid_diagram)) : "",
-          renderSources(doc.source_node_ids, nodes),
+          renderSources(doc.source_node_ids, nodes, nodeToDocId, doc.doc_id),
           i > 0, // mặc định hiện tài liệu đầu tiên
           renderSpecs(doc.specs),
+          renderRelations(doc, nodes, calledByMap, nodeToDocId),
         ),
       )
       .join("\n");
@@ -53,7 +84,7 @@ export class PreviewRenderer implements PageRenderer {
     const template = await this.loadTemplate();
     return template
       .replace("</head>", () => `${HTML.head}</head>`) // css vào <head>
-      .replace(SLOTS.sidebar, () => HTML.sidebar(title, meta, files)) // tên dự án + thông tin job + danh sách tài liệu
+      .replace(SLOTS.sidebar, () => HTML.sidebar(title, meta, files, ordered.length)) // tên dự án + tìm kiếm + cây thư mục
       .replace(SLOTS.top, () => top) // số liệu ở đầu content
       .replace(SLOTS.docs, () => HTML.docs(docs)) // các tài liệu
       .replace("</body>", () => `${HTML.script}</body>`); // script cuối <body>

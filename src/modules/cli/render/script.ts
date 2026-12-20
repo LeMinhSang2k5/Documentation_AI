@@ -22,6 +22,7 @@ export const CLIENT_SCRIPT = `
         const v = (name) => css.getPropertyValue(name).trim();
         mermaid.initialize({
           startOnLoad: false,
+          securityLevel: "strict",
           theme: "base",
           themeVariables: {
             darkMode: true,
@@ -71,17 +72,100 @@ export const CLIENT_SCRIPT = `
         }
       }
 
-      // ---------- 2. chỉ hiện tài liệu đang chọn (theo #doc_id trên URL) ----------
+      // ---------- 2. chỉ hiện tài liệu đang chọn (theo #doc_id trên URL) + tự mở nhánh cây sidebar ----------
+      const treeDirs = [...document.querySelectorAll("details.tree-dir")];
+      const fileItems = [...document.querySelectorAll(".tree-file")];
+      const searchInput = document.getElementById("doc-search");
+      const searchCount = document.getElementById("search-count");
+
+      function revealActiveLink(link) {
+        if (!link) return;
+        let parent = link.parentElement;
+        while (parent && parent.id !== "sidebar") {
+          if (parent.tagName === "DETAILS") parent.open = true;
+          parent = parent.parentElement;
+        }
+        link.scrollIntoView({ block: "nearest" });
+      }
+
       function show(id) {
         const target = docs.find((d) => d.dataset.doc === id) ?? docs[0]; // không có / sai # -> tài liệu đầu tiên
         if (!target) return;
         docs.forEach((d) => (d.hidden = d !== target));
-        links.forEach((a) => a.toggleAttribute("aria-current", a.hash === "#" + target.dataset.doc));
+        let activeLink = null;
+        links.forEach((a) => {
+          const isCurrent = a.hash === "#" + target.dataset.doc;
+          a.toggleAttribute("aria-current", isCurrent);
+          if (isCurrent) activeLink = a;
+        });
+        revealActiveLink(activeLink);
         scrollTo({ top: 0, behavior: "instant" }); // đọc từ đầu tài liệu
         draw(target); // vẽ sơ đồ của tài liệu đang xem trước
       }
 
-      // bấm tên file trong sidebar -> đổi # -> hiện đúng tài liệu (nút back / forward cũng chạy)
+      // ---------- 3. tìm kiếm nhanh & nút mở hết / gập hết cây thư mục ----------
+      function filterTree(rawQuery) {
+        const q = (rawQuery || "").trim().toLowerCase();
+        let matched = 0;
+
+        for (const li of fileItems) {
+          const hay = li.dataset.search || li.textContent.toLowerCase();
+          const hit = !q || hay.includes(q);
+          li.hidden = !hit;
+          if (hit) matched += 1;
+        }
+
+        // Duyệt từ trong ra ngoài để ẩn thư mục không có file khớp và tự mở thư mục có kết quả
+        const folders = [...document.querySelectorAll("li.tree-folder")].reverse();
+        for (const folder of folders) {
+          const hasVisible = Boolean(folder.querySelector(".tree-file:not([hidden])"));
+          folder.hidden = !hasVisible;
+          const details = folder.querySelector(":scope > details.tree-dir");
+          if (details && q && hasVisible) {
+            details.open = true;
+          }
+        }
+
+        if (searchCount) {
+          searchCount.textContent = q
+            ? matched + "/" + fileItems.length + " kết quả"
+            : fileItems.length + " tài liệu";
+        }
+      }
+
+      if (searchInput) {
+        searchInput.addEventListener("input", () => filterTree(searchInput.value));
+        searchInput.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") {
+            searchInput.value = "";
+            filterTree("");
+            searchInput.blur();
+          }
+        });
+      }
+
+      // Phím tắt "/" mở nhanh ô tìm kiếm giống GitHub / VS Code
+      addEventListener("keydown", (e) => {
+        if (
+          e.key === "/" &&
+          searchInput &&
+          document.activeElement !== searchInput &&
+          !(document.activeElement && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName))
+        ) {
+          e.preventDefault();
+          searchInput.focus();
+          searchInput.select();
+        }
+      });
+
+      document.querySelectorAll("[data-tree-action]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const open = btn.dataset.treeAction === "expand";
+          treeDirs.forEach((d) => (d.open = open));
+        });
+      });
+
+      // bấm tên file trong sidebar hoặc chip hàm liên quan -> đổi # -> hiện đúng tài liệu (nút back / forward cũng chạy)
       addEventListener("hashchange", () => show(location.hash.slice(1)));
       show(location.hash.slice(1));
       updateMetric();

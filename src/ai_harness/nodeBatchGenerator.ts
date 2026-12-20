@@ -106,6 +106,8 @@ export interface NodeBatchGenerationResult {
   fallbackDocsCount: number;
   /** Số sơ đồ Mermaid bắt buộc nhưng phải hạ về null vì vẫn hỏng sau khi hết retry */
   droppedMermaidCount: number;
+  /** Số node bị cắt bỏ do vượt giới hạn maxNodeBatches */
+  truncatedNodesCount: number;
   checks: NodeDocCheckRecord[];
 }
 
@@ -192,10 +194,68 @@ export function shouldRequireMermaidDiagram(
 }
 
 /** Chuẩn hóa đường dẫn ảo dạng cây `functions/<file_path>/<fn_name>.md` cho từng node_id */
-export function buildNodeDocPath(node: CodeMapNode): string {
+export function buildNodeDocPath(node: CodeMapNode, disambiguator?: string): string {
   const safeFile = node.file_path.replace(/\\/g, "/").replace(/^\/+/, "");
   const safeFn = node.name.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || node.node_id;
-  return `functions/${safeFile}/${safeFn}.md`;
+  const suffix = disambiguator ? `_${disambiguator}` : "";
+  return `functions/${safeFile}/${safeFn}${suffix}.md`;
+}
+
+/**
+ * Xây bản đồ `node_id -> path` đảm bảo 100% đường dẫn tài liệu duy nhất và tất định
+ * kể cả khi repo có overloaded methods (Java/TS) hoặc route trùng sau khi chuẩn hóa.
+ * Các node không va chạm giữ nguyên 100% đường dẫn gốc từ `buildNodeDocPath(node)`.
+ */
+export function buildUniqueNodeDocPaths(nodes: CodeMapNode[]): Map<string, string> {
+  const uniqueNodesById = new Map<string, CodeMapNode>();
+  for (const node of nodes) {
+    if (!uniqueNodesById.has(node.node_id)) {
+      uniqueNodesById.set(node.node_id, node);
+    }
+  }
+
+  const groups = new Map<string, CodeMapNode[]>();
+  for (const node of uniqueNodesById.values()) {
+    const basePath = buildNodeDocPath(node);
+    const list = groups.get(basePath) ?? [];
+    list.push(node);
+    groups.set(basePath, list);
+  }
+
+  const result = new Map<string, string>();
+  const usedPaths = new Set<string>();
+
+  // Ưu tiên giữ nguyên đường dẫn gốc cho các node không va chạm
+  for (const [basePath, group] of groups.entries()) {
+    if (group.length === 1) {
+      const solo = group[0]!;
+      result.set(solo.node_id, basePath);
+      usedPaths.add(basePath);
+    }
+  }
+
+  // Các nhóm va chạm được gắn hậu tố tất định `_L<start_line>` (và `_2`, `_3` nếu vẫn trùng)
+  for (const group of groups.values()) {
+    if (group.length <= 1) continue;
+    const sorted = [...group].sort(
+      (a, b) =>
+        a.start_line - b.start_line ||
+        a.end_line - b.end_line ||
+        a.node_id.localeCompare(b.node_id)
+    );
+    for (const node of sorted) {
+      let candidate = buildNodeDocPath(node, `L${node.start_line}`);
+      let suffixIdx = 2;
+      while (usedPaths.has(candidate)) {
+        candidate = buildNodeDocPath(node, `L${node.start_line}_${suffixIdx}`);
+        suffixIdx += 1;
+      }
+      usedPaths.add(candidate);
+      result.set(node.node_id, candidate);
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -649,7 +709,11 @@ function stripJsonWrapper(raw: string): string {
     .trim();
 }
 
-function buildStaticFallbackNodeDoc(node: CodeMapNode, fullRepoCodeMap: CodeMapNode[]): {
+function buildStaticFallbackNodeDoc(
+  node: CodeMapNode,
+  fullRepoCodeMap: CodeMapNode[],
+  docPath?: string
+): {
   doc: DocItem;
   summary: string;
 } {
@@ -667,7 +731,7 @@ function buildStaticFallbackNodeDoc(node: CodeMapNode, fullRepoCodeMap: CodeMapN
     doc: {
       doc_id: `doc_${node.node_id}`,
       title: `${node.name} (${node.file_path})`,
-      path: buildNodeDocPath(node),
+      path: docPath ?? buildNodeDocPath(node),
       specs: [
         {
           key: "Mục đích",
@@ -829,7 +893,23 @@ export async function generateNodeDocsInBatches(
   const summaryCache = new Map<string, string>(params.initialSummaryCache ?? []);
   const acceptedEntries: Array<{ featureKey: string; doc: DocItem; summary: string }> = [];
   const checks: NodeDocCheckRecord[] = [];
+  const uniqueDocPathByNodeId = buildUniqueNodeDocPaths([
+    ...params.fullRepoCodeMap,
+    ...params.codeMap,
+  ]);
+  const resolveDocPath = (node: CodeMapNode): string =>
+    uniqueDocPathByNodeId.get(node.node_id) ?? buildNodeDocPath(node);
   const totalPlannedNodes = batches.reduce((acc, b) => acc + b.nodes.length, 0);
+  const truncatedNodesCount = Math.max(0, params.codeMap.length - totalPlannedNodes);
+  if (truncatedNodesCount > 0) {
+    logger.warn("Per-node batches capped by maxNodeBatches; some nodes were truncated", {
+      max_node_batches: params.maxNodeBatches,
+      batches_planned: batches.length,
+      planned_nodes: totalPlannedNodes,
+      total_input_nodes: params.codeMap.length,
+      truncated_nodes_count: truncatedNodesCount,
+    });
+  }
   const waves = groupBatchesIntoTopologicalWaves(batches);
   let effectiveConcurrency = resolveBatchConcurrency(params.batchConcurrency);
 
@@ -909,9 +989,12 @@ export async function generateNodeDocsInBatches(
       {
         doc: DocItem;
         summary: string;
+        docClean: boolean;
         summaryClean: boolean;
-        hallucinatedCount: number;
-        referencedCount: number;
+        docHallucinatedCount: number;
+        docReferencedCount: number;
+        summaryHallucinatedCount: number;
+        summaryReferencedCount: number;
         mermaidValid: boolean;
         requireMermaid: boolean;
       }
@@ -1130,7 +1213,7 @@ export async function generateNodeDocsInBatches(
         const candidateDoc: DocItem = sanitizeDocItemOutput({
           doc_id: `doc_${node.node_id}`,
           title: rawItem.title.trim(),
-          path: buildNodeDocPath(node),
+          path: resolveDocPath(node),
           ...(rawItem.specs.length > 0 ? { specs: rawItem.specs } : {}),
           markdown: rawItem.markdown.trim(),
           mermaid_diagram: cleanedMermaid,
@@ -1176,16 +1259,20 @@ export async function generateNodeDocsInBatches(
         const summaryClean =
           summaryHallucinationCheck.hallucinatedSymbols.length === 0 && summaryLeakage.length === 0;
 
+        const docClean =
+          verification.hallucinatedSymbols.length === 0 &&
+          (verification.promptLeakageFindings?.length ?? 0) === 0 &&
+          verification.invalidSourceNodeIds.length === 0;
         const passedAllChecks = verification.passed && !missingRequiredMermaid && summaryClean;
         lastCandidateByNode.set(node.node_id, {
           doc: candidateDoc,
           summary: safeSummary,
+          docClean,
           summaryClean,
-          hallucinatedCount:
-            verification.hallucinatedSymbols.length +
-            summaryHallucinationCheck.hallucinatedSymbols.length,
-          referencedCount:
-            verification.referencedSymbolCount + summaryHallucinationCheck.referencedSymbolCount,
+          docHallucinatedCount: verification.hallucinatedSymbols.length,
+          docReferencedCount: verification.referencedSymbolCount,
+          summaryHallucinatedCount: summaryHallucinationCheck.hallucinatedSymbols.length,
+          summaryReferencedCount: summaryHallucinationCheck.referencedSymbolCount,
           mermaidValid: verification.mermaidCheck.valid && !missingRequiredMermaid,
           requireMermaid,
         });
@@ -1254,35 +1341,79 @@ export async function generateNodeDocsInBatches(
 
       const lastTry = lastCandidateByNode.get(node.node_id);
       if (lastTry) {
-        // Nếu chỉ lỗi Mermaid, hạ mermaid_diagram về null nhưng ghi nhận trung thực validAfterRetry=false và tăng droppedMermaidCount
-        const droppedDiagram = lastTry.requireMermaid && !lastTry.mermaidValid;
-        if (droppedDiagram) {
-          batchDroppedMermaids += 1;
+        if (!lastTry.docClean) {
+          // P1: Không lưu markdown/specs vẫn bị hallucination, prompt leakage hoặc source_node_ids sai sau khi hết retry
+          const fallback = buildStaticFallbackNodeDoc(
+            node,
+            params.fullRepoCodeMap,
+            resolveDocPath(node)
+          );
+          batchFallbacks += 1;
+          if (lastTry.requireMermaid) {
+            batchDroppedMermaids += 1;
+          }
+          logger.warn(
+            "Node doc replaced with static fallback after retry exhaustion due to hallucination/leakage",
+            {
+              batch_id: batch.batchId,
+              node_id: node.node_id,
+              doc_hallucinated_count: lastTry.docHallucinatedCount,
+            }
+          );
+          batchSummaries.push([node.node_id, fallback.summary]);
+          batchEntries.push({
+            featureKey: nodeFeatureKey,
+            doc: fallback.doc,
+            summary: fallback.summary,
+          });
+          batchChecks.push({
+            hallucinatedCount: 0,
+            referencedCount: 0,
+            validBeforeRetry: lastTry.requireMermaid
+              ? (initialMermaidByNode.get(node.node_id) ?? false)
+              : true,
+            validAfterRetry: lastTry.requireMermaid ? false : true,
+            hasDiagram: lastTry.requireMermaid,
+          });
+        } else {
+          // Nếu chỉ lỗi Mermaid (hoặc chỉ lỗi summary), hạ mermaid_diagram về null / thay summary tĩnh sạch
+          // và ghi nhận trung thực hallucinatedCount của đúng phần thực sự được lưu.
+          const droppedDiagram = lastTry.requireMermaid && !lastTry.mermaidValid;
+          if (droppedDiagram) {
+            batchDroppedMermaids += 1;
+          }
+          const safeDoc: DocItem = lastTry.mermaidValid
+            ? lastTry.doc
+            : { ...lastTry.doc, mermaid_diagram: null };
+          const safeSummaryForCache = lastTry.summaryClean
+            ? lastTry.summary
+            : buildStaticFallbackNodeDoc(node, params.fullRepoCodeMap, resolveDocPath(node)).summary;
+          batchSummaries.push([node.node_id, safeSummaryForCache]);
+          batchEntries.push({
+            featureKey: nodeFeatureKey,
+            doc: safeDoc,
+            summary: safeSummaryForCache,
+          });
+          batchChecks.push({
+            hallucinatedCount:
+              lastTry.docHallucinatedCount +
+              (lastTry.summaryClean ? lastTry.summaryHallucinatedCount : 0),
+            referencedCount:
+              lastTry.docReferencedCount +
+              (lastTry.summaryClean ? lastTry.summaryReferencedCount : 0),
+            validBeforeRetry: lastTry.requireMermaid
+              ? (initialMermaidByNode.get(node.node_id) ?? false)
+              : true,
+            validAfterRetry: lastTry.requireMermaid ? lastTry.mermaidValid : true,
+            hasDiagram: lastTry.requireMermaid,
+          });
         }
-        const safeDoc: DocItem = lastTry.mermaidValid
-          ? lastTry.doc
-          : { ...lastTry.doc, mermaid_diagram: null };
-        // Nếu summary vẫn chứa tên bịa hoặc rò rỉ, dùng summary tĩnh an toàn để không lan sang Graph-Lookup của lô cha
-        const safeSummaryForCache = lastTry.summaryClean
-          ? lastTry.summary
-          : buildStaticFallbackNodeDoc(node, params.fullRepoCodeMap).summary;
-        batchSummaries.push([node.node_id, safeSummaryForCache]);
-        batchEntries.push({
-          featureKey: nodeFeatureKey,
-          doc: safeDoc,
-          summary: safeSummaryForCache,
-        });
-        batchChecks.push({
-          hallucinatedCount: lastTry.hallucinatedCount,
-          referencedCount: lastTry.referencedCount,
-          validBeforeRetry: lastTry.requireMermaid
-            ? (initialMermaidByNode.get(node.node_id) ?? false)
-            : true,
-          validAfterRetry: lastTry.requireMermaid ? lastTry.mermaidValid : true,
-          hasDiagram: lastTry.requireMermaid,
-        });
       } else {
-        const fallback = buildStaticFallbackNodeDoc(node, params.fullRepoCodeMap);
+        const fallback = buildStaticFallbackNodeDoc(
+          node,
+          params.fullRepoCodeMap,
+          resolveDocPath(node)
+        );
         batchFallbacks += 1;
         if (batchHitQuotaError) {
           batchQuotaFallbacks += 1;
@@ -1407,6 +1538,7 @@ export async function generateNodeDocsInBatches(
     attemptsUsed,
     fallbackDocsCount,
     droppedMermaidCount,
+    truncatedNodesCount,
     checks,
   };
 }

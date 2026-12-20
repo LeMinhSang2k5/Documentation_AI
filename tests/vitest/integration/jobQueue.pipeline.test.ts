@@ -610,4 +610,71 @@ export function loginUser(email: string, pass: string) {
       else process.env.ENABLE_AUTO_INCREMENTAL_REUSE = prevEnableReuse;
     }
   });
+
+  it("P2: TreeSitterJobQueue ghi truncated_nodes_count vào metadata và metrics.json khi maxNodeBatches cắt bớt node", async () => {
+    // Tạo 18 hàm ngắn (9 ở src/alpha + 9 ở src/beta) tách thành 2 lô riêng; đặt maxNodeBatches: 1 để ép cắt 9 node
+    mockCloneGithubRepository.mockImplementationOnce(async (_url: string, destDir: string) => {
+      await fs.mkdir(path.join(destDir, "src", "alpha"), { recursive: true });
+      await fs.mkdir(path.join(destDir, "src", "beta"), { recursive: true });
+      const makeShortFns = (prefix: string, count: number) =>
+        Array.from(
+          { length: count },
+          (_, i) => `export function ${prefix}${i + 1}(x: number) { return x + ${i + 1}; }\n`
+        ).join("\n");
+      await fs.writeFile(
+        path.join(destDir, "src", "alpha", "a.ts"),
+        makeShortFns("alphaFn", 9),
+        "utf-8"
+      );
+      await fs.writeFile(
+        path.join(destDir, "src", "beta", "b.ts"),
+        makeShortFns("betaFn", 9),
+        "utf-8"
+      );
+      return {
+        repoDir: destDir,
+        branch: "main",
+        commitSha: "cccccccccccccccccccccccccccccccccccccccc",
+      };
+    });
+
+    const queue = new TreeSitterJobQueue(store, fileStorage, {
+      reposBaseDir: reposDir,
+      llmProvider: "mock",
+      docGranularity: "node",
+      maxNodeBatches: 1,
+      interDocDelayMs: 0,
+    });
+
+    const jobId = "doc_job_trunc_01";
+    await store.create({
+      job_id: jobId,
+      repo_url: "https://github.com/example/demo-trunc",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+      status: "processing",
+      result_path: null,
+      code_map: null,
+      documents: null,
+      metadata: { doc_granularity: "node" },
+      error: null,
+    });
+    queue.enqueue(jobId, {
+      repo_url: "https://github.com/example/demo-trunc",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+      granularity: "node",
+    });
+
+    const done = await waitForJobTerminal(store, jobId);
+    expect(done.status).toBe("done");
+    expect(done.metadata?.truncated_nodes_count).toBe(9);
+
+    const metricsPath = path.join(tmpRoot, "data", "jobs", jobId, "metrics.json");
+    const metricsRaw = await fs.readFile(metricsPath, "utf-8");
+    const metricsJson = JSON.parse(metricsRaw) as Record<string, unknown>;
+    expect(metricsJson.truncated_nodes_count).toBe(9);
+  });
 });

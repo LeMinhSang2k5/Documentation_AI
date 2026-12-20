@@ -4,7 +4,7 @@ import type { JobStore } from "../storage/jobStore.js";
 import type { DocGranularity } from "../types/index.js";
 import { resolveGithubBranchHeadCommit } from "../utils/gitClient.js";
 import { logger } from "../utils/logger.js";
-import { QueueOverloadedError, type JobQueue } from "./jobQueue.js";
+import { QueueOverloadedError, QueueShuttingDownError, type JobQueue } from "./jobQueue.js";
 import { analyzeRequestSchema } from "./schemas.js";
 
 export interface DocsControllerOptions {
@@ -147,6 +147,18 @@ export function createDocsController(
         }
       }
 
+      // Từ chối nhận job mới khi server đang Graceful Shutdown (trước khi tạo bản ghi job để tránh orphan DB row)
+      if (jobQueue.isShuttingDown?.()) {
+        res.setHeader("Retry-After", "30");
+        res.status(503).json({
+          error: {
+            code: "SERVER_SHUTTING_DOWN",
+            message: "Server is shutting down. Please retry shortly.",
+          },
+        });
+        return;
+      }
+
       // Chống quá tải bộ nhớ (SEC-03): kiểm tra trần hàng đợi TRƯỚC khi tạo bản ghi job mới
       if (jobQueue.isFull?.()) {
         logger.warn("Rejecting analyze request because job queue is full", {
@@ -185,6 +197,30 @@ export function createDocsController(
       try {
         jobQueue.enqueue(jobId, payload);
       } catch (enqueueErr) {
+        if (enqueueErr instanceof QueueShuttingDownError) {
+          await jobStore
+            .update(jobId, {
+              status: "failed",
+              error: {
+                code: "SERVER_SHUTDOWN",
+                message: enqueueErr.message,
+              },
+            })
+            .catch((updateErr) => {
+              logger.error("Failed to mark rejected shutdown job as failed", {
+                job_id: jobId,
+                reason: updateErr instanceof Error ? updateErr.message : String(updateErr),
+              });
+            });
+          res.setHeader("Retry-After", "30");
+          res.status(503).json({
+            error: {
+              code: "SERVER_SHUTTING_DOWN",
+              message: "Server is shutting down. Please retry shortly.",
+            },
+          });
+          return;
+        }
         if (enqueueErr instanceof QueueOverloadedError) {
           // Trường hợp hiếm: 2 request đến đồng thời lấp đầy slot cuối giữa bước create và enqueue
           await jobStore

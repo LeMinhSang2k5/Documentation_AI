@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildOpenApiSpec,
@@ -119,5 +121,45 @@ describe("Swagger UI & OpenAPI 3.0 Spec (Dev-only)", () => {
     const redir2 = invokeRoute(router, "/swagger-ui/index.html");
     expect(redir2.statusCode).toBe(302);
     expect(redir2.redirectTarget).toBe("/docs");
+  });
+});
+
+describe("Production Multi-Stage Dockerfile & Build Configuration", () => {
+  const rootDir = process.cwd();
+
+  it("tsconfig.build.json tồn tại, cấu hình rootDir=src, outDir=dist và loại trừ tests", () => {
+    const raw = fs.readFileSync(path.join(rootDir, "tsconfig.build.json"), "utf-8");
+    const cfg = JSON.parse(raw) as {
+      compilerOptions?: { rootDir?: string; outDir?: string };
+      include?: string[];
+      exclude?: string[];
+    };
+    expect(cfg.compilerOptions?.rootDir).toBe("src");
+    expect(cfg.compilerOptions?.outDir).toBe("dist");
+    expect(cfg.include).toContain("src/**/*.ts");
+    expect(cfg.exclude).toContain("tests");
+  });
+
+  it("package.json định nghĩa scripts build và start:prod nhưng vẫn giữ nguyên start cho dev", () => {
+    const raw = fs.readFileSync(path.join(rootDir, "package.json"), "utf-8");
+    const pkg = JSON.parse(raw) as { scripts?: Record<string, string> };
+    expect(pkg.scripts?.build).toContain("tsconfig.build.json");
+    expect(pkg.scripts?.["start:prod"]).toBe("node dist/index.js");
+    expect(pkg.scripts?.start).toBe("tsx src/index.ts");
+  });
+
+  it("Dockerfile sử dụng multi-stage build (builder + runner), prod-only deps, USER node, HEALTHCHECK và CMD exec form", () => {
+    const dockerfile = fs.readFileSync(path.join(rootDir, "Dockerfile"), "utf-8");
+    const fromMatches = dockerfile.match(/^FROM\s+node:22-slim\s+AS\s+(builder|runner)/gm) ?? [];
+    expect(fromMatches).toHaveLength(2);
+    expect(dockerfile).toContain("npm run build");
+    expect(dockerfile).toContain("npm ci --omit=dev");
+    expect(dockerfile).toContain("COPY --from=builder /app/dist ./dist");
+
+    const runnerSection = dockerfile.split(/^FROM\s+node:22-slim\s+AS\s+runner/m)[1] ?? "";
+    expect(runnerSection).not.toMatch(/^\s*COPY\s+src\s+/m);
+    expect(runnerSection).toMatch(/^\s*USER\s+node\s*$/m);
+    expect(runnerSection).toMatch(/^\s*HEALTHCHECK\s+/m);
+    expect(runnerSection).toContain('CMD ["node", "dist/index.js"]');
   });
 });

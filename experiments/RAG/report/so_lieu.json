@@ -1,5 +1,5 @@
 {
-  "note": "Số liệu benchmark RAG (module vs node) qua 3 phiên bản code. Không chứa API key. Dữ liệu thô: data/benchmarks/RAG/ (8b15cb6), data/benchmarks/RAG/kan25-921b63b/ (921b63b), data/benchmarks/RAG/history/ (93e1cdd).",
+  "note": "Số liệu benchmark RAG (module vs node) qua 4 phiên bản code. Không chứa API key. Dữ liệu thô: data/benchmarks/RAG/main-634d661/ (634d661), data/benchmarks/RAG/kan25-921b63b/ (921b63b), data/benchmarks/RAG/ (8b15cb6), data/benchmarks/RAG/history/ (93e1cdd).",
   "model": "gemini-3.5-flash-lite",
   "temperature": {
     "current": "0 (mặc định LLM_TEMPERATURE)",
@@ -8,6 +8,829 @@
   "repos": {
     "todo": "LeMinhSang2k5/TodoAppCloud@58629bb3d8713716511c1c59263c3f8c86816474",
     "mono": "cording12/next-fast-turbo@0b135d79b59a1b347ad3659924f09564cb7b24b7"
+  },
+  "code_634d661": {
+    "label": "main sau khi merge PR #26–#30 (HEAD 634d661)",
+    "measured_at": "2026-12-21 13:52–14:21 (UTC+7)",
+    "env": "GEMINI_API_KEY1/2/3 trong .env của repo, mỗi key 1 lane",
+    "settings": {
+      "DISABLE_JOB_CACHE": true,
+      "ENABLE_AUTO_INCREMENTAL_REUSE": false,
+      "NODE_BATCH_CONCURRENCY": 1,
+      "cross_provider_failover": "chặn (chỉ Gemini)",
+      "note": "Tắt cache/reuse/concurrency để số liệu so sánh được với các bản cũ. Concurrency và reuse chưa được đo."
+    },
+    "failed_runs": 0,
+    "http_429": 0,
+    "blocked_cross_provider_requests": 0,
+    "test_suite": {
+      "typecheck": "0 lỗi",
+      "vitest": "114/114 (17 file)",
+      "harness": "23/23",
+      "llm": "mock"
+    },
+    "runs": [
+      {
+        "run": "todo-module-1",
+        "repo": "todo",
+        "mode": "module",
+        "status": "done",
+        "coverage_pct": 54.26,
+        "documents": 13,
+        "avg_doc_chars": 2113,
+        "avg_functions_per_doc": 8.5,
+        "prompt_tokens": 197223,
+        "completion_tokens": 17079,
+        "total_tokens": 214302,
+        "llm_calls": 14,
+        "ok_requests": 29,
+        "http_requests": 29,
+        "http_503": 0,
+        "http_429": 0,
+        "avg_prompt_per_request": 6801,
+        "wall_seconds": 201,
+        "ok_request_seconds": 92,
+        "halluc_first": "0/92",
+        "halluc_final": "0/77",
+        "mermaid_first": "13/13",
+        "mermaid_final": "12/12",
+        "pipeline_mermaid_before_pct": 100,
+        "pipeline_mermaid_after_pct": 100,
+        "pipeline_diagrams_checked": 13,
+        "tool_calls": {
+          "doc_ma_nguon_ham": 11,
+          "kiem_tra_cu_phap_so_do": 4
+        },
+        "node_retries": null,
+        "schema_ok": true,
+        "schema_issues": [],
+        "api_equals_result_json": true,
+        "duplicate_paths": 0,
+        "static_fallback_docs": 0,
+        "fallback_docs_count": 0,
+        "dropped_mermaid_count": 0,
+        "truncated_nodes_count": 0,
+        "double_request_calls": 0,
+        "wasted_share_pct": 0,
+        "docs_with_escaped_brackets_in_code": "0/12",
+        "frameworks": [
+          "Express",
+          "Mongoose",
+          "React",
+          "Vite"
+        ]
+      },
+      {
+        "run": "todo-module-2",
+        "repo": "todo",
+        "mode": "module",
+        "status": "done",
+        "coverage_pct": 55.85,
+        "documents": 13,
+        "avg_doc_chars": 2252,
+        "avg_functions_per_doc": 9.2,
+        "prompt_tokens": 209306,
+        "completion_tokens": 19419,
+        "total_tokens": 228725,
+        "llm_calls": 15,
+        "ok_requests": 30,
+        "http_requests": 31,
+        "http_503": 1,
+        "http_429": 0,
+        "avg_prompt_per_request": 6977,
+        "wall_seconds": 226,
+        "ok_request_seconds": 110,
+        "halluc_first": "0/99",
+        "halluc_final": "0/86",
+        "mermaid_first": "12/13",
+        "mermaid_final": "12/12",
+        "pipeline_mermaid_before_pct": 92.31,
+        "pipeline_mermaid_after_pct": 100,
+        "pipeline_diagrams_checked": 13,
+        "tool_calls": {
+          "doc_ma_nguon_ham": 12,
+          "kiem_tra_cu_phap_so_do": 3
+        },
+        "node_retries": null,
+        "schema_ok": true,
+        "schema_issues": [],
+        "api_equals_result_json": true,
+        "duplicate_paths": 0,
+        "static_fallback_docs": 0,
+        "fallback_docs_count": 0,
+        "dropped_mermaid_count": 0,
+        "truncated_nodes_count": 0,
+        "double_request_calls": 0,
+        "wasted_share_pct": 0,
+        "docs_with_escaped_brackets_in_code": "0/12",
+        "frameworks": [
+          "Express",
+          "Mongoose",
+          "React",
+          "Vite"
+        ]
+      },
+      {
+        "run": "todo-node-1",
+        "repo": "todo",
+        "mode": "node",
+        "status": "done",
+        "coverage_pct": 100,
+        "documents": 189,
+        "avg_doc_chars": 666,
+        "avg_functions_per_doc": 1,
+        "prompt_tokens": 156109,
+        "completion_tokens": 87186,
+        "total_tokens": 243295,
+        "llm_calls": 44,
+        "ok_requests": 44,
+        "http_requests": 90,
+        "http_503": 46,
+        "http_429": 0,
+        "avg_prompt_per_request": 3548,
+        "wall_seconds": 1238,
+        "ok_request_seconds": 319,
+        "halluc_first": "0/438",
+        "halluc_final": "0/437",
+        "mermaid_first": "88/108",
+        "mermaid_final": "102/102",
+        "pipeline_mermaid_before_pct": 90.48,
+        "pipeline_mermaid_after_pct": 97.14,
+        "pipeline_diagrams_checked": 105,
+        "tool_calls": {},
+        "node_retries": 10,
+        "schema_ok": true,
+        "schema_issues": [],
+        "api_equals_result_json": true,
+        "duplicate_paths": 0,
+        "static_fallback_docs": 0,
+        "fallback_docs_count": 0,
+        "dropped_mermaid_count": 3,
+        "truncated_nodes_count": 0,
+        "double_request_calls": 0,
+        "wasted_share_pct": 0,
+        "docs_with_escaped_brackets_in_code": "0/188",
+        "frameworks": [
+          "Express",
+          "Mongoose",
+          "React",
+          "Vite"
+        ],
+        "batches": 32,
+        "callees_with_summary": "156/156",
+        "context_shorter_pct": 82.8,
+        "context_share_pct": 9.2,
+        "retries_resend_full_source": "0/10"
+      },
+      {
+        "run": "todo-node-2",
+        "repo": "todo",
+        "mode": "node",
+        "status": "done",
+        "coverage_pct": 100,
+        "documents": 189,
+        "avg_doc_chars": 644,
+        "avg_functions_per_doc": 1,
+        "prompt_tokens": 149395,
+        "completion_tokens": 84674,
+        "total_tokens": 234069,
+        "llm_calls": 40,
+        "ok_requests": 40,
+        "http_requests": 75,
+        "http_503": 35,
+        "http_429": 0,
+        "avg_prompt_per_request": 3735,
+        "wall_seconds": 1034,
+        "ok_request_seconds": 279,
+        "halluc_first": "0/376",
+        "halluc_final": "0/377",
+        "mermaid_first": "85/106",
+        "mermaid_final": "102/102",
+        "pipeline_mermaid_before_pct": 88.57,
+        "pipeline_mermaid_after_pct": 97.14,
+        "pipeline_diagrams_checked": 105,
+        "tool_calls": {},
+        "node_retries": 7,
+        "schema_ok": true,
+        "schema_issues": [],
+        "api_equals_result_json": true,
+        "duplicate_paths": 0,
+        "static_fallback_docs": 0,
+        "fallback_docs_count": 0,
+        "dropped_mermaid_count": 3,
+        "truncated_nodes_count": 0,
+        "double_request_calls": 0,
+        "wasted_share_pct": 0,
+        "docs_with_escaped_brackets_in_code": "0/188",
+        "frameworks": [
+          "Express",
+          "Mongoose",
+          "React",
+          "Vite"
+        ],
+        "batches": 32,
+        "callees_with_summary": "156/156",
+        "context_shorter_pct": 82.6,
+        "context_share_pct": 9.3,
+        "retries_resend_full_source": "0/7"
+      },
+      {
+        "run": "mono-module-1",
+        "repo": "mono",
+        "mode": "module",
+        "status": "done",
+        "coverage_pct": 50.51,
+        "documents": 14,
+        "avg_doc_chars": 1670,
+        "avg_functions_per_doc": 3.8,
+        "prompt_tokens": 152985,
+        "completion_tokens": 16055,
+        "total_tokens": 169040,
+        "llm_calls": 15,
+        "ok_requests": 30,
+        "http_requests": 36,
+        "http_503": 6,
+        "http_429": 0,
+        "avg_prompt_per_request": 5100,
+        "wall_seconds": 310,
+        "ok_request_seconds": 113,
+        "halluc_first": "0/63",
+        "halluc_final": "0/57",
+        "mermaid_first": "12/13",
+        "mermaid_final": "13/13",
+        "pipeline_mermaid_before_pct": 92.31,
+        "pipeline_mermaid_after_pct": 100,
+        "pipeline_diagrams_checked": 13,
+        "tool_calls": {
+          "doc_ma_nguon_ham": 10,
+          "kiem_tra_cu_phap_so_do": 5
+        },
+        "node_retries": null,
+        "schema_ok": true,
+        "schema_issues": [],
+        "api_equals_result_json": true,
+        "duplicate_paths": 0,
+        "static_fallback_docs": 0,
+        "fallback_docs_count": 0,
+        "dropped_mermaid_count": 0,
+        "truncated_nodes_count": 0,
+        "double_request_calls": 0,
+        "wasted_share_pct": 0,
+        "docs_with_escaped_brackets_in_code": "0/13",
+        "frameworks": [
+          "FastAPI",
+          "Next.js",
+          "React",
+          "Tailwind CSS"
+        ]
+      },
+      {
+        "run": "mono-module-2",
+        "repo": "mono",
+        "mode": "module",
+        "status": "done",
+        "coverage_pct": 50.51,
+        "documents": 14,
+        "avg_doc_chars": 1644,
+        "avg_functions_per_doc": 3.8,
+        "prompt_tokens": 165426,
+        "completion_tokens": 16999,
+        "total_tokens": 182425,
+        "llm_calls": 16,
+        "ok_requests": 33,
+        "http_requests": 35,
+        "http_503": 2,
+        "http_429": 0,
+        "avg_prompt_per_request": 5013,
+        "wall_seconds": 253,
+        "ok_request_seconds": 129,
+        "halluc_first": "0/67",
+        "halluc_final": "0/61",
+        "mermaid_first": "11/13",
+        "mermaid_final": "13/13",
+        "pipeline_mermaid_before_pct": 84.62,
+        "pipeline_mermaid_after_pct": 100,
+        "pipeline_diagrams_checked": 13,
+        "tool_calls": {
+          "doc_ma_nguon_ham": 11,
+          "kiem_tra_cu_phap_so_do": 6
+        },
+        "node_retries": null,
+        "schema_ok": true,
+        "schema_issues": [],
+        "api_equals_result_json": true,
+        "duplicate_paths": 0,
+        "static_fallback_docs": 0,
+        "fallback_docs_count": 0,
+        "dropped_mermaid_count": 0,
+        "truncated_nodes_count": 0,
+        "double_request_calls": 0,
+        "wasted_share_pct": 0,
+        "docs_with_escaped_brackets_in_code": "0/13",
+        "frameworks": [
+          "FastAPI",
+          "Next.js",
+          "React",
+          "Tailwind CSS"
+        ]
+      },
+      {
+        "run": "mono-node-1",
+        "repo": "mono",
+        "mode": "node",
+        "status": "done",
+        "coverage_pct": 100,
+        "documents": 100,
+        "avg_doc_chars": 624,
+        "avg_functions_per_doc": 1,
+        "prompt_tokens": 68371,
+        "completion_tokens": 40202,
+        "total_tokens": 108573,
+        "llm_calls": 22,
+        "ok_requests": 22,
+        "http_requests": 42,
+        "http_503": 20,
+        "http_429": 0,
+        "avg_prompt_per_request": 3108,
+        "wall_seconds": 448,
+        "ok_request_seconds": 129,
+        "halluc_first": "1/215",
+        "halluc_final": "0/216",
+        "mermaid_first": "18/23",
+        "mermaid_final": "23/23",
+        "pipeline_mermaid_before_pct": 91.3,
+        "pipeline_mermaid_after_pct": 100,
+        "pipeline_diagrams_checked": 23,
+        "tool_calls": {},
+        "node_retries": 3,
+        "schema_ok": true,
+        "schema_issues": [],
+        "api_equals_result_json": true,
+        "duplicate_paths": 0,
+        "static_fallback_docs": 0,
+        "fallback_docs_count": 0,
+        "dropped_mermaid_count": 0,
+        "truncated_nodes_count": 0,
+        "double_request_calls": 0,
+        "wasted_share_pct": 0,
+        "docs_with_escaped_brackets_in_code": "0/99",
+        "frameworks": [
+          "FastAPI",
+          "Next.js",
+          "React",
+          "Tailwind CSS"
+        ],
+        "batches": 18,
+        "callees_with_summary": "40/40",
+        "context_shorter_pct": 69.3,
+        "context_share_pct": 6.4,
+        "retries_resend_full_source": "0/3"
+      },
+      {
+        "run": "mono-node-2",
+        "repo": "mono",
+        "mode": "node",
+        "status": "done",
+        "coverage_pct": 100,
+        "documents": 100,
+        "avg_doc_chars": 587,
+        "avg_functions_per_doc": 1,
+        "prompt_tokens": 67480,
+        "completion_tokens": 38303,
+        "total_tokens": 105783,
+        "llm_calls": 22,
+        "ok_requests": 22,
+        "http_requests": 45,
+        "http_503": 23,
+        "http_429": 0,
+        "avg_prompt_per_request": 3067,
+        "wall_seconds": 703,
+        "ok_request_seconds": 145,
+        "halluc_first": "0/215",
+        "halluc_final": "0/212",
+        "mermaid_first": "20/23",
+        "mermaid_final": "23/23",
+        "pipeline_mermaid_before_pct": 91.3,
+        "pipeline_mermaid_after_pct": 100,
+        "pipeline_diagrams_checked": 23,
+        "tool_calls": {},
+        "node_retries": 3,
+        "schema_ok": true,
+        "schema_issues": [],
+        "api_equals_result_json": true,
+        "duplicate_paths": 0,
+        "static_fallback_docs": 0,
+        "fallback_docs_count": 0,
+        "dropped_mermaid_count": 0,
+        "truncated_nodes_count": 0,
+        "double_request_calls": 0,
+        "wasted_share_pct": 0,
+        "docs_with_escaped_brackets_in_code": "0/99",
+        "frameworks": [
+          "FastAPI",
+          "Next.js",
+          "React",
+          "Tailwind CSS"
+        ],
+        "batches": 18,
+        "callees_with_summary": "40/40",
+        "context_shorter_pct": 68.9,
+        "context_share_pct": 6.5,
+        "retries_resend_full_source": "0/3"
+      }
+    ],
+    "averages_vs_921b63b": {
+      "todo-module": {
+        "total_tokens": {
+          "921b63b": 268442.5,
+          "634d661": 221513.5,
+          "change_pct": -17.5
+        },
+        "prompt_tokens": {
+          "921b63b": 247805.5,
+          "634d661": 203264.5,
+          "change_pct": -18
+        },
+        "completion_tokens": {
+          "921b63b": 20637,
+          "634d661": 18249,
+          "change_pct": -11.6
+        },
+        "llm_calls": {
+          "921b63b": 16,
+          "634d661": 14.5,
+          "change_pct": -9.4
+        },
+        "http_requests": {
+          "921b63b": 47.5,
+          "634d661": 30,
+          "change_pct": -36.8
+        },
+        "http_503": {
+          "921b63b": 11.5,
+          "634d661": 0.5,
+          "change_pct": -95.7
+        },
+        "ok_request_seconds": {
+          "921b63b": 120.5,
+          "634d661": 101,
+          "change_pct": -16.2
+        },
+        "wall_seconds": {
+          "921b63b": 452.5,
+          "634d661": 213.5,
+          "change_pct": -52.8
+        },
+        "coverage_pct": {
+          "921b63b": 51.6,
+          "634d661": 55.1,
+          "change_pct": 6.8
+        },
+        "avg_doc_chars": {
+          "921b63b": 2191,
+          "634d661": 2182.5,
+          "change_pct": -0.4
+        },
+        "node_retries": {
+          "921b63b": null,
+          "634d661": null,
+          "change_pct": null
+        },
+        "dropped_mermaid_count": {
+          "921b63b": 0,
+          "634d661": 0,
+          "change_pct": null
+        }
+      },
+      "todo-node": {
+        "total_tokens": {
+          "921b63b": 260007.5,
+          "634d661": 238682,
+          "change_pct": -8.2
+        },
+        "prompt_tokens": {
+          "921b63b": 170563.5,
+          "634d661": 152752,
+          "change_pct": -10.4
+        },
+        "completion_tokens": {
+          "921b63b": 89444,
+          "634d661": 85930,
+          "change_pct": -3.9
+        },
+        "llm_calls": {
+          "921b63b": 50,
+          "634d661": 42,
+          "change_pct": -16
+        },
+        "http_requests": {
+          "921b63b": 122,
+          "634d661": 82.5,
+          "change_pct": -32.4
+        },
+        "http_503": {
+          "921b63b": 72.5,
+          "634d661": 40.5,
+          "change_pct": -44.1
+        },
+        "ok_request_seconds": {
+          "921b63b": 327,
+          "634d661": 299,
+          "change_pct": -8.6
+        },
+        "wall_seconds": {
+          "921b63b": 1800,
+          "634d661": 1136,
+          "change_pct": -36.9
+        },
+        "coverage_pct": {
+          "921b63b": 100,
+          "634d661": 100,
+          "change_pct": 0
+        },
+        "avg_doc_chars": {
+          "921b63b": 606,
+          "634d661": 655,
+          "change_pct": 8.1
+        },
+        "node_retries": {
+          "921b63b": 15.5,
+          "634d661": 8.5,
+          "change_pct": -45.2
+        },
+        "dropped_mermaid_count": {
+          "921b63b": 4,
+          "634d661": 3,
+          "change_pct": -25
+        }
+      },
+      "mono-module": {
+        "total_tokens": {
+          "921b63b": 207954,
+          "634d661": 175732.5,
+          "change_pct": -15.5
+        },
+        "prompt_tokens": {
+          "921b63b": 188655,
+          "634d661": 159205.5,
+          "change_pct": -15.6
+        },
+        "completion_tokens": {
+          "921b63b": 19299,
+          "634d661": 16527,
+          "change_pct": -14.4
+        },
+        "llm_calls": {
+          "921b63b": 19,
+          "634d661": 15.5,
+          "change_pct": -18.4
+        },
+        "http_requests": {
+          "921b63b": 44.5,
+          "634d661": 35.5,
+          "change_pct": -20.2
+        },
+        "http_503": {
+          "921b63b": 7,
+          "634d661": 4,
+          "change_pct": -42.9
+        },
+        "ok_request_seconds": {
+          "921b63b": 102,
+          "634d661": 121,
+          "change_pct": 18.6
+        },
+        "wall_seconds": {
+          "921b63b": 310,
+          "634d661": 281.5,
+          "change_pct": -9.2
+        },
+        "coverage_pct": {
+          "921b63b": 50.5,
+          "634d661": 50.5,
+          "change_pct": 0
+        },
+        "avg_doc_chars": {
+          "921b63b": 1559,
+          "634d661": 1657,
+          "change_pct": 6.3
+        },
+        "node_retries": {
+          "921b63b": null,
+          "634d661": null,
+          "change_pct": null
+        },
+        "dropped_mermaid_count": {
+          "921b63b": 0,
+          "634d661": 0,
+          "change_pct": null
+        }
+      },
+      "mono-node": {
+        "total_tokens": {
+          "921b63b": 109568.5,
+          "634d661": 107178,
+          "change_pct": -2.2
+        },
+        "prompt_tokens": {
+          "921b63b": 70748,
+          "634d661": 67925.5,
+          "change_pct": -4
+        },
+        "completion_tokens": {
+          "921b63b": 38820.5,
+          "634d661": 39252.5,
+          "change_pct": 1.1
+        },
+        "llm_calls": {
+          "921b63b": 21.5,
+          "634d661": 22,
+          "change_pct": 2.3
+        },
+        "http_requests": {
+          "921b63b": 52.5,
+          "634d661": 43.5,
+          "change_pct": -17.1
+        },
+        "http_503": {
+          "921b63b": 31,
+          "634d661": 21.5,
+          "change_pct": -30.6
+        },
+        "ok_request_seconds": {
+          "921b63b": 138,
+          "634d661": 137,
+          "change_pct": -0.7
+        },
+        "wall_seconds": {
+          "921b63b": 877.5,
+          "634d661": 575.5,
+          "change_pct": -34.4
+        },
+        "coverage_pct": {
+          "921b63b": 100,
+          "634d661": 100,
+          "change_pct": 0
+        },
+        "avg_doc_chars": {
+          "921b63b": 582.5,
+          "634d661": 605.5,
+          "change_pct": 3.9
+        },
+        "node_retries": {
+          "921b63b": 2.5,
+          "634d661": 3,
+          "change_pct": 20
+        },
+        "dropped_mermaid_count": {
+          "921b63b": 1,
+          "634d661": 0,
+          "change_pct": -100
+        }
+      }
+    },
+    "retry_prompt_vs_first": {
+      "todo-node-1": {
+        "first_chars": 10613,
+        "first_nodes": 5.9,
+        "retry_chars": 2821,
+        "retry_nodes": 1.4
+      },
+      "todo-node-2": {
+        "first_chars": 10626,
+        "first_nodes": 5.9,
+        "retry_chars": 3888,
+        "retry_nodes": 2.1
+      },
+      "mono-node-1": {
+        "first_chars": 7750,
+        "first_nodes": 5.5,
+        "retry_chars": 3256,
+        "retry_nodes": 1.3
+      },
+      "mono-node-2": {
+        "first_chars": 7756,
+        "first_nodes": 5.5,
+        "retry_chars": 2820,
+        "retry_nodes": 1.3
+      }
+    },
+    "retry_reasons": {
+      "todo-node-1": {
+        "mermaid": 13,
+        "invented_name": 1
+      },
+      "todo-node-2": {
+        "mermaid": 15
+      },
+      "mono-node-1": {
+        "mermaid": 3,
+        "invented_name": 1
+      },
+      "mono-node-2": {
+        "invented_name": 2,
+        "mermaid": 2
+      }
+    },
+    "mechanism_probe_offline": {
+      "label": "MECHANISM TEST - scripted fake LLM, offline. Not a model-quality result.",
+      "topological": {
+        "satisfied": 239,
+        "crossBatch": 239,
+        "creation_order_control_violated": 34
+      },
+      "partial_retry": {
+        "missing": {
+          "resend_whole": "0/188",
+          "saved_pct": {
+            "prompt": 23.37,
+            "completion": 83.9,
+            "total": 52.2,
+            "includingFirstAttempt": 21.09
+          }
+        },
+        "hallucination": {
+          "resend_whole": "0/188",
+          "saved_pct": {
+            "prompt": 19.5,
+            "completion": 83.9,
+            "total": 47.28,
+            "includingFirstAttempt": 19.64
+          }
+        },
+        "broken_mermaid": {
+          "resend_whole": "0/105",
+          "saved_pct": {
+            "prompt": 20.18,
+            "completion": 82.47,
+            "total": 46.29,
+            "includingFirstAttempt": 18.31
+          }
+        },
+        "three_faults_in_one_batch": {
+          "resend_whole": "0/186",
+          "saved_pct": {
+            "prompt": 8.87,
+            "completion": 59.49,
+            "total": 27.24,
+            "includingFirstAttempt": 12.87
+          }
+        }
+      },
+      "one_invalid_item": {
+        "requestedPerAttempt": [
+          6,
+          1
+        ]
+      },
+      "always_broken_mermaid": {
+        "diagramsChecked": 105,
+        "mermaidSuccessBeforePercent": 49.52,
+        "mermaidSuccessAfterPercent": 49.52,
+        "hallucinatedBeforeRetry": 0,
+        "hallucinatedAfterRetry": 0
+      },
+      "always_broken_mermaid_note": "probe dùng '->' (lỗi cú pháp autoFixMermaidSyntax cố ý không sửa)",
+      "hallucination_exhausted": {
+        "documentContainsFakeSymbol": false,
+        "note": "P1 đã sửa: doc vẫn bẩn sau retry được thay bằng buildStaticFallbackNodeDoc"
+      },
+      "duplicate_paths": {
+        "fixtureDocuments": 4,
+        "fixtureDistinctPaths": 4,
+        "note": "buildUniqueNodeDocPaths thêm hậu tố _L<dòng>"
+      },
+      "batch_cap": [
+        {
+          "maxNodeBatches": 40,
+          "batchesProcessed": 32,
+          "documents": 188,
+          "nodesWithoutDocument": 0,
+          "checks": 188
+        },
+        {
+          "maxNodeBatches": 30,
+          "batchesProcessed": 30,
+          "documents": 169,
+          "nodesWithoutDocument": 19,
+          "checks": 169
+        },
+        {
+          "maxNodeBatches": 20,
+          "batchesProcessed": 20,
+          "documents": 114,
+          "nodesWithoutDocument": 74,
+          "checks": 114
+        },
+        {
+          "maxNodeBatches": 10,
+          "batchesProcessed": 10,
+          "documents": 58,
+          "nodesWithoutDocument": 130,
+          "checks": 58
+        }
+      ]
+    }
   },
   "code_921b63b": {
     "label": "PR #26, branch KAN-25 (chưa merge), base e22acd8",

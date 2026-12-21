@@ -9,6 +9,7 @@ import {
   generateOverviewDocumentWithSelfCheck,
   LLMClient,
   MetricsTracker,
+  validateFinalJobOutput,
   type LLMProviderName,
 } from "../ai_harness/index.js";
 import {
@@ -329,6 +330,7 @@ export class MockJobQueue implements JobQueue {
       };
 
       // Bước 1: Ghi file JSON kết quả ra đĩa cứng local
+      validateFinalJobOutput(resultPayload);
       const resultPath = await this.fileStorage.saveJobResult(jobId, resultPayload);
 
       // Bước 2: Cập nhật trạng thái "done" kèm bản sao lưu jsonb lên Supabase/JobStore
@@ -1473,6 +1475,9 @@ export class TreeSitterJobQueue implements JobQueue {
 
         totalToolCalls += nodeRes.toolCallsCount;
         totalAttemptsUsed += nodeRes.attemptsUsed;
+        if (nodeRes.documents.length > 0 && nodeRes.fallbackDocsCount === nodeRes.documents.length) {
+          throw new Error("INVALID_NODE_OUTPUT: Không có tài liệu mới nào vượt qua kiểm tra.");
+        }
         fallbackDocsCount += nodeRes.fallbackDocsCount;
         droppedMermaidCount += nodeRes.droppedMermaidCount;
         truncatedNodesCount += nodeRes.truncatedNodesCount;
@@ -1593,6 +1598,9 @@ export class TreeSitterJobQueue implements JobQueue {
 
           totalToolCalls += genResult.toolCallsCount;
           totalAttemptsUsed += genResult.attemptsUsed;
+          if (!genResult.finalVerification.passed) {
+            throw new Error(`INVALID_MODULE_OUTPUT: ${group.docId} không vượt qua kiểm tra sau ${genResult.attemptsUsed} lượt.`);
+          }
           generatedModuleEntries.push({ group, doc: genResult.document });
           this.setProgress(
             jobId,
@@ -1635,7 +1643,8 @@ export class TreeSitterJobQueue implements JobQueue {
           branch: cloned.branch,
           commitSha: resolvedCommitSha,
           moduleDocs: overviewInputDocs,
-          fullCodeMap,
+          // Overview và bản dự phòng chỉ được liên kết ID có trong JSON trả cho client.
+          fullCodeMap: codeMap,
           projectInfo,
           maxRetries: 3,
         });
@@ -1684,6 +1693,7 @@ export class TreeSitterJobQueue implements JobQueue {
       };
 
       // 6a. Lưu file kết quả vật lý ra data/jobs/<job_id>/result.json
+      validateFinalJobOutput(resultPayload);
       const resultPath = await this.fileStorage.saveJobResult(jobId, resultPayload);
       const metricsSummary = metrics.summarize();
       const providerInfo = llm.getProviderInfo();

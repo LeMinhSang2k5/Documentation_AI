@@ -255,6 +255,9 @@ describe("AI Harness Chaos, Anti-Hallucination & Resilience (TC-AI-01..08, TC-SE
     expect(res.attemptsUsed).toBe(4);
     expect(res.finalVerification.passed).toBe(false);
     expect(res.finalVerification.hallucinatedSymbols.length).toBeGreaterThan(0);
+    expect(res.document.markdown).not.toContain("fakeDatabaseCall");
+    expect(res.document.source_node_ids).not.toContain("fn_does_not_exist");
+    expect(res.document.mermaid_diagram).toBeNull();
 
     metrics.recordDocumentCheck({
       hallucinatedCount: res.finalVerification.hallucinatedSymbols.length,

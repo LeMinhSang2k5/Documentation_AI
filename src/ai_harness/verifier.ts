@@ -227,7 +227,7 @@ export function findHallucinatedSymbolsInText(
 }
 
 export function verifyDocument(
-  doc: Pick<DocItem, "markdown" | "mermaid_diagram" | "source_node_ids" | "specs">,
+  doc: Pick<DocItem, "markdown" | "mermaid_diagram" | "source_node_ids" | "specs"> & { title?: string },
   codeMap: CodeMapNode[],
   allowedReferenceCodeMap?: CodeMapNode[],
   referenceSourceText?: string,
@@ -253,7 +253,7 @@ export function verifyDocument(
   );
 
   const mermaidCheck = precomputedMermaidCheck ?? kiem_tra_cu_phap_so_do(doc.mermaid_diagram);
-  const fullOutputForLeakCheck = [combinedText, doc.mermaid_diagram ?? ""].join("\n");
+  const fullOutputForLeakCheck = [doc.title ?? "", combinedText, doc.mermaid_diagram ?? ""].join("\n");
   const promptLeakageFindings = detectOutputPromptLeakage(fullOutputForLeakCheck);
 
   const feedbackParts: string[] = [];
@@ -370,7 +370,6 @@ export async function generateDocumentWithSelfCheck(params: {
   const allToolCallsLog: ToolCallLogEntry[] = [];
   let initialMermaidValid = false;
   let initialVerification: VerificationResult | undefined;
-  let lastDoc: DocItem | null = null;
   let lastVerification: VerificationResult | null = null;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -462,7 +461,6 @@ export async function generateDocumentWithSelfCheck(params: {
       initialVerification = verification;
     }
 
-    lastDoc = candidateDoc;
     lastVerification = verification;
 
     if (verification.passed) {
@@ -487,21 +485,29 @@ export async function generateDocumentWithSelfCheck(params: {
         verification.feedbackForRetry ?? "",
         "",
         "Bản nháp trước:",
-        JSON.stringify(parsed, null, 2),
+        verification.promptLeakageFindings?.length ? "[Đã ẩn bản nháp]" : JSON.stringify(parsed, null, 2),
         "",
         "Hãy sửa triệt để toàn bộ lỗi trên và trả về JSON hợp lệ.",
       ].join("\n");
     }
   }
 
-  if (!lastDoc || !lastVerification) {
+  if (!lastVerification) {
     throw new Error(
       `Không thể sinh JSON hợp lệ cho ${params.targetFilePath} sau ${maxRetries + 1} lần gọi.`
     );
   }
 
   return {
-    document: lastDoc,
+    // Giữ chẩn đoán của lần kiểm tra cuối cho benchmark, không trả bản nháp lỗi.
+    document: {
+      doc_id: params.docId,
+      path: params.docPath,
+      title: "Tài liệu chưa xác minh",
+      markdown: "Không thể xác minh nội dung sau các lượt tự sửa.",
+      mermaid_diagram: null,
+      source_node_ids: [],
+    },
     attemptsUsed: maxRetries + 1,
     initialMermaidValid,
     ...(initialVerification ? { initialVerification } : {}),

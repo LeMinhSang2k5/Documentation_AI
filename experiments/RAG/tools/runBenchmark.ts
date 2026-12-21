@@ -69,6 +69,13 @@ process.env.MAX_NODES_PER_DOC = "60";
 process.env.MAX_AI_NODE_BATCHES = "40";
 process.env.DOC_GROUPING_MODE = "feature";
 process.env.DOC_GRANULARITY = mode;
+// Từ PR #27–#28: luôn chạy mới (không lấy job `done` cũ, không tái dùng tài liệu), 1 lô mỗi lần như mặc định,
+// và không chuyển sang Groq/OpenRouter để mọi lượt dùng đúng 1 model.
+process.env.DISABLE_JOB_CACHE = "true";
+process.env.ENABLE_AUTO_INCREMENTAL_REUSE = "false";
+process.env.NODE_BATCH_CONCURRENCY ??= "1";
+process.env.LLM_FALLBACK_PROVIDERS = "";
+process.env.LLM_FALLBACK_PROVIDER = "";
 
 fs.mkdirSync(outDir, { recursive: true });
 const redact = (s: string): string => s.split(secret).join("[REDACTED]");
@@ -88,6 +95,10 @@ const realFetch = globalThis.fetch;
 const fetchRetries = Number(args["fetch-retries"]);
 globalThis.fetch = async (input, init) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (/openrouter\.ai|groq\.com/.test(url)) {
+    append("http.jsonl", { at: Date.now(), blocked: "cross_provider_failover" });
+    return new Response("{}", { status: 503 });
+  }
   if (!url.includes("generativelanguage.googleapis.com")) return realFetch(input, init);
   if (!url.includes(":generateContent")) {
     append("http.jsonl", { at: Date.now(), blocked: "model_fallback_discovery" });
@@ -243,6 +254,9 @@ fs.writeFileSync(
         requested_commit: args.commit,
         resolved_commit: job.commit_sha,
         delay_ms: Number(args.delay),
+        node_batch_concurrency: process.env.NODE_BATCH_CONCURRENCY,
+        job_cache_disabled: true,
+        auto_incremental_reuse: false,
         wall_ms: Date.now() - started,
         metrics_summary: summary,
       },

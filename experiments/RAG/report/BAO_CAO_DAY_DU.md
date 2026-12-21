@@ -1,50 +1,58 @@
-# Báo cáo so sánh DOC_GRANULARITY=module và DOC_GRANULARITY=node (đo lại trên PR #26)
+# Báo cáo so sánh DOC_GRANULARITY=module và DOC_GRANULARITY=node (đo lại trên `main` sau PR #26–#30)
 
 > **Dự án:** Code Documentation Generator — Nhóm 2.1<br>
-> **Phạm vi:** Đo hai chế độ sinh tài liệu trên `921b63b` (PR #26, branch KAN-25), so với hai lần đo trước trên `8b15cb6` và `93e1cdd`<br>
+> **Phạm vi:** Đo hai chế độ sinh tài liệu trên `main` tại `634d661` (đã merge PR #26–#30), so với ba lần đo trước trên `921b63b` (PR #26), `8b15cb6` và `93e1cdd`<br>
 > **Kiểm thử, đo đạc và trình bày:** Phat Hiep Le<br>
-> **Thời gian đo:** 10/12/2026<br>
-> **Bản đo trên `93e1cdd`:** [history/BAO_CAO_DAY_DU.md](history/BAO_CAO_DAY_DU.md). **Giải thích code từ 06/12 tới `8b15cb6`:** [GIAI_THICH_CODE.md](GIAI_THICH_CODE.md)
+> **Thời gian đo:** 21/12/2026<br>
+> **Bản đo trên `93e1cdd`:** [history/BAO_CAO_DAY_DU.md](history/BAO_CAO_DAY_DU.md). **Giải thích code từ 06/12 tới `634d661`:** [GIAI_THICH_CODE.md](GIAI_THICH_CODE.md)
 
 ## 1. Kết luận chính
 
-**PR #26 sửa được lỗi tốn kém nhất của `node`. Token của `node` giảm khoảng 63%, nên `node` giờ không còn đắt hơn `module`, trong khi vẫn có tài liệu cho 100% số hàm. Nên merge PR #26, rồi sửa tiếp phần sơ đồ Mermaid và ngưỡng báo lỗi 429.**
+**Sau PR #26–#30, `node` rẻ thêm một chút và ít lỗi hơn. Phần lớn lợi ích đến từ việc sửa Mermaid bằng code. Bốn lỗi còn treo ở PR #26 đã được sửa. Việc còn lại: xử lý Mermaid sai cấu trúc, đưa `fallback_docs_count` ra API, và đo riêng hai tính năng mới (chạy song song, tái dùng tài liệu).**
 
 | Câu hỏi | Kết quả đo được |
 | :--- | :--- |
-| PR #26 thay đổi `node` thế nào? | Tổng token giảm 63,8% trên TodoAppCloud và 62,4% trên monorepo. Thời gian của các request thành công giảm 70–76%. Độ phủ vẫn 100%. |
-| Giờ `node` tốn hơn `module` bao nhiêu? | Không tốn hơn. Trên TodoAppCloud `node` ít hơn 3%, trên monorepo ít hơn 47%. Ở `8b15cb6`, `node` tốn hơn 173% và 72%. |
-| `module` có thay đổi không? | PR không nhắm vào `module`. Trên TodoAppCloud token gần như giữ nguyên (+2%). Trên monorepo tăng 23% do phải sửa sơ đồ nhiều hơn, nhiều khả năng là dao động của model. |
+| `main` thay đổi `node` thế nào so với PR #26? | Tổng token giảm 8,2% trên TodoAppCloud và 2,2% trên monorepo. Số retry trên Todo giảm từ 15,5 xuống 8,5 mỗi lượt. Độ phủ vẫn 100%. |
+| Giờ `node` tốn hơn `module` bao nhiêu? | Trên TodoAppCloud `node` tốn hơn 8%. Trên monorepo `node` ít hơn 39%. Ở PR #26 là −3% và −47%: `module` giảm nhiều hơn `node`. |
+| `module` có thay đổi không? | Có. Token giảm 17,5% (Todo) và 15,5% (monorepo), chủ yếu vì bước tự sửa Mermaid cũng chạy ở `module`, nên AI ít phải gọi công cụ kiểm tra sơ đồ. |
 | Có bịa tên hàm không? | Bản cuối của cả 8 lượt không có tên bịa. |
-| Sơ đồ Mermaid thì sao? | Mọi sơ đồ còn lại trong bản cuối của `node` đều hợp lệ. Nhưng lần đầu tiên có sơ đồ bắt buộc bị bỏ: **10/256** (3,9%), vì PR tắt công cụ để AI tự kiểm tra sơ đồ (mục 7). |
+| Sơ đồ Mermaid thì sao? | Sơ đồ bắt buộc bị bỏ giảm từ **10/256** xuống **6/256**, tất cả ở Todo. Pipeline báo 89,5% sơ đồ của `node` trên Todo đúng ngay lượt đầu (PR #26: 81,9%). |
 | Có phá hợp đồng với Nhóm 2.2 không? | Không. Cả 8 lượt đều đúng schema, và kết quả qua API giống hệt `result.json`. |
-| Các lỗi P0–P2 lần trước đã sửa chưa? | Đã sửa 7 lỗi, trong đó có lỗi gọi Gemini hai lần, Partial Retry và tỷ lệ Mermaid. Còn dở: lỗi 429 mới sửa một phần, tài liệu có tên bịa sau khi hết retry vẫn được nhận, và trùng `path` (mục 7). |
+| Các lỗi lần trước đã sửa chưa? | 4 lỗi còn treo ở PR #26 đã được sửa: tài liệu có tên bịa sau retry, trùng `path`, đếm sai `hallucinatedAfterRetry`, ngưỡng 429 (50% → 20%). Lỗi Mermaid đỡ nhiều nhưng chưa hết (mục 7). |
 
 ---
 
 ## 2. Code đã thay đổi gì
 
-Có 3 lần đo. Phần giải thích chi tiết các thay đổi tới `8b15cb6` nằm trong [GIAI_THICH_CODE.md](GIAI_THICH_CODE.md).
+Có 4 lần đo. Phần giải thích chi tiết nằm trong [GIAI_THICH_CODE.md](GIAI_THICH_CODE.md).
 
 | Code | Thời điểm | Nội dung chính |
 | :--- | :--- | :--- |
 | `93e1cdd` | 06/12 | PR #19 tạo chế độ `node`: chia lô theo thứ tự Tô-pô, Graph-Lookup và Partial Retry |
 | `8b15cb6` | 09/12 | Sau các merge #21–#24: tối ưu prompt v3 cho `module`, `promptGuard`, cờ `require_mermaid`, gom lô từ dưới lên, ghép tiền tố route |
-| **`921b63b`** | 10/12 | **PR #26 (branch KAN-25, chưa merge, dựa trên `e22acd8` = `8b15cb6` + báo cáo #25):** sửa các lỗi trong báo cáo đo trên `8b15cb6` |
+| `921b63b` | 10/12 | PR #26 (KAN-25): bỏ gọi Gemini hai lần, Partial Retry chỉ gửi hàm còn lỗi, kiểm tra `summary`, tính đúng tỷ lệ Mermaid |
+| **`634d661`** | 20/12 | **`main` sau khi merge PR #26–#30** |
 
-**PR #26 thay đổi những gì**
+**PR #27–#30 thay đổi những gì (phần ảnh hưởng tới RAG)**
 
-| Thay đổi | Code |
-| :--- | :--- |
-| Mặc định **tắt Tool Calling** ở `node` (bật lại bằng `NODE_ENABLE_TOOLS=true`), để request đầu đã gửi kèm JSON Schema. Prompt ghi rõ `specs` là mảng `{ key, value }`. Lượt gọi lại không đưa lại bản nháp sai vào hội thoại nữa | [nodeBatchGenerator.ts:638](../../../src/ai_harness/nodeBatchGenerator.ts#L638), [jobQueue.ts:1016](../../../src/api/jobQueue.ts#L1016), [llmClient.ts:319](../../../src/ai_harness/llmClient.ts#L319), [node_batch_prompt.txt](../../../src/ai_harness/prompts/node_batch_prompt.txt) |
-| Partial Retry: từ lượt thử lại thứ hai, chỉ đọc mã nguồn và dựng ngữ cảnh Graph-Lookup cho những hàm còn lỗi | [nodeBatchGenerator.ts:708](../../../src/ai_harness/nodeBatchGenerator.ts#L708) |
-| Kiểm tra schema theo từng item, nên một item lỗi không làm hỏng cả lô | [nodeBatchGenerator.ts:852](../../../src/ai_harness/nodeBatchGenerator.ts#L852) |
-| Kiểm tra tên bịa và rò rỉ prompt trong `summary` trước khi lưu vào cache Graph-Lookup. Hết lượt retry mà vẫn lỗi thì dùng tóm tắt tĩnh | [verifier.ts:207](../../../src/ai_harness/verifier.ts#L207), [nodeBatchGenerator.ts:950](../../../src/ai_harness/nodeBatchGenerator.ts#L950), [L1046](../../../src/ai_harness/nodeBatchGenerator.ts#L1046) |
-| Tỷ lệ Mermaid chỉ tính các hàm có `require_mermaid = true`. Sơ đồ bị bỏ được ghi là không đạt và đếm vào `dropped_mermaid_count` | [metrics.ts:55](../../../src/ai_harness/metrics.ts#L55), [nodeBatchGenerator.ts:1040](../../../src/ai_harness/nodeBatchGenerator.ts#L1040) |
-| Lỗi 429: ném `LLM_QUOTA_EXCEEDED` khi hơn 50% số hàm phải dùng khung mẫu vì 429. Ghi thêm `fallback_docs_count` | [nodeBatchGenerator.ts:514](../../../src/ai_harness/nodeBatchGenerator.ts#L514), [L1099](../../../src/ai_harness/nodeBatchGenerator.ts#L1099), [jobQueue.ts:1203](../../../src/api/jobQueue.ts#L1203) |
-| Giữ nguyên `<` `>` trong code span và khối code; chỉ escape phần văn bản thường | [promptGuard.ts:240](../../../src/ai_harness/promptGuard.ts#L240) |
+| Thay đổi | Commit | Có trong lần đo này? |
+| :--- | :--- | :--- |
+| `autoFixMermaidSyntax`: tự bọc nháy nhãn flowchart có `():/,<>&;{}[]"` và đổi tên nút `end`, không tốn token. Chạy ở cả `node`, `module` và overview | `ddadf08` | **Có** |
+| Ngưỡng báo lỗi 429 hạ từ 50% xuống **20%** số hàm | `ddadf08` | Có (không gặp 429) |
+| Tách cụm quá lớn trong overview theo thư mục cấp 2 (`extractSubsystemBucketKey`) | `ddadf08` | Có |
+| Prompt `node` tách thành `node_batch_core_prompt.txt` (2.559 ký tự) và `node_batch_short_prompt.txt` (800 ký tự) | `ddadf08`, `0f1f12b` | **Có** |
+| Hết retry mà tài liệu vẫn có tên bịa hoặc rò prompt thì thay bằng tài liệu tĩnh (`buildStaticFallbackNodeDoc`) | `4572cde` (PR #29) | Có |
+| `hallucinatedCount` tách riêng tài liệu và `summary`; chỉ đếm những gì thật sự được lưu | `4572cde` | Có |
+| `buildUniqueNodeDocPaths`: thêm hậu tố `_L<dòng>` khi hai hàm trùng `path` | `4572cde` | Có (2 repo test không bị trùng) |
+| `truncated_nodes_count`: báo số hàm bị cắt khi vượt `MAX_AI_NODE_BATCHES` | `4572cde` | Có (= 0) |
+| Nhận diện framework bỏ qua `examples/`, `fixtures/`, `tests/`, `docs/`... | `4572cde` | Có, nhưng 2 repo test không có các thư mục này |
+| Chạy song song các lô cùng tầng Tô-pô (`NODE_BATCH_CONCURRENCY`, 1–5, mặc định 1), tự hạ về 1 khi gặp 429 | `7b22be1` | **Không** (đặt = 1) |
+| Tái dùng tài liệu cũ khi commit đổi (`planIncrementalNodeReuse`, mặc định bật) | `084e952` | **Không** (tắt) |
+| Cache job theo commit (`git ls-remote`), `granularity` theo từng request | `1466266` | **Không** (tắt bằng `DISABLE_JOB_CACHE`) |
+| Thêm Groq, OpenRouter và tự chuyển nhà cung cấp khi lỗi | `0c1cf8e` | **Không** (chặn, chỉ dùng Gemini) |
+| `progress` trong `GET /jobs/:id`, ETag 304, giảm truy vấn Supabase, Docker, `/health`, graceful shutdown | `5d857b4`, `c8dc03c`, `b056d46`, `4572cde`, `8ab6d98` | Không ảnh hưởng token |
 
-PR không đổi hợp đồng API, không đổi cách chia lô, và không đổi luồng `module`. Riêng với `module`, chỉ có bộ lọc đầu ra và câu lệnh ở bước gọi lại là thay đổi.
+PR #31 (KAN-29: gzip, dọn dữ liệu cũ, tối ưu parser) đang mở và không thuộc phần RAG, nên chưa đo.
 
 ---
 
@@ -52,228 +60,181 @@ PR không đổi hợp đồng API, không đổi cách chia lô, và không đ�
 
 | Yếu tố cố định | Giá trị |
 | :--- | :--- |
-| Phiên bản code | `921b63b` cho cả hai chế độ |
+| Phiên bản code | `634d661` cho cả hai chế độ |
 | Model | `gemini-3.5-flash-lite`, đã kiểm tra trên từng phản hồi |
 | Temperature | `0` |
 | Nghỉ giữa các lượt gọi | `AI_INTER_DOC_DELAY_MS=8000` |
 | Repo fullstack | `LeMinhSang2k5/TodoAppCloud` @ `58629bb3d8713716511c1c59263c3f8c86816474` (46 file, 188 hàm) |
 | Repo monorepo | `cording12/next-fast-turbo` @ `0b135d79b59a1b347ad3659924f09564cb7b24b7` (99 hàm) |
+| Tính năng mới bị tắt | `DISABLE_JOB_CACHE=true`, `ENABLE_AUTO_INCREMENTAL_REUSE=false`, `NODE_BATCH_CONCURRENCY=1`, `LLM_FALLBACK_PROVIDERS` rỗng; request tới Groq/OpenRouter bị chặn (0 request bị chặn trong cả 8 lượt) |
 
-Cách chạy giống hai lần trước:
+Cách chạy giống các lần trước:
 
 - Mỗi lượt đi qua HTTP API thật: `POST /analyze` rồi `GET /jobs/:job_id`.
-- Không ghi gì vào Supabase.
+- Không ghi gì vào Supabase (dùng `JobStore` trong RAM).
 - Công cụ đo chặn việc tự chuyển sang model dự phòng, nên mọi lượt dùng cùng một model.
+- 3 key `GEMINI_API_KEY1/2/3` trong `.env` của repo, 3 lane song song, mỗi lane một key.
 
-Lần này dùng 3 key `GEMINI_API_KEY1/2/3` trong `.env` của repo, chạy 3 lane song song, mỗi lane một key.
+**Các lượt đã chạy:** 2 repo × 2 chế độ × 2 lượt, từ 13:52 đến 14:21. **Cả 8 lượt hợp lệ ngay từ lần chạy đầu:** 0 tài liệu khung mẫu, 0 lỗi 429, đúng model.
 
-**Các lượt đã chạy:** 2 repo × 2 chế độ × 2 lượt, từ 17:13 đến 18:01. **Cả 8 lượt hợp lệ ngay từ lần chạy đầu:** 0 tài liệu khung mẫu, 0 lỗi 429, đúng model.
-
-**Gemini vẫn quá tải** (4–78 lỗi 503 mỗi lượt):
-
-- Công cụ đo tự chờ rồi gửi lại, với khoảng chờ tăng dần 4, 8, 16, 32, 60 giây, tối đa 6 lần. Mỗi lần gửi có hạn 45 giây riêng.
-- Request bị 503 không tốn token, nên số token không bị ảnh hưởng. Thời gian chạy thì bị kéo dài, nên khi so tốc độ nên dùng **thời gian của các request thành công**.
+**Gemini vẫn quá tải nhưng nhẹ hơn** (0–46 lỗi 503 mỗi lượt; PR #26 là 4–78). Công cụ đo tự chờ rồi gửi lại, khoảng chờ tăng dần 4, 8, 16, 32, 60 giây, tối đa 6 lần, mỗi lần có hạn 45 giây. Request bị 503 không tốn token. Khi so tốc độ nên dùng **thời gian của các request thành công**.
 
 ---
 
 ## 4. Bảng so sánh định lượng
 
-Số trong bảng là trung bình 2 lượt. Số liệu từng lượt nằm trong [so_lieu.json](so_lieu.json).
+Số trong bảng là trung bình 2 lượt. Số liệu từng lượt nằm trong [so_lieu.json](so_lieu.json) (`code_634d661`).
 
-### 4.1. Độ phủ và cấu trúc (`921b63b`)
+### 4.1. Độ phủ và cấu trúc (`634d661`)
 
 | Chỉ số | Todo: module | Todo: node | Mono: module | Mono: node |
 | :--- | ---: | ---: | ---: | ---: |
 | Số tài liệu (gồm overview) | 13 | 189 | 14 | 100 |
-| Hàm có trong `source_node_ids` | 51,6% | **100%** | 50,5% | **100%** |
-| Số hàm trung bình mỗi tài liệu | 8,1 | 1 | 3,8 | 1 |
-| Ký tự trung bình mỗi tài liệu | 2.191 | 606 | 1.559 | 583 |
-| Số ký tự tính trên mỗi hàm của repo | 140 | 606 | 205 | 583 |
-| ID tham chiếu lỗi | 0 | 0 | 0 | 0 |
+| Hàm có trong `source_node_ids` | 55,1% | **100%** | 50,5% | **100%** |
+| Số hàm trung bình mỗi tài liệu | 8,9 | 1 | 3,8 | 1 |
+| Ký tự trung bình mỗi tài liệu | 2.183 | 655 | 1.657 | 606 |
+| `path` trùng | 0 | 0 | 0 | 0 |
 
-Độ phủ không tính trang overview. Độ phủ của `module` ở từng lượt: Todo 52,7% và 50,5%; monorepo 50,5% ở cả hai lượt.
+Độ phủ không tính trang overview. Độ phủ của `module` ở từng lượt: Todo 54,3% và 55,9%; monorepo 50,5% ở cả hai lượt.
 
-**Qua 3 phiên bản code**
+**Qua 4 phiên bản code**
 
 | Chỉ số | Todo: module | Todo: node | Mono: module | Mono: node |
 | :--- | :--- | :--- | :--- | :--- |
-| Độ phủ (`93e1cdd` → `8b15cb6` → `921b63b`) | 58,8% → 52,9% → 51,6% | 100% → 100% → 100% | 56,1% → 51,0% → 50,5% | 100% → 100% → 100% |
-| Ký tự trung bình mỗi tài liệu | 3.861 → 2.172 → 2.191 | 686 → 690 → **606** | 3.001 → 1.540 → 1.559 | 645 → 559 → 583 |
-
-**`specs` của `node` theo đúng prompt hơn.** Prompt mới yêu cầu hàm `core` có đủ 4 mục `specs`:
-
-| Lượt | Hàm `core` có 4 mục ở `8b15cb6` | Ở `921b63b` |
-| :--- | ---: | ---: |
-| todo-node-1 | 105/175 | **119/175** |
-| mono-node-1 | 26/83 | **69/83** |
-
-Hàm `short` vẫn có 2 mục như trước.
+| Độ phủ (`93e1cdd` → `8b15cb6` → `921b63b` → `634d661`) | 58,8% → 52,9% → 51,6% → **55,1%** | 100% (cả 4) | 56,1% → 51,0% → 50,5% → **50,5%** | 100% (cả 4) |
+| Ký tự trung bình mỗi tài liệu | 3.861 → 2.172 → 2.191 → 2.183 | 686 → 690 → 606 → **655** | 3.001 → 1.540 → 1.559 → 1.657 | 645 → 559 → 583 → **606** |
 
 ### 4.2. Chống ảo giác và sơ đồ Mermaid
 
 | Chỉ số (đo lại cùng một cách, tổng 2 lượt) | Todo: module | Todo: node | Mono: module | Mono: node |
 | :--- | ---: | ---: | ---: | ---: |
-| Tên nghi bịa, bản nháp đầu | 0/208 | 0/1.085 | 0/110 | 1/479 |
-| Tên nghi bịa, bản cuối | **0/174** | **0/1.096** | **0/105** | **0/471** |
-| Sơ đồ hợp lệ, bản nháp đầu | 22/26 (84,6%) | 172/210 (81,9%) | 20/26 (76,9%) | 43/46 (93,5%) |
-| Sơ đồ hợp lệ, bản cuối | 24/24 | 202/202 | 25/26 | 44/44 |
-| Sơ đồ bắt buộc bị bỏ | – | **8/210** | – | **2/46** |
+| Tên nghi bịa, bản nháp đầu | 0/191 | 0/814 | 0/130 | 1/430 |
+| Tên nghi bịa, bản cuối | **0/163** | **0/814** | **0/118** | **0/428** |
+| Sơ đồ hợp lệ, bản nháp thô của AI | 25/26 (96,2%) | 173/214 (80,8%) | 23/26 (88,5%) | 38/46 (82,6%) |
+| Sơ đồ hợp lệ, bản cuối | 24/24 | 204/204 | 26/26 | 46/46 |
+| Sơ đồ bắt buộc bị bỏ | – | **6/210** | – | **0/46** |
 
-**So với `8b15cb6`**
+"Bản nháp thô" là sơ đồ AI trả về, trước bước tự sửa. Số pipeline báo (bảng dưới) là sau bước tự sửa.
 
-| Chỉ số | Todo: module | Todo: node | Mono: module | Mono: node |
-| :--- | :--- | :--- | :--- | :--- |
-| Sơ đồ hợp lệ, bản nháp đầu | 84,6% → 84,6% | 85,9% → **81,9%** | 88,5% → 76,9% | 84,8% → **93,5%** |
-| Sơ đồ bắt buộc bị bỏ | – | 0 → **8** | – | 0 → **2** |
-| Tên nghi bịa, bản nháp đầu | 1/202 → 0/208 | 3/1.024 → 0/1.085 | 1/122 → 0/110 | 0/407 → 1/479 |
-
-- **Sơ đồ bị bỏ ở `node`:** gần như toàn bộ là lỗi cú pháp vì nhãn chứa dấu ngoặc tròn mà không bọc nháy, ví dụ `G[Bắt lỗi catch (err)]`, `E[Try JSON.parse(raw)]`. Ở `8b15cb6`, AI tự gọi `kiem_tra_cu_phap_so_do` 24–35 lần mỗi lượt trên Todo để sửa trước khi trả lời. PR #26 đã tắt công cụ này, nên lỗi chỉ được bắt ở vòng retry. Sau 2 lần retry mà vẫn sai thì sơ đồ bị bỏ.
-- **Ở `module` trên monorepo, bản cuối có 1 sơ đồ bị bộ kiểm tra đánh dấu sai** (`mono-module-2`, tài liệu `demo_goal`). Nhãn đã được bọc nháy nhưng có chứa `[200, 400]`. Nhiều khả năng đây là luật kiểm tra tự viết trong `checkMermaid` báo nhầm. Việc này không liên quan tới PR #26.
-
-**Số do pipeline tự báo cáo** (để đối chiếu với `metrics.json`)
+**Số do pipeline tự báo cáo** (lượt 1 / lượt 2)
 
 | Chỉ số | Todo: module | Todo: node | Mono: module | Mono: node |
 | :--- | ---: | ---: | ---: | ---: |
 | `hallucinationRatePercent` | 0% / 0% | 0% / 0% | 0% / 0% | 0% / 0% |
-| `diagramsChecked` | 13 / 13 | **105 / 105** (trước: 188) | 13 / 13 | **23 / 23** (trước: 99) |
-| `mermaidSuccessBeforePercent` | 84,62% / 84,62% | 77,14% / 86,67% | 61,54% / 92,31% | 91,30% / 95,65% |
-| Tỷ lệ đúng khi đo lại, bản nháp | 84,6% / 84,6% | 77,1% / 86,7% | 61,5% / 92,3% | 91,3% / 95,7% |
-| `mermaidSuccessAfterPercent` | 100% / 100% | **94,29% / 98,10%** | 100% / 92,31% | **91,30%** / 100% |
-| `dropped_mermaid_count` (mới) | 0 / 0 | 6 / 2 | 0 / 0 | 2 / 0 |
+| `diagramsChecked` | 13 / 13 | 105 / 105 | 13 / 13 | 23 / 23 |
+| `mermaidSuccessBeforePercent` | 100% / 92,31% | **90,48% / 88,57%** | 92,31% / 84,62% | 91,30% / 91,30% |
+| `mermaidSuccessAfterPercent` | 100% / 100% | **97,14% / 97,14%** | 100% / 100% | **100% / 100%** |
+| `dropped_mermaid_count` | 0 / 0 | 3 / 3 | 0 / 0 | 0 / 0 |
 
-**Số pipeline báo cho `node` giờ đã khớp với số đo lại.** Ở `8b15cb6`, pipeline báo 92% trong khi đo lại chỉ được 86%, vì hàm không có sơ đồ cũng được tính là hợp lệ. Bây giờ mẫu số chỉ gồm các hàm bắt buộc có sơ đồ, và sơ đồ bị bỏ được tính là không đạt. Vì vậy `mermaidSuccessAfterPercent` không còn luôn là 100%.
+**So với PR #26 (`921b63b`)**
 
-**Dấu `<` `>` trong code span.** Đếm số tài liệu có `&lt;` hoặc `&gt;` nằm bên trong `` `...` ``. Code span được tách bằng cùng regex với `promptGuard`.
+| Chỉ số | Todo: module | Todo: node | Mono: module | Mono: node |
+| :--- | :--- | :--- | :--- | :--- |
+| `mermaidSuccessBeforePercent` (trung bình) | 84,6% → **96,2%** | 81,9% → **89,5%** | 76,9% → **88,5%** | 93,5% → 91,3% |
+| `mermaidSuccessAfterPercent` (trung bình) | 100% → 100% | 96,2% → **97,1%** | 96,2% → **100%** | 95,7% → **100%** |
+| Sơ đồ bắt buộc bị bỏ | – | 8 → **6** | – | 2 → **0** |
+| Lần retry mỗi lượt | – | 15,5 → **8,5** | – | 2,5 → 3 |
 
-| Cấu hình | `8b15cb6` (lượt 1 / lượt 2) | `921b63b` |
-| :--- | :--- | :--- |
-| Todo: node | 11/188 / 16/188 | **0 / 0** |
-| Mono: node | 19/99 / 23/99 | **0 / 0** |
-| Todo: module và Mono: module | 0–2 tài liệu mỗi lượt | **0** |
+- **Bước tự sửa có tác dụng rõ nhất ở Todo.** Trên Todo, bản nháp thô của AI vẫn đúng khoảng 81% như PR #26. Sau bước tự sửa, tỷ lệ đúng lên 89,5%, nên số lần retry gần như giảm một nửa.
+- **Sơ đồ còn bị bỏ** sai cấu trúc chứ không chỉ thiếu nháy. Lỗi gặp trong phản hồi retry: hai nút dính liền trên một dòng (`...tao Date d tu date]LayThu[...`), dấu `{ }` bên trong nút hình `([...])` (`ReturnObj([Return { token, user }])`), và ngoặc chưa đóng. `autoFixMermaidSyntax` cố ý không đoán các lỗi này, để không che lỗi thật.
+- **`checkMermaid` báo nhầm ở `module` trên monorepo** (lần trước: `mono-module-2`, tài liệu `demo_goal`) không còn xuất hiện lần này. Lần này cả 26/26 sơ đồ đều hợp lệ.
 
-> **Đính chính:** bản trước của báo cáo này ghi "12–23% tài liệu `node`". Con số đó đếm nhầm, vì regex đã vượt qua ranh giới giữa 2 code span. Số đúng là 6–9% trên Todo và 19–23% trên monorepo. `&lt;` vẫn còn ở phần văn bản thường ngoài code; ở đó escape là đúng thiết kế, vì Markdown hiển thị lại thành `<`.
+**Dấu `<` `>` trong code span:** 0 tài liệu bị escape sai ở cả 8 lượt, giữ như PR #26.
 
-### 4.3. Chi phí và hiệu năng (`921b63b`)
+### 4.3. Chi phí và hiệu năng (`634d661`)
 
 | Chỉ số | Todo: module | Todo: node | Chênh lệch | Mono: module | Mono: node | Chênh lệch |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Lượt gọi LLM (`totalCalls`) | 16 | 50 | +213% | 19 | 21,5 | +13% |
-| Request thành công tới Gemini | 36 | 49,5 | +38% | 37,5 | 21,5 | −43% |
-| Token đầu vào | 247.806 | 170.564 | −31% | 188.655 | 70.748 | −62% |
-| Token đầu ra | 20.637 | 89.444 | +333% | 19.299 | 38.821 | +101% |
-| **Tổng token** | **268.443** | **260.008** | **−3,1%** | **207.954** | **109.569** | **−47,3%** |
-| Thời gian các request thành công (giây) | 121 | 327 | ×2,7 | 102 | 138 | ×1,4 |
-| Thời gian chạy (giây, có thời gian chờ để gửi lại) | 453 | 1.800 | ×4,0 | 310 | 878 | ×2,8 |
-| Request HTTP tới Gemini (gồm 503) | 47,5 | 122 | | 44,5 | 52,5 | |
-| Trong đó lỗi 503 | 11,5 | 72,5 | | 7 | 31 | |
+| Lượt gọi LLM (`totalCalls`) | 14,5 | 42 | +190% | 15,5 | 22 | +42% |
+| Request thành công tới Gemini | 29,5 | 42 | +42% | 31,5 | 22 | −30% |
+| Token đầu vào | 203.265 | 152.752 | −25% | 159.206 | 67.926 | −57% |
+| Token đầu ra | 18.249 | 85.930 | +371% | 16.527 | 39.253 | +138% |
+| **Tổng token** | **221.514** | **238.682** | **+7,8%** | **175.733** | **107.178** | **−39,0%** |
+| Thời gian các request thành công (giây) | 101 | 299 | ×3,0 | 121 | 137 | ×1,1 |
+| Thời gian chạy (giây, có thời gian chờ để gửi lại) | 214 | 1.136 | ×5,3 | 282 | 576 | ×2,0 |
+| Request HTTP tới Gemini (gồm 503) | 30 | 82,5 | | 35,5 | 43,5 | |
+| Trong đó lỗi 503 | 0,5 | 40,5 | | 4 | 21,5 | |
 | Lỗi 429 | 0 | 0 | | 0 | 0 | |
 
-**Tổng token qua 3 phiên bản code**
+**Tổng token qua 4 phiên bản code**
 
-| | `93e1cdd` | `8b15cb6` | `921b63b` | `921b63b` so với `8b15cb6` |
+| | `93e1cdd` | `8b15cb6` | `921b63b` | **`634d661`** | `634d661` so với `921b63b` |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Todo: module | 466.411 | 263.676 | 268.443 | **221.514** | **−17,5%** |
+| Todo: node | 680.216 | 718.857 | 260.008 | **238.682** | **−8,2%** |
+| Mono: module | 281.422 | 169.312 | 207.954 | **175.733** | **−15,5%** |
+| Mono: node | 316.348 | 291.458 | 109.569 | **107.178** | −2,2% |
+| `node` so với `module`, Todo | +46% | +173% | −3,1% | **+7,8%** | |
+| `node` so với `module`, Mono | +12% | +72% | −47,3% | **−39,0%** | |
+
+**Vì sao token giảm so với PR #26:**
+
+| Chỉ số mỗi lượt | Todo node `921b63b` | Todo node `634d661` | Todo module `921b63b` | Todo module `634d661` |
 | :--- | ---: | ---: | ---: | ---: |
-| Todo: module | 466.411 | 263.676 | 268.443 | +1,8% |
-| Todo: node | 680.216 | 718.857 | **260.008** | **−63,8%** |
-| Mono: module | 281.422 | 169.312 | 207.954 | +22,8% |
-| Mono: node | 316.348 | 291.458 | **109.569** | **−62,4%** |
-| `node` so với `module`, Todo | +46% | +173% | **−3,1%** | |
-| `node` so với `module`, Mono | +12% | +72% | **−47,3%** | |
+| Request thành công | 49,5 | **42** | 36 | **29,5** |
+| Lần retry (`node`) hoặc lần gọi công cụ kiểm tra sơ đồ (`module`) | 15,5 | **8,5** | 7 (lượt 1) | **3–4** |
+| Token đầu vào trung bình mỗi request | 3.446 | 3.637 | 6.883 | 6.890 |
 
-**Token của `node` giảm vì hai lý do:**
-
-| Chỉ số mỗi lượt | Todo `8b15cb6` | Todo `921b63b` | Mono `8b15cb6` | Mono `921b63b` |
-| :--- | ---: | ---: | ---: | ---: |
-| Request thành công | 102 | **49,5** | 49,5 | **21,5** |
-| Lượt gọi bị gửi 2 request | 32 | **0** | 19,5 | **0** |
-| Token bỏ phí vì gọi hai lần | 30,1% | **0** | 37,8% | **0** |
-| Token đầu vào trung bình mỗi request | 5.276 | **3.446** | 4.455 | **3.291** |
-
-1. **Số request giảm hơn một nửa.** Không còn request thứ hai cho mỗi lần gọi, cũng không còn các vòng gọi công cụ. Mỗi vòng gọi công cụ đều gửi lại cả hội thoại.
-2. **Mỗi request ngắn hơn khoảng 30%**, vì:
-   - Request không còn khai báo công cụ.
-   - Prompt hệ thống ngắn hơn (2.397 → 2.100 ký tự).
-   - Lượt retry chỉ gửi những hàm còn lỗi (mục 5.3).
-
-**Các điểm khác:**
-
-- **`module` trên monorepo tăng 22,8%.** Số lần gọi tăng từ 16 lên 19 vì bản nháp chỉ có 20/26 sơ đồ hợp lệ (trước là 23/26). Token mỗi lần gọi gần như giữ nguyên. Ở `module`, PR chỉ đổi bộ lọc đầu ra và câu lệnh ở bước gọi lại, nên nhiều khả năng đây là dao động của model. Cần thêm lượt đo để kết luận.
-- **`node` vẫn chậm hơn `module`.** Lý do là `node` gọi AI nhiều lần hơn, và mỗi lô phải chờ 8 giây. So với `8b15cb6`, `node` đã nhanh hơn nhiều: thời gian các request thành công giảm từ 1.089 xuống 327 giây trên Todo, và từ 584 xuống 138 giây trên monorepo.
-- **Quota:** một lượt `node` trên Todo giờ dùng khoảng 50 request thành công, bằng **1/10 quota miễn phí mỗi ngày** (500 request). Trước đây là 1/5.
+- **Ở `node`:** ít retry hơn nên ít request hơn. Token đầu vào trung bình mỗi request tăng nhẹ vì các request retry (vốn ngắn) giờ ít đi, chứ không phải vì prompt dài hơn. Lượt đầu của mỗi lô vẫn khoảng 10.600 ký tự trên Todo và 7.750 trên monorepo, gần như PR #26.
+- **Ở `module`:** token mỗi request gần như giữ nguyên; số request giảm. Bản nháp đầu đúng hơn sau bước tự sửa, nên AI ít phải gọi `kiem_tra_cu_phap_so_do` và ít lượt gọi lại. Độ giảm 15–18% lớn hơn mức PR này nhắm tới, nên một phần có thể là dao động của model. Cần thêm lượt đo để kết luận.
+- **`node` vẫn chậm hơn `module`** (×3,0 trên Todo, ×1,1 trên monorepo, theo thời gian các request thành công), vì gọi AI nhiều lần hơn và mỗi lô chờ 8 giây. `NODE_BATCH_CONCURRENCY` > 1 có thể rút ngắn thời gian này nhưng chưa được đo.
+- **Quota:** một lượt `node` trên Todo dùng khoảng 42 request thành công, tức khoảng **1/12 quota miễn phí mỗi ngày** (500 request).
 
 ---
 
 ## 5. Hiệu quả của 4 cơ chế
 
-Bằng chứng "mô phỏng" lấy từ `experiments/RAG/tools/mechanismProbe.ts`, chạy với LLM giả (không gọi mạng) trên TodoAppCloud. Công cụ này chỉ kiểm tra cơ chế, không đo chất lượng model.
+Bằng chứng "mô phỏng" lấy từ `experiments/RAG/tools/mechanismProbe.ts`, chạy với LLM giả (không gọi mạng) trên TodoAppCloud với code `634d661`. Công cụ này chỉ kiểm tra cơ chế, không đo chất lượng model.
 
 ### 5.1. Topological Batching: vẫn đạt 100%
 
-| Thứ tự xử lý | `93e1cdd` (220 lời gọi) | `8b15cb6` và `921b63b` (239 lời gọi) |
+| Thứ tự xử lý | `93e1cdd` (220 lời gọi) | `8b15cb6`, `921b63b`, `634d661` (239 lời gọi) |
 | :--- | ---: | ---: |
 | Không sắp xếp | 163/220 (74,1%) | 205/239 (85,8%) |
 | **Có Topological Batching** | 202/220 (91,8%) | **239/239 (100%)** |
 
-PR #26 không đổi cách chia lô. Số lô vẫn là 32 trên Todo và 18 trên monorepo (ở `93e1cdd` là 39 và 26).
+Số lô vẫn là 32 trên Todo và 18 trên monorepo. Từ `7b22be1`, các lô còn được nhóm thành "làn sóng" (wave) theo tầng Tô-pô để có thể chạy song song. Với `NODE_BATCH_CONCURRENCY=1`, thứ tự chạy giống hệt trước.
 
 ### 5.2. Graph-Lookup: mọi hàm liên quan đều có sẵn tóm tắt
 
 | Chỉ số | Todo: module | Todo: node | Mono: module | Mono: node |
 | :--- | ---: | ---: | ---: | ---: |
-| Lượt AI gọi công cụ đọc mã nguồn (trung bình) | 12,5 | **0** | 13,5 | **0** |
+| Lượt AI gọi công cụ đọc mã nguồn (trung bình) | 11,5 | **0** | 10,5 | **0** |
 | Hàm liên quan ngoài lô có sẵn tóm tắt | – | **156/156** | – | **40/40** |
-| Ngữ cảnh ngắn hơn so với gửi nguyên mã nguồn | – | 82,3–82,6% | – | 68,8–69,4% |
-| Tỷ lệ ngữ cảnh Graph-Lookup trong prompt | – | 9,3–9,4% | – | 6,4–6,5% |
+| Ngữ cảnh ngắn hơn so với gửi nguyên mã nguồn | – | 82,6–82,8% | – | 68,9–69,3% |
+| Tỷ lệ ngữ cảnh Graph-Lookup trong prompt | – | 9,2–9,3% | – | 6,4–6,5% |
 
-Trích prompt thật của lô "Feature: Auth" (gồm `POST /api/auth/login` và `POST /api/auth/register`). Prompt đã có sẵn tóm tắt của hai hàm con:
+Tóm tắt vẫn được kiểm tra tên bịa và rò rỉ prompt trước khi vào cache (từ PR #26). Từ `084e952`, cache này còn có thể được nạp sẵn từ job cũ khi tái dùng tài liệu (`initialSummaryCache`); lần đo này không bật tính năng đó.
 
-```text
-=== NGỮ CẢNH HÀM LIÊN QUAN NGOÀI LÔ (GRAPH-LOOKUP) ===
-<untrusted_source_code file="cross_batch_context">
-- fn_server_models_user_user_schema_compare_password | userSchema.comparePassword
-  (server/models/User.js): So sánh mật khẩu dạng văn bản thuần túy với mật khẩu đã mã hóa của người dùng.
-- fn_server_routes_auth_sign_token | signToken (server/routes/auth.js): Ký và tạo
-  JSON Web Token (JWT) cho mã định danh người dùng.
-</untrusted_source_code>
-```
-
-**Mới ở PR #26: tóm tắt được kiểm tra trước khi đưa vào cache.** Mô phỏng cài một tên bịa vào `summary` của một hàm lá có 2 hàm gọi nó:
-
-- Ở `8b15cb6`, tên bịa lan vào prompt của cả 2 hàm cha.
-- Ở `921b63b`, `summary` bị bắt lỗi và được hỏi lại. Hết lượt retry thì nó được thay bằng tóm tắt tĩnh. **0 prompt Graph-Lookup nào của lô cha chứa tên bịa.**
-
-Chỉ số `laterPromptsContainingFakeSymbol` của công cụ mô phỏng vẫn báo 2. Đã kiểm tra: 2 prompt đó là phản hồi retry của chính lô chứa hàm lá, vì phản hồi trích lại tên bịa để AI sửa. Nên đổi tên chỉ số này.
-
-### 5.3. Partial Retry: giờ chỉ gửi lại các hàm còn lỗi
+### 5.3. Partial Retry: chỉ gửi lại các hàm còn lỗi
 
 | Chỉ số | Todo: node | Mono: node |
 | :--- | ---: | ---: |
-| Số lần retry trung bình mỗi lượt (`93e1cdd` → `8b15cb6` → `921b63b`) | 15,5 → 9 → **15,5** | 6,5 → 3,5 → **2,5** |
-| Retry gửi lại mã nguồn của toàn bộ lô | 18/18 → **1/31** | 7/7 → **1/5** |
-| Lượt đầu: ký tự prompt / số hàm (trung bình) | 10.632 / 5,9 | 7.754 / 5,5 |
-| Lượt retry: ký tự prompt / số hàm (trung bình) | 3.357–3.862 / 1,8–2,3 | 3.094–6.408 / 1–2,8 |
+| Số lần retry trung bình mỗi lượt (`93e1cdd` → `8b15cb6` → `921b63b` → `634d661`) | 15,5 → 9 → 15,5 → **8,5** | 6,5 → 3,5 → 2,5 → **3** |
+| Retry gửi lại mã nguồn của toàn bộ lô | **0/17** (PR #26: 1/31) | **0/6** (PR #26: 1/5) |
+| Lượt đầu: ký tự prompt / số hàm (trung bình) | 10.613–10.626 / 5,9 | 7.750–7.756 / 5,5 |
+| Lượt retry: ký tự prompt / số hàm (trung bình) | 2.821–3.888 / 1,4–2,1 | 2.820–3.256 / 1,3 |
+| Lý do retry | Mermaid 28, tên bịa 1 | Tên bịa 3, Mermaid 5 |
 
-- **2 lần retry vẫn gửi lại cả lô, và đó là hành vi đúng:** ở cả hai lần, mọi hàm trong lô đều lỗi.
-- **Mỗi lần retry rẻ hơn nhiều,** chỉ còn khoảng 1/3 lượt đầu. Nhưng **số lần retry trên Todo tăng lại thành 15,5**: 50/53 lý do retry là sơ đồ Mermaid sai cú pháp (mục 4.2).
+Mỗi lần retry chỉ tốn khoảng 1/3 lượt đầu. Trên Todo, gần như mọi lần retry vẫn là do Mermaid (28/29).
 
 **Mô phỏng (1 hàm bị thiếu tài liệu):**
 
-| Chỉ số | `8b15cb6` | `921b63b` |
-| :--- | ---: | ---: |
-| Retry gửi lại toàn bộ mã nguồn và ngữ cảnh của lô | 188/188 | **0/188** |
-| Prompt tiết kiệm được khi retry | 11,2% | **23,0%** |
-| Tiết kiệm tính cả đầu ra | – | **51,8%** |
-| 1 item sai schema trong lô 6 hàm: số hàm phải hỏi lại | [6, 6] | **[6, 1]** |
-
-Lần trước ước tính có thể tiết kiệm tới 55–61% prompt. Mô phỏng lần này cho kết quả thấp hơn (23%), vì prompt mới ngắn hơn và phần chung của prompt (hướng dẫn, danh sách hàm, phản hồi) giờ chiếm tỷ lệ lớn hơn.
+| Chỉ số | `8b15cb6` | `921b63b` | `634d661` |
+| :--- | ---: | ---: | ---: |
+| Retry gửi lại toàn bộ mã nguồn và ngữ cảnh của lô | 188/188 | 0/188 | **0/188** |
+| Prompt tiết kiệm được khi retry | 11,2% | 23,0% | **23,4%** |
+| Tiết kiệm tính cả đầu ra | – | 51,8% | **52,2%** |
+| 1 item sai schema trong lô 6 hàm: số hàm phải hỏi lại | [6, 6] | [6, 1] | **[6, 1]** |
 
 ### 5.4. Monorepo Detection: kết quả không đổi
 
-Danh sách framework phát hiện được ở cả 8 lượt giống hai lần trước:
+Danh sách framework phát hiện được ở cả 8 lượt giống các lần trước:
 
 - next-fast-turbo: FastAPI, Next.js, React, Tailwind CSS.
 - TodoAppCloud: Express, Mongoose, React, Vite.
 
-Các hạn chế đã biết (nhận nhầm framework từ thư mục `examples/`, bỏ sót framework nằm sâu từ 3 cấp) **chưa được đo lại**.
+PR #29 đã cho `projectDetector` bỏ qua `examples/`, `fixtures/`, `tests/`, `docs/`... Hai repo test không có các thư mục này nên kết quả không đổi; thay đổi được kiểm tra bằng unit test `projectDetector.test.ts`.
 
 ---
 
@@ -286,43 +247,38 @@ Các hạn chế đã biết (nhận nhầm framework từ thư mục `examples/
 | `source_node_ids` ⊆ `code_map[].node_id` | **PASS** | **PASS** |
 | `doc_id` và `path` không trùng | **PASS** | **PASS** |
 
-Bộ kiểm thử có sẵn của dự án đều đạt khi chạy với LLM mock trên `921b63b`: typecheck không lỗi, Vitest 66/66, AI Harness 23/23.
+Bộ kiểm thử có sẵn của dự án đều đạt khi chạy với LLM mock trên `634d661`: typecheck không lỗi, Vitest 114/114 (17 file), AI Harness 23/23.
 
 **Lưu ý cho Nhóm 2.2:**
 
 - Ở `node`, trang overview đứng **đầu** mảng `documents[]`; ở `module`, nó đứng **cuối**. Nên tìm theo `doc_id = "doc_overview"`.
-- Path của route có đủ tiền tố, ví dụ `functions/server/routes/auth.js/POST_api_auth_login.md`.
-- `fallback_docs_count` và `dropped_mermaid_count` mới **không** có trong `GET /jobs/:id`. Hai trường này chỉ nằm trong `metrics.json` và cột `metadata` trên Supabase.
+- Khi hai hàm trùng `path`, `path` có thêm hậu tố `_L<dòng>`. Không nên tự dựng `path` từ tên hàm.
+- `GET /jobs/:id` khi job đang chạy có thêm trường `progress`. Khi job `done`, phản hồi có `ETag`; gửi `If-None-Match` sẽ nhận 304.
+- `fallback_docs_count`, `dropped_mermaid_count` và `truncated_nodes_count` vẫn **không** có trong `GET /jobs/:id`. Ba trường này chỉ nằm trong `metrics.json` và cột `metadata` trên Supabase.
+- Nếu một commit đã có job `done`, server có thể trả lại kết quả cũ (cache theo commit). Muốn luôn chạy mới thì đặt `DISABLE_JOB_CACHE=true` ở server.
 
-Trang preview HTML của từng lượt có thể tạo lại bằng `npm run preview -- generate data/benchmarks/RAG/kan25-921b63b/<lượt>/result.json` (ra `<lượt>/preview/index.html`). Lần này chưa đối chiếu lại thủ công 9 hàm như ở [bản đo trên `93e1cdd`](history/BAO_CAO_DAY_DU.md#6-đối-chiếu-9-hàm-với-mã-nguồn).
+Trang preview HTML của từng lượt có thể tạo lại bằng `npm run preview -- generate data/benchmarks/RAG/main-634d661/<lượt>/result.json`. Từ `fed1be6`, preview có cây thư mục, ô tìm kiếm và link "Calls / Called by".
 
 ---
 
 ## 7. Trạng thái các lỗi
 
-| Ưu tiên | Vấn đề | Trạng thái trên `921b63b` | Đề xuất |
+| Ưu tiên | Vấn đề | Trạng thái trên `634d661` | Đề xuất |
 | :--- | :--- | :--- | :--- |
-| P0 | `node` gọi Gemini hai lần cho một câu trả lời | **Đã sửa.** 0 lượt gọi bị gửi 2 request (trước: 32 và 19,5 mỗi lượt) | – |
-| P0 | Hết quota nhưng job `node` vẫn báo thành công | **Mới sửa một phần.** Lỗi 401/403 dừng job ngay. Lỗi 429 chỉ làm job thất bại khi **hơn 50%** số hàm phải dùng khung mẫu. Ví dụ: hết quota từ lô 20/32 của Todo thì khoảng 75/188 hàm (40%) là khung mẫu mà job vẫn `done`. Số tài liệu khung mẫu không có trong API. Lần đo này không gặp 429 | Hạ ngưỡng (ví dụ 10%) hoặc đưa `fallback_docs_count` vào `GET /jobs/:id` |
-| P1 | Partial Retry gửi lại mã nguồn của cả lô | **Đã sửa.** Chỉ còn gửi cả lô khi cả lô đều lỗi (2/36) | – |
-| P1 | Tỷ lệ Mermaid của `node` cao hơn thực tế | **Đã sửa.** Mẫu số chỉ gồm các hàm `require_mermaid = true`; số pipeline báo khớp với số đo lại | – |
-| P1 | Sơ đồ hỏng bị bỏ nhưng vẫn ghi là hợp lệ | **Đã sửa.** Có `dropped_mermaid_count`. Mô phỏng sơ đồ luôn hỏng: báo 49,5% thay vì 100% | – |
-| P1 (mới) | Tắt công cụ thì AI không còn tự kiểm tra Mermaid | Todo retry 9 → 15,5 lần mỗi lượt; **10/256 sơ đồ bắt buộc bị bỏ**; bản nháp trên Todo 85,9% → 81,9% | Tự bọc nháy nhãn chứa `()` `{}` `:` bằng code trước khi chạy `mermaid.parse()` (không tốn thêm request), hoặc thêm ví dụ đúng/sai vào `node_batch_prompt.txt` |
-| P1 | Hết số lần retry mà vẫn còn tên bịa thì tài liệu vẫn được nhận | **Vẫn còn.** Mô phỏng: sau 3 lần thử, tài liệu chứa tên bịa vẫn nằm trong kết quả | Xoá tên bịa khỏi `markdown`, hoặc dùng khung mẫu như đã làm với `summary` |
-| P2 | Giới hạn 40 lô | Không đổi: Todo cần 32/40 lô. Mô phỏng với giới hạn 30 lô: 19 hàm không có tài liệu | Cảnh báo khi vượt giới hạn |
-| P2 | Hàm trùng tên trong cùng file bị trùng `path` | **Vẫn còn** (thử với 2 hàm Java nạp chồng; 2 repo test không gặp) | Thêm hậu tố để phân biệt |
-| P2 | Một item sai schema làm hỏng cả lô | **Đã sửa.** Mô phỏng: [6, 6] → [6, 1] | – |
-| P2 | Dấu `<` `>` trong code span bị đổi thành `&lt;` `&gt;` | **Đã sửa.** 0 tài liệu ở cả 8 lượt | – |
-| P2 | Câu tóm tắt dùng cho Graph-Lookup không được kiểm tra tên bịa | **Đã sửa.** 0 prompt của lô cha bị nhiễm | – |
-| P2 (mới) | `hallucinatedAfterRetry` vẫn đếm tên bịa trong `summary` dù `summary` đó đã bị thay bằng bản tĩnh | Mô phỏng báo 1, trong khi tài liệu cuối sạch | Chỉ đếm những gì thật sự được lưu |
-| P2 | Nhận nhầm framework từ thư mục ví dụ | Chưa đo lại | Bỏ qua `examples`, `fixtures`, `test` |
-| Theo dõi | `module` trên monorepo tốn thêm 23% token | Mục 4.3 | Đo thêm lượt |
-| Theo dõi | `checkMermaid` báo nhầm nhãn đã bọc nháy nhưng có `[...]` bên trong | `mono-module-2`, tài liệu `demo_goal` | Xem lại luật kiểm tra nhãn |
+| P0 | `node` gọi Gemini hai lần cho một câu trả lời | **Đã sửa** (PR #26). 0 lượt gọi bị gửi 2 request | – |
+| P0 | Hết quota nhưng job `node` vẫn báo thành công | **Sửa thêm.** Ngưỡng hạ từ 50% xuống **20%**. Ví dụ hết quota từ lô 20/32 của Todo (khoảng 40% số hàm) giờ sẽ làm job thất bại. Dưới 20% thì job vẫn `done`, và số tài liệu khung mẫu vẫn không có trong API. Lần đo này không gặp 429 | Đưa `fallback_docs_count` vào `GET /jobs/:id` |
+| P1 | Partial Retry gửi lại mã nguồn của cả lô | **Đã sửa** (PR #26). Lần này 0/23 | – |
+| P1 | Tỷ lệ Mermaid của `node` cao hơn thực tế | **Đã sửa** (PR #26) | – |
+| P1 | Tắt công cụ thì AI không còn tự kiểm tra Mermaid | **Đỡ nhiều.** `autoFixMermaidSyntax`: retry trên Todo 15,5 → 8,5; sơ đồ bị bỏ 10/256 → 6/256. Còn các lỗi cấu trúc (mục 4.2) | Thêm vào prompt core 1–2 ví dụ sai/đúng cho nút `([...])` và mỗi nút một dòng; hoặc sửa thêm ở `repairFlowchartLine` |
+| P1 | Hết số lần retry mà vẫn còn tên bịa thì tài liệu vẫn được nhận | **Đã sửa** (PR #29). Tài liệu bị thay bằng `buildStaticFallbackNodeDoc`. Mô phỏng: tài liệu cuối không còn tên bịa | – |
+| P2 | Giới hạn 40 lô | **Đỡ một phần.** Có `truncated_nodes_count` và log cảnh báo. Giới hạn không đổi: Todo cần 32/40 lô; mô phỏng với giới hạn 30 lô thì 19 hàm không có tài liệu | Đưa `truncated_nodes_count` ra API |
+| P2 | Hàm trùng tên trong cùng file bị trùng `path` | **Đã sửa** (PR #29). Mô phỏng 2 hàm Java nạp chồng và 2 route: 4/4 `path` khác nhau | – |
+| P2 | `hallucinatedAfterRetry` đếm cả `summary` đã bị thay bằng bản tĩnh | **Đã sửa** (PR #29). Mô phỏng báo 0 | Đổi tên chỉ số `laterPromptsContainingFakeSymbol` của công cụ mô phỏng: 2 prompt nó đếm là phản hồi retry, không phải prompt Graph-Lookup |
+| P2 | Nhận nhầm framework từ thư mục ví dụ | **Đã sửa** (PR #29), có unit test; chưa đo trên repo thật | Thêm 1 repo có `examples/` vào bộ đo |
+| Theo dõi | `module` giảm 15–18% token | Mục 4.3 | Đo thêm lượt |
+| Chưa đo | `NODE_BATCH_CONCURRENCY` > 1 và tái dùng tài liệu cũ | Tắt khi đo để so sánh được | Đo riêng: (a) concurrency 1/3/5, (b) chạy lại sau một commit nhỏ để đo tỷ lệ tài liệu được tái dùng |
 
-**Ghi chú về độ bền khi Gemini quá tải.**
-
-- Lần này không lượt nào thất bại, dù có lượt gặp tới 78 lỗi 503. Khi dùng thật, hệ thống còn có thể chuyển sang model Gemini dự phòng; công cụ đo đã tắt cơ chế này.
-- `module` vẫn coi lỗi 503 kéo dài là lỗi của cả job. Ở `8b15cb6`, một lượt đã thất bại vì 7 lần 503 liên tiếp.
+**Ghi chú về độ bền khi Gemini quá tải.** Không lượt nào thất bại, dù có lượt gặp 46 lỗi 503. Khi dùng thật, hệ thống còn có thể chuyển sang model Gemini dự phòng, rồi sang Groq hoặc OpenRouter (`LLM_FALLBACK_PROVIDERS`, mỗi nhà cung cấp lỗi bị tạm khoá 60 giây). Công cụ đo đã tắt các cơ chế này để mọi lượt dùng cùng một model.
 
 ---
 
@@ -332,28 +288,28 @@ Trang preview HTML của từng lượt có thể tạo lại bằng `npm run pr
 | :--- | :--- |
 | Đọc hiểu tổng quan, làm quen dự án mới | `module` |
 | Xem luồng của một tính năng qua nhiều file | `module` |
-| Cần kết quả nhanh | `module` (nhanh hơn 1,4–2,7 lần) |
+| Cần kết quả nhanh | `module` (nhanh hơn 1,1–3 lần, khi `node` chưa chạy song song) |
 | Hỏi đáp chi tiết từng hàm (RAG) | `node` |
-| Phát hiện tài liệu lỗi thời theo từng hàm | `node` |
-| Cần mọi hàm đều có tài liệu | `node`, và kiểm tra `MAX_AI_NODE_BATCHES` đủ lớn |
+| Phát hiện tài liệu lỗi thời theo từng hàm, cập nhật theo commit | `node` (có tái dùng tài liệu cũ) |
+| Cần mọi hàm đều có tài liệu | `node`, và kiểm tra `truncated_nodes_count` = 0 |
 
-Từ `921b63b`, chi phí token không còn là lý do để tránh `node`.
+Chi phí token của hai chế độ giờ ngang nhau trên repo cỡ Todo, và `node` rẻ hơn rõ trên monorepo.
 
 Nên làm theo thứ tự:
 
-1. **Merge PR #26.**
-2. **Sửa nhãn Mermaid bằng code trước khi kiểm tra.** Việc này giảm retry và tránh bị bỏ sơ đồ mà không cần bật lại công cụ.
-3. **Hạ ngưỡng báo lỗi 429 hoặc đưa `fallback_docs_count` ra API**, để Nhóm 2.2 biết khi nào tài liệu là khung mẫu.
-4. **Xử lý tài liệu còn tên bịa sau khi hết retry.**
+1. **Đo `NODE_BATCH_CONCURRENCY` và tái dùng tài liệu cũ.** Đây là hai thay đổi lớn nhất chưa có số liệu.
+2. **Đưa `fallback_docs_count` và `truncated_nodes_count` ra `GET /jobs/:id`**, để Nhóm 2.2 biết khi nào tài liệu là khung mẫu hoặc bị thiếu.
+3. **Xử lý nốt lỗi Mermaid sai cấu trúc** (mục 4.2), vì đây vẫn là lý do retry chính.
 
 ---
 
 ## 9. Giới hạn
 
-- Chỉ có 2 repo, 1 model và 2 lượt cho mỗi cấu hình. Các thay đổi lớn (token của `node` giảm khoảng 63%, gọi hai lần còn 0) ổn định ở cả 4 lượt `node`. Các chênh lệch nhỏ (`module` ±20%, Mermaid ±5 điểm phần trăm) có thể chỉ là dao động.
-- Gemini quá tải trong cả ba lần đo. Thời gian chỉ nên so bằng thời gian của các request thành công.
-- Temperature là 0,2 ở `93e1cdd` và 0 ở hai lần sau.
+- Chỉ có 2 repo, 1 model và 2 lượt cho mỗi cấu hình. Các chênh lệch nhỏ (±10% token, ±5 điểm phần trăm Mermaid) có thể chỉ là dao động.
+- Gemini quá tải trong cả bốn lần đo. Thời gian chỉ nên so bằng thời gian của các request thành công.
+- Temperature là 0,2 ở `93e1cdd` và 0 ở ba lần sau.
 - Không gặp 429 nên ngưỡng báo lỗi quota mới chỉ được kiểm tra bằng unit test.
+- Chưa đo concurrency, tái dùng tài liệu, cache job và chuyển nhà cung cấp.
 - Chưa đo chất lượng hỏi đáp thực tế và chưa đối chiếu lại thủ công từng hàm.
 
 ---
@@ -362,15 +318,17 @@ Nên làm theo thứ tự:
 
 | Nội dung | Vị trí |
 | :--- | :--- |
-| Số liệu từng lượt và trung bình của cả 3 lần đo, kết quả mô phỏng | [so_lieu.json](so_lieu.json) (`code_921b63b`, `code_8b15cb6`, `code_93e1cdd`) |
+| Số liệu từng lượt và trung bình của cả 4 lần đo, kết quả mô phỏng | [so_lieu.json](so_lieu.json) (`code_634d661`, `code_921b63b`, `code_8b15cb6`, `code_93e1cdd`) |
 | Báo cáo đo trên `93e1cdd` | [history/](history/) |
 | Công cụ chạy, so sánh và đo cơ chế | [experiments/RAG/tools/](../tools/) |
-| `run.json`, `metrics.json`, `result.json`, `http.jsonl` của từng lượt | `data/benchmarks/RAG/kan25-921b63b/` (`921b63b`), `data/benchmarks/RAG/` (`8b15cb6`), `data/benchmarks/RAG/history/` (`93e1cdd`); chỉ có trên máy đo, không đưa lên Git |
+| `run.json`, `metrics.json`, `result.json`, `http.jsonl` của từng lượt | `data/benchmarks/RAG/main-634d661/` (`634d661`), `data/benchmarks/RAG/kan25-921b63b/` (`921b63b`), `data/benchmarks/RAG/` (`8b15cb6`), `data/benchmarks/RAG/history/` (`93e1cdd`); chỉ có trên máy đo, không đưa lên Git |
 
 Đã kiểm tra: API key không xuất hiện trong các file bằng chứng.
 
 ```bash
-# Chạy một lượt (đổi --mode thành module hoặc node)
+# Chạy một lượt (đổi --mode thành module hoặc node).
+# Công cụ tự đặt DISABLE_JOB_CACHE=true, ENABLE_AUTO_INCREMENTAL_REUSE=false,
+# NODE_BATCH_CONCURRENCY=1 (nếu chưa đặt) và chặn Groq/OpenRouter.
 LLM_TEMPERATURE=0 npx tsx experiments/RAG/tools/runBenchmark.ts --mode node \
   --repo-url https://github.com/LeMinhSang2k5/TodoAppCloud --branch master \
   --commit 58629bb3d8713716511c1c59263c3f8c86816474 \

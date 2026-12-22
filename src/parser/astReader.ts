@@ -3,7 +3,7 @@ import path from "node:path";
 import type { ParsedFile } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import { enrichFunctionsWithComplexity } from "./complexity.js";
-import { createParserForFile } from "./core.js";
+import { withGrammarParser } from "./core.js";
 import { getAdapterForFile } from "./languages/registry.js";
 
 /** Kích thước tối đa mặc định cho mỗi file mã nguồn đưa vào Tree-sitter WASM (1 MB). */
@@ -72,38 +72,42 @@ export async function parseSourceCode(
   }
 
   const adapter = getAdapterForFile(normalizedPath);
-  const parser = await createParserForFile(normalizedPath);
-  let tree: ReturnType<typeof parser.parse> = null;
 
-  try {
-    tree = parser.parse(sourceCode);
-    if (!tree) {
-      throw new Error(`Tree-sitter returned null syntax tree for "${normalizedPath}"`);
+  return withGrammarParser(normalizedPath, (parser) => {
+    let tree: ReturnType<typeof parser.parse> = null;
+    try {
+      tree = parser.parse(sourceCode);
+      if (!tree) {
+        throw new Error(`Tree-sitter returned null syntax tree for "${normalizedPath}"`);
+      }
+
+      const rootNode = tree.rootNode;
+      const { imports, functions, route_mounts } = adapter.extract(rootNode);
+      const enrichedFunctions = enrichFunctionsWithComplexity(rootNode, functions);
+
+      return {
+        file_path: normalizedPath,
+        language: adapter.id,
+        has_syntax_error: rootNode.hasError,
+        imports,
+        functions: enrichedFunctions,
+        ...(route_mounts && route_mounts.length > 0 ? { route_mounts } : {}),
+      };
+    } finally {
+      tree?.delete();
     }
-
-    const rootNode = tree.rootNode;
-    const { imports, functions, route_mounts } = adapter.extract(rootNode);
-    const enrichedFunctions = enrichFunctionsWithComplexity(rootNode, functions);
-
-    return {
-      file_path: normalizedPath,
-      language: adapter.id,
-      has_syntax_error: rootNode.hasError,
-      imports,
-      functions: enrichedFunctions,
-      ...(route_mounts && route_mounts.length > 0 ? { route_mounts } : {}),
-    };
-  } finally {
-    tree?.delete();
-    parser.delete();
-  }
+  });
 }
 
-export async function parseSourceFile(
+/**
+ * Kiểm tra dung lượng `fs.stat()` trước khi đọc nội dung UTF-8 vào RAM (SEC-03A),
+ * tách riêng khỏi bước parse để cho phép đọc I/O nhiều file song song theo batch.
+ */
+export async function readSourceFileChecked(
   repoRoot: string,
   targetFilePath: string,
   options: ParseSourceOptions = {}
-): Promise<ParsedFile> {
+): Promise<{ relativeFilePath: string; sourceCode: string; maxBytes: number }> {
   const resolvedRoot = path.resolve(repoRoot);
   const absoluteFilePath = path.isAbsolute(targetFilePath)
     ? path.resolve(targetFilePath)
@@ -124,6 +128,18 @@ export async function parseSourceFile(
   }
 
   const sourceCode = await fs.readFile(absoluteFilePath, "utf-8");
+  return { relativeFilePath, sourceCode, maxBytes };
+}
 
+export async function parseSourceFile(
+  repoRoot: string,
+  targetFilePath: string,
+  options: ParseSourceOptions = {}
+): Promise<ParsedFile> {
+  const { relativeFilePath, sourceCode, maxBytes } = await readSourceFileChecked(
+    repoRoot,
+    targetFilePath,
+    options
+  );
   return parseSourceCode(sourceCode, relativeFilePath, { maxFileBytes: maxBytes });
 }

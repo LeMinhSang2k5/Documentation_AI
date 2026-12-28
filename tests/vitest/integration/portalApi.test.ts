@@ -602,4 +602,62 @@ describe("Developer Web Portal, Multi-Tenant API Keys (SHA-256) & RBAC", () => {
     const firstOverview = await apiKeyStore.getUsageOverview("u-first");
     expect(firstOverview.total_jobs).toBe(1);
   });
+
+  it("GET /api/v1/portal/jobs hỗ trợ phân trang chuẩn (page, limit, total, total_pages) và tìm kiếm q", async () => {
+    // Khởi tạo admin profile trước
+    await request(app).get("/api/v1/portal/me").set("Authorization", "Bearer jwt-admin");
+
+    for (let i = 1; i <= 5; i++) {
+      await jobStore.create({
+        job_id: `doc_job_page_0${i}`,
+        repo_url: i % 2 === 0 ? "https://github.com/example/alpha-repo" : "https://github.com/example/beta-repo",
+        branch: i === 5 ? "develop" : "main",
+        commit_sha: null,
+        changed_files: [],
+        status: i <= 3 ? "done" : "failed",
+        result_path: null,
+        code_map: null,
+        documents: null,
+        metadata: { owner_user_id: "u-admin" },
+        error: i > 3 ? { code: "COMMIT_NOT_FOUND", message: "missing" } : null,
+      });
+    }
+
+    // Trang 1 (limit=2) -> 2 bản ghi, total=5, total_pages=3
+    const p1 = await request(app)
+      .get("/api/v1/portal/jobs?scope=all&page=1&limit=2")
+      .set("Authorization", "Bearer jwt-admin");
+    expect(p1.status).toBe(200);
+    expect(p1.body.jobs).toHaveLength(2);
+    expect(p1.body.pagination).toEqual({
+      page: 1,
+      limit: 2,
+      total: 5,
+      total_pages: 3,
+      has_prev: false,
+      has_next: true,
+    });
+
+    // Trang 3 (cuối) -> 1 bản ghi, has_prev=true, has_next=false
+    const p3 = await request(app)
+      .get("/api/v1/portal/jobs?scope=all&page=3&limit=2")
+      .set("Authorization", "Bearer jwt-admin");
+    expect(p3.status).toBe(200);
+    expect(p3.body.jobs).toHaveLength(1);
+    expect(p3.body.pagination).toMatchObject({
+      page: 3,
+      total: 5,
+      total_pages: 3,
+      has_prev: true,
+      has_next: false,
+    });
+
+    // Tìm kiếm q=alpha-repo -> chỉ còn 2 bản ghi
+    const searchRes = await request(app)
+      .get("/api/v1/portal/jobs?scope=all&q=alpha-repo&page=1&limit=10")
+      .set("Authorization", "Bearer jwt-admin");
+    expect(searchRes.status).toBe(200);
+    expect(searchRes.body.jobs).toHaveLength(2);
+    expect(searchRes.body.pagination.total).toBe(2);
+  });
 });

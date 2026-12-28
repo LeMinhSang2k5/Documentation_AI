@@ -360,25 +360,55 @@ export function createPortalRouter(options: PortalRouterOptions): Router {
     }
   });
 
-  // GET /api/v1/portal/jobs -> Lịch sử các job phân tích (chỉ admin xem ?scope=all)
+  // GET /api/v1/portal/jobs -> Lịch sử các job phân tích có phân trang & tìm kiếm (chỉ admin xem ?scope=all)
   router.get("/jobs", async (req, res, next) => {
     try {
       const user = (req as AuthenticatedRequest).portalUser!;
       const wantsAll = req.query.scope === "all" && user.role === "admin";
-      const status = typeof req.query.status === "string" && req.query.status ? req.query.status : undefined;
-      const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
+      const status =
+        typeof req.query.status === "string" && req.query.status && req.query.status !== "all"
+          ? req.query.status
+          : undefined;
+      const search =
+        typeof req.query.q === "string" && req.query.q.trim()
+          ? req.query.q.trim().slice(0, 120)
+          : undefined;
+      const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
+      const limit = Math.min(100, Math.max(1, Math.floor(Number(req.query.limit) || 15)));
 
-      const jobs = await apiKeyStore.listPortalJobs({
+      const filter = {
         ...(wantsAll ? {} : { ownerUserId: user.user_id }),
         ...(status ? { status } : {}),
+        ...(search ? { search } : {}),
+        page,
         limit,
-      });
+      };
 
-      const enriched = jobs.map((job) => ({
+      const paged =
+        typeof apiKeyStore.listPortalJobsPaginated === "function"
+          ? await apiKeyStore.listPortalJobsPaginated(filter)
+          : (() => null)();
+
+      const jobsList = paged ? paged.jobs : await apiKeyStore.listPortalJobs(filter);
+      const total = paged ? paged.total : jobsList.length;
+      const currentPage = paged ? paged.page : page;
+      const totalPages = paged ? paged.totalPages : Math.max(1, Math.ceil(total / limit));
+
+      const enriched = jobsList.map((job) => ({
         ...job,
         progress: job.status === "processing" ? (jobQueue.getProgress?.(job.job_id) ?? null) : null,
       }));
-      res.status(200).json({ jobs: enriched });
+      res.status(200).json({
+        jobs: enriched,
+        pagination: {
+          page: currentPage,
+          limit,
+          total,
+          total_pages: totalPages,
+          has_prev: currentPage > 1,
+          has_next: currentPage < totalPages,
+        },
+      });
     } catch (err) {
       next(err);
     }

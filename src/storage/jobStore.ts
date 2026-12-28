@@ -22,7 +22,11 @@ export interface JobStore {
   get(jobId: string): Promise<JobRecord | null>;
   update(jobId: string, patch: JobPatch): Promise<JobRecord>;
   findReusableJob?(query: ReusableJobQuery): Promise<JobRecord | null>;
-  findLatestDoneJob?(repoUrl: string, docGranularity: DocGranularity): Promise<JobRecord | null>;
+  findLatestDoneJob?(
+    repoUrl: string,
+    docGranularity: DocGranularity,
+    branch?: string
+  ): Promise<JobRecord | null>;
   markStaleProcessingJobsFailed?(maxAgeMs?: number): Promise<number>;
 }
 
@@ -44,6 +48,26 @@ function getRepoUrlQueryVariants(rawUrl: string): string[] {
 function resolveRecordGranularity(record: JobRecord): DocGranularity {
   const raw = record.metadata?.doc_granularity;
   return raw === "node" ? "node" : "module";
+}
+
+function resolveRecordBranch(record: JobRecord): string {
+  const resolved = record.metadata?.resolved_branch;
+  return typeof resolved === "string" && resolved.trim().length > 0
+    ? resolved.trim()
+    : record.branch;
+}
+
+/**
+ * Khóa sắp xếp độ mới của một job `done`:
+ * Ưu tiên `metadata.commit_timestamp` (thời gian commit thật trên Git) trước `created_at`
+ * để một job chạy lại commit lịch sử `abc1` không bao giờ cướp mốc mới nhất của commit `abc2`.
+ */
+function resolveRecordRecencyKey(record: JobRecord): string {
+  const rawTs = record.metadata?.commit_timestamp;
+  if (typeof rawTs === "string" && !Number.isNaN(Date.parse(rawTs))) {
+    return new Date(rawTs).toISOString();
+  }
+  return String(record.created_at ?? "");
 }
 
 /**
@@ -313,12 +337,19 @@ export class SupabaseJobStore implements JobStore {
         return null;
       }
 
-      const doneRecords = matchingScopeRecords.filter(
-        (record) =>
-          record.status === "done" &&
-          typeof record.commit_sha === "string" &&
-          record.commit_sha.trim().length > 0
-      );
+      const doneRecords = matchingScopeRecords.filter((record) => {
+        if (record.status !== "done") return false;
+        if (typeof record.commit_sha !== "string" || record.commit_sha.trim().length === 0) {
+          return false;
+        }
+        // Chính sách Strict branch: chỉ tái sử dụng cache thuộc đúng nhánh được yêu cầu
+        const resolvedBranch =
+          typeof record.metadata?.resolved_branch === "string" &&
+          record.metadata.resolved_branch.trim().length > 0
+            ? record.metadata.resolved_branch.trim()
+            : record.branch;
+        return resolvedBranch === query.branch || record.branch === query.branch;
+      });
       if (doneRecords.length === 0) {
         return null;
       }
@@ -347,12 +378,15 @@ export class SupabaseJobStore implements JobStore {
   }
 
   /**
-   * Tìm job `done` toàn phần (`changed_files = []`) gần nhất của cùng `(repo_url, doc_granularity)`
-   * để làm điểm tựa cho cơ chế **Auto-Incremental Doc Reuse** khi repo có commit mới.
+   * Tìm job `done` toàn phần (`changed_files = []`) gần nhất của cùng `(repo_url, doc_granularity[, branch])`
+   * để làm điểm tựa cho **Auto-Incremental Doc Reuse** và **Incremental Overview Patch**.
+   * Sắp xếp ưu tiên theo `metadata.commit_timestamp DESC` (fallback `created_at DESC`) để chống ô nhiễm mốc mới nhất
+   * khi có request chạy lại commit lịch sử.
    */
   async findLatestDoneJob(
     repoUrl: string,
-    docGranularity: DocGranularity
+    docGranularity: DocGranularity,
+    branch?: string
   ): Promise<JobRecord | null> {
     try {
       const urlVariants = getRepoUrlQueryVariants(repoUrl);
@@ -380,8 +414,10 @@ export class SupabaseJobStore implements JobStore {
         }
       }
 
-      const sorted = [...byJobId.values()].sort((a, b) =>
-        String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""))
+      const sorted = [...byJobId.values()].sort(
+        (a, b) =>
+          resolveRecordRecencyKey(b).localeCompare(resolveRecordRecencyKey(a)) ||
+          String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""))
       );
 
       for (const record of sorted) {
@@ -389,6 +425,10 @@ export class SupabaseJobStore implements JobStore {
         if (!record.commit_sha || !/^[0-9a-fA-F]{40}$/.test(record.commit_sha.trim())) continue;
         if (Array.isArray(record.changed_files) && record.changed_files.length > 0) continue;
         if (resolveRecordGranularity(record) !== docGranularity) continue;
+        if (branch) {
+          const recBranch = resolveRecordBranch(record);
+          if (recBranch !== branch && record.branch !== branch) continue;
+        }
         // Hydrate đầy đủ code_map & documents qua `this.get` (tận dụng Dual Storage Local/Supabase)
         return (await this.get(record.job_id)) ?? record;
       }

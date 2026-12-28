@@ -13,6 +13,9 @@ import {
   cloneGithubRepository,
   diffChangedFilesBetweenCommits,
   DISABLED_GIT_HOOKS_PATH,
+  GitBranchNotFoundError,
+  GitCommitNotFoundError,
+  isCommitAncestor,
   resolveGithubBranchHeadCommit,
 } from "../../../src/utils/gitClient.js";
 
@@ -36,7 +39,8 @@ describe("gitClient.cloneGithubRepository (TC-SEC-01, TC-SEC-02, TC-SEC-06)", ()
     expect(execFileMock).not.toHaveBeenCalled();
   });
 
-  it("Clone nông với -c core.symlinks=false, hỗ trợ fetch & checkout đúng commit_sha", async () => {
+  it("Clone nông với -c core.symlinks=false, hỗ trợ fetch trực tiếp & checkout đúng commit_sha (không clone thừa nhánh HEAD)", async () => {
+    const headSha = "0".repeat(40);
     execFileMock.mockImplementation(
       (
         _cmd: string,
@@ -44,9 +48,12 @@ describe("gitClient.cloneGithubRepository (TC-SEC-01, TC-SEC-02, TC-SEC-06)", ()
         _opts: unknown,
         cb: (err: Error | null, res?: { stdout: string; stderr: string }) => void
       ) => {
+        if (args.includes("ls-remote")) {
+          cb(null, { stdout: `${headSha}\trefs/heads/main\n`, stderr: "" });
+          return;
+        }
         if (args.includes("rev-parse") && args.includes("HEAD") && !args.includes("--abbrev-ref")) {
-          const isSecond = execFileMock.mock.calls.filter((c) => (c[1] as string[]).includes("rev-parse")).length > 1;
-          cb(null, { stdout: isSecond ? "abcdef1234567890\n" : "0000000000000000\n", stderr: "" });
+          cb(null, { stdout: "abcdef1234567890\n", stderr: "" });
           return;
         }
         if (args.includes("--abbrev-ref")) {
@@ -66,30 +73,30 @@ describe("gitClient.cloneGithubRepository (TC-SEC-01, TC-SEC-02, TC-SEC-06)", ()
 
     expect(out.branch).toBe("main");
     expect(out.commitSha).toBe("abcdef1234567890");
-    // Xác minh lệnh clone luôn tắt core.symlinks, vô hiệu hóa hooks, chặn submodule & file:// và có `--` (SEC-04)
-    const firstArgs = execFileMock.mock.calls[0]?.[1] as string[];
-    const firstOpts = execFileMock.mock.calls[0]?.[2] as { env?: Record<string, string> };
+    // Xác minh không tốn bước `git clone` nhánh HEAD thừa khi commit_sha != HEAD
+    expect(execFileMock.mock.calls.some((c) => (c[1] as string[]).includes("clone"))).toBe(false);
+
+    // Xác minh lệnh ls-remote, fetch & checkout áp dụng đầy đủ cờ SEC-04
+    const lsRemoteCall = execFileMock.mock.calls.find((c) => (c[1] as string[]).includes("ls-remote"));
+    const fetchCall = execFileMock.mock.calls.find((c) => (c[1] as string[]).includes("fetch"));
+    const checkoutCall = execFileMock.mock.calls.find((c) => (c[1] as string[]).includes("checkout"));
+    expect(lsRemoteCall).toBeDefined();
+    expect(fetchCall).toBeDefined();
+    expect(checkoutCall).toBeDefined();
+    const firstArgs = lsRemoteCall![1] as string[];
+    const firstOpts = lsRemoteCall![2] as { env?: Record<string, string> };
     expect(firstArgs).toContain("core.symlinks=false");
     expect(firstArgs).toContain(`core.hooksPath=${DISABLED_GIT_HOOKS_PATH}`);
     expect(firstArgs).toContain("protocol.file.allow=never");
-    expect(firstArgs).toContain("--no-recurse-submodules");
-    expect(firstArgs).toContain("--branch");
     expect(firstArgs).toContain("--");
     expect(firstOpts.env?.GIT_TERMINAL_PROMPT).toBe("0");
-
-    // Xác minh lệnh fetch & checkout commit_sha cũng áp dụng đầy đủ cờ chặn hooks/symlink/submodule
-    const fetchCall = execFileMock.mock.calls.find((c) => (c[1] as string[]).includes("fetch"));
-    const checkoutCall = execFileMock.mock.calls.find((c) => (c[1] as string[]).includes("checkout"));
-    expect(fetchCall).toBeDefined();
-    expect(checkoutCall).toBeDefined();
     expect(fetchCall![1] as string[]).toContain(`core.hooksPath=${DISABLED_GIT_HOOKS_PATH}`);
     expect(fetchCall![1] as string[]).toContain("--no-recurse-submodules");
     expect(checkoutCall![1] as string[]).toContain(`core.hooksPath=${DISABLED_GIT_HOOKS_PATH}`);
     expect(checkoutCall![1] as string[]).toContain("core.symlinks=false");
   });
 
-  it("Tự fallback sang nhánh mặc định khi remote báo không tìm thấy nhánh yêu cầu, và ném lỗi thật khi lỗi mạng", async () => {
-    let cloneAttempt = 0;
+  it("Chính sách Strict: ném BRANCH_NOT_FOUND khi nhánh không tồn tại (không fallback) và clone nhánh mặc định khi bỏ trống branch", async () => {
     execFileMock.mockImplementation(
       (
         _cmd: string,
@@ -97,16 +104,11 @@ describe("gitClient.cloneGithubRepository (TC-SEC-01, TC-SEC-02, TC-SEC-06)", ()
         _opts: unknown,
         cb: (err: Error | null, res?: { stdout: string; stderr: string }) => void
       ) => {
-        if (args.includes("clone")) {
-          cloneAttempt += 1;
-          if (cloneAttempt === 1) {
-            const err = Object.assign(new Error("fatal: Remote branch develop not found in upstream origin"), {
-              stderr: "Remote branch develop not found in upstream origin",
-            });
-            cb(err);
-            return;
-          }
-          cb(null, { stdout: "", stderr: "" });
+        if (args.includes("clone") && args.includes("develop")) {
+          const err = Object.assign(new Error("fatal: Remote branch develop not found in upstream origin"), {
+            stderr: "Remote branch develop not found in upstream origin",
+          });
+          cb(err);
           return;
         }
         if (args.includes("--abbrev-ref")) {
@@ -117,22 +119,36 @@ describe("gitClient.cloneGithubRepository (TC-SEC-01, TC-SEC-02, TC-SEC-06)", ()
       }
     );
 
-    const fallbackRes = await cloneGithubRepository(
+    // 1. Chỉ định nhánh không tồn tại -> ném GitBranchNotFoundError (BRANCH_NOT_FOUND), không fallback clone lần 2
+    await expect(
+      cloneGithubRepository(
+        "https://github.com/example/sample-repo",
+        path.join(tmpDir, "repo2"),
+        "develop",
+        null
+      )
+    ).rejects.toMatchObject({
+      name: "GitBranchNotFoundError",
+      code: "BRANCH_NOT_FOUND",
+    });
+    expect(execFileMock).toHaveBeenCalledTimes(1);
+
+    // 2. Bỏ trống branch -> clone nhánh mặc định với đủ cờ bảo mật SEC-04
+    execFileMock.mockClear();
+    const defaultBranchRes = await cloneGithubRepository(
       "https://github.com/example/sample-repo",
-      path.join(tmpDir, "repo2"),
-      "develop",
+      path.join(tmpDir, "repo2-default"),
+      undefined,
       null
     );
-    expect(fallbackRes.branch).toBe("master");
-    expect(fallbackRes.commitSha).toBe("998877665544");
+    expect(defaultBranchRes.branch).toBe("master");
+    expect(defaultBranchRes.commitSha).toBe("998877665544");
+    const defaultCloneArgs = execFileMock.mock.calls[0]?.[1] as string[];
+    expect(defaultCloneArgs).toContain("--no-recurse-submodules");
+    expect(defaultCloneArgs).toContain(`core.hooksPath=${DISABLED_GIT_HOOKS_PATH}`);
+    expect(defaultCloneArgs).toContain("protocol.file.allow=never");
 
-    // Lệnh clone fallback nhánh mặc định cũng phải giữ đủ cờ chống submodule & git hooks (SEC-04)
-    const fallbackCloneArgs = execFileMock.mock.calls[1]?.[1] as string[];
-    expect(fallbackCloneArgs).toContain("--no-recurse-submodules");
-    expect(fallbackCloneArgs).toContain(`core.hooksPath=${DISABLED_GIT_HOOKS_PATH}`);
-    expect(fallbackCloneArgs).toContain("protocol.file.allow=never");
-
-    // Lỗi mạng thật không được fallback mù quáng mà phải ném lỗi ngay
+    // 3. Lỗi mạng thật không được bọc thành BRANCH_NOT_FOUND mà phải ném lỗi gốc
     execFileMock.mockImplementation(
       (_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null) => void) => {
         cb(new Error("fatal: unable to access repository: network unreachable"));
@@ -143,7 +159,8 @@ describe("gitClient.cloneGithubRepository (TC-SEC-01, TC-SEC-02, TC-SEC-06)", ()
     ).rejects.toThrow(/network unreachable/i);
   });
 
-  it("Chịu lỗi an toàn khi commit_sha không tồn tại trên remote: fallback giữ HEAD đã clone thay vì crash", async () => {
+  it("Chính sách Strict Fast-Fail: ném COMMIT_NOT_FOUND ngay khi fetch thất bại (không clone nhánh HEAD trước)", async () => {
+    const headSha = "1".repeat(40);
     execFileMock.mockImplementation(
       (
         _cmd: string,
@@ -151,31 +168,46 @@ describe("gitClient.cloneGithubRepository (TC-SEC-01, TC-SEC-02, TC-SEC-06)", ()
         _opts: unknown,
         cb: (err: Error | null, res?: { stdout: string; stderr: string }) => void
       ) => {
+        if (args.includes("ls-remote")) {
+          cb(null, { stdout: `${headSha}\trefs/heads/main\n`, stderr: "" });
+          return;
+        }
         if (args.includes("fetch")) {
           cb(new Error("fatal: couldn't find remote ref deadbeefdeadbeef"));
-          return;
-        }
-        if (args.includes("--abbrev-ref")) {
-          cb(null, { stdout: "main\n", stderr: "" });
-          return;
-        }
-        if (args.includes("rev-parse")) {
-          cb(null, { stdout: "1111222233334444\n", stderr: "" });
           return;
         }
         cb(null, { stdout: "", stderr: "" });
       }
     );
 
-    const out = await cloneGithubRepository(
-      "https://github.com/example/sample-repo",
-      path.join(tmpDir, "repo4"),
-      "main",
-      "deadbeefdeadbeef"
-    );
-    expect(out.branch).toBe("main");
-    expect(out.commitSha).toBe("1111222233334444");
-    expect(out.requestedCommitFallback).toBe(true);
+    await expect(
+      cloneGithubRepository(
+        "https://github.com/example/sample-repo",
+        path.join(tmpDir, "repo4"),
+        "main",
+        "deadbeefdeadbeef"
+      )
+    ).rejects.toMatchObject({
+      name: "GitCommitNotFoundError",
+      code: "COMMIT_NOT_FOUND",
+    });
+    // Không tốn 1 lệnh `git clone` thừa tải toàn bộ repo về đĩa
+    expect(execFileMock.mock.calls.some((c) => (c[1] as string[]).includes("clone"))).toBe(false);
+
+    // Kể cả khi Windows báo EBUSY lúc dọn thư mục tạm sau khi fetch thất bại, vẫn phải ném COMMIT_NOT_FOUND
+    vi.spyOn(fs, "rm").mockRejectedValueOnce(new Error("EBUSY: resource busy or locked"));
+    vi.spyOn(fs, "rm").mockRejectedValueOnce(new Error("EBUSY: resource busy or locked"));
+    await expect(
+      cloneGithubRepository(
+        "https://github.com/example/sample-repo",
+        path.join(tmpDir, "repo4-ebusy"),
+        "main",
+        "deadbeefdeadbeef"
+      )
+    ).rejects.toMatchObject({
+      name: "GitCommitNotFoundError",
+      code: "COMMIT_NOT_FOUND",
+    });
   });
 });
 
@@ -190,21 +222,26 @@ describe("gitClient.resolveGithubBranchHeadCommit", () => {
     expect(execFileMock).not.toHaveBeenCalled();
   });
 
-  it("trả về đúng 40-char SHA của nhánh yêu cầu và fallback sang HEAD nếu nhánh không khớp", async () => {
+  it("chỉ khớp đúng 40-char SHA của nhánh yêu cầu (không fallback sang HEAD khi nhánh sai) và đọc HEAD khi bỏ trống branch", async () => {
     const mainSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const headSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     execFileMock.mockImplementation(
       (
         _cmd: string,
-        _args: string[],
+        args: string[],
         _opts: unknown,
         cb: (err: Error | null, res?: { stdout: string; stderr: string }) => void
       ) => {
-        cb(null, {
-          stdout: `${headSha}\tHEAD\n${mainSha}\trefs/heads/main\n`,
-          stderr: "",
-        });
+        if (args.includes("refs/heads/main")) {
+          cb(null, { stdout: `${mainSha}\trefs/heads/main\n`, stderr: "" });
+          return;
+        }
+        if (args.includes("refs/heads/develop")) {
+          cb(null, { stdout: "", stderr: "" });
+          return;
+        }
+        cb(null, { stdout: `${headSha}\tHEAD\n`, stderr: "" });
       }
     );
 
@@ -221,14 +258,22 @@ describe("gitClient.resolveGithubBranchHeadCommit", () => {
     expect(firstArgs).toContain(`core.hooksPath=${DISABLED_GIT_HOOKS_PATH}`);
     expect(firstArgs).toContain("protocol.file.allow=never");
     expect(firstArgs).toContain("--");
+    expect(firstArgs).toContain("refs/heads/main");
+    expect(firstArgs).not.toContain("HEAD");
     expect(firstOpts.env?.GIT_TERMINAL_PROMPT).toBe("0");
 
-    // Khi nhánh yêu cầu ("develop") không có trên remote -> fallback sang HEAD
-    const fallbackHead = await resolveGithubBranchHeadCommit(
+    // Khi nhánh yêu cầu ("develop") không có trên remote -> trả null (tuyệt đối không fallback sang HEAD)
+    const missingBranch = await resolveGithubBranchHeadCommit(
       "https://github.com/example/sample-repo",
       "develop"
     );
-    expect(fallbackHead).toBe(headSha);
+    expect(missingBranch).toBeNull();
+
+    // Khi không truyền branch -> tra cứu HEAD mặc định
+    const defaultHead = await resolveGithubBranchHeadCommit(
+      "https://github.com/example/sample-repo"
+    );
+    expect(defaultHead).toBe(headSha);
   });
 
   it("trả null an toàn khi lệnh git ls-remote gặp lỗi mạng/timeout", async () => {
@@ -287,5 +332,74 @@ describe("gitClient.diffChangedFilesBetweenCommits", () => {
 
     const files = await diffChangedFilesBetweenCommits("/tmp/repo", "a".repeat(40), "b".repeat(40));
     expect(files).toBeNull();
+  });
+});
+
+describe("gitClient.isCommitAncestor (Đầu việc #5b)", () => {
+  beforeEach(() => {
+    execFileMock.mockReset();
+  });
+
+  it("trả true ngay (fast-path) nếu lịch sử local đã có quan hệ tổ tiên, hoặc tự deepen blobless với --shallow-since rồi kiểm tra lại", async () => {
+    const baseSha = "1".repeat(40);
+    const targetSha = "2".repeat(40);
+
+    // 1. Fast-path: merge-base --is-ancestor thành công ngay lần đầu
+    execFileMock.mockImplementationOnce(
+      (_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null, res?: { stdout: string; stderr: string }) => void) => {
+        cb(null, { stdout: "", stderr: "" });
+      }
+    );
+    expect(await isCommitAncestor("/tmp/repo", baseSha, targetSha)).toBe(true);
+    expect(execFileMock).toHaveBeenCalledTimes(1);
+
+    // 2. Shallow clone: lần đầu fail, fetch --filter=blob:none --shallow-since=..., lần 2 pass
+    execFileMock.mockReset();
+    let mergeBaseAttempt = 0;
+    execFileMock.mockImplementation(
+      (_cmd: string, args: string[], _opts: unknown, cb: (err: Error | null, res?: { stdout: string; stderr: string }) => void) => {
+        if (args.includes("merge-base")) {
+          mergeBaseAttempt += 1;
+          if (mergeBaseAttempt === 1) {
+            cb(new Error("exit code 1"));
+            return;
+          }
+          cb(null, { stdout: "", stderr: "" });
+          return;
+        }
+        cb(null, { stdout: "", stderr: "" });
+      }
+    );
+
+    const ok = await isCommitAncestor("/tmp/repo", baseSha, targetSha, {
+      branch: "main",
+      ancestorTimestamp: "2026-12-20T10:00:00.000Z",
+    });
+    expect(ok).toBe(true);
+    const fetchArgs = execFileMock.mock.calls[1]?.[1] as string[];
+    expect(fetchArgs).toContain("fetch");
+    expect(fetchArgs).toContain("--filter=blob:none");
+    expect(fetchArgs).toContain("--no-recurse-submodules");
+    expect(fetchArgs.some((a) => a.startsWith("--shallow-since=2026-12-19T10:00:00.000Z"))).toBe(true);
+  });
+
+  it("fail-closed trả false khi commit không phải tổ tiên (out-of-order abc2 -> abc1) hoặc fetch lỗi hoặc SHA không hợp lệ", async () => {
+    expect(await isCommitAncestor("/tmp/repo", "bad", "2".repeat(40))).toBe(false);
+    expect(await isCommitAncestor("/tmp/repo", "a".repeat(40), "a".repeat(40))).toBe(true);
+
+    execFileMock.mockImplementation(
+      (_cmd: string, args: string[], _opts: unknown, cb: (err: Error | null, res?: { stdout: string; stderr: string }) => void) => {
+        if (args.includes("fetch")) {
+          cb(new Error("fatal: network timeout"));
+          return;
+        }
+        cb(new Error("exit code 1"));
+      }
+    );
+
+    const res = await isCommitAncestor("/tmp/repo", "2".repeat(40), "1".repeat(40), { branch: "main" });
+    expect(res).toBe(false);
+    const fetchArgs = execFileMock.mock.calls[1]?.[1] as string[];
+    expect(fetchArgs).toContain("--deepen=50");
   });
 });

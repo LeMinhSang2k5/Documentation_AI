@@ -14,6 +14,11 @@ import {
   wrapUntrustedSourceCode,
 } from "./promptGuard.js";
 import {
+  AimdConcurrencyController,
+  resolveAimdRecoveryStreak,
+  type RpmTokenBucket,
+} from "./ratePacer.js";
+import {
   AI_NODE_BATCH_JSON_SCHEMA,
   AINodeDocItemSchema,
   type AINodeDocItemOutput,
@@ -86,9 +91,15 @@ export interface NodeBatchGenerationParams {
   maxQuotaFallbackRatio?: number;
   /** Số lô độc lập cùng tầng Tô-pô được chạy song song (Wave-level Concurrency, 1..5; mặc định đọc NODE_BATCH_CONCURRENCY hoặc 1) */
   batchConcurrency?: number;
+  /** Bộ điều tiết nhịp phóng request LLM theo Token-Bucket RPM (tùy chọn; thay cho ngủ cứng `interBatchDelayMs`) */
+  rpmPacer?: RpmTokenBucket;
+  /** Số batch liên tiếp sạch 429 để AIMD tăng dần concurrency trở lại (mặc định đọc AIMD_RECOVERY_SUCCESS_STREAK hoặc 5) */
+  aimdRecoverySuccessStreak?: number;
+  /** Thời gian cooldown (ms) báo cho `rpmPacer` khi gặp HTTP 429 (mặc định: 3000ms) */
+  aimdCooldownMs?: number;
   /** Bản đồ summary có sẵn của các node không thay đổi (từ Auto-Incremental Doc Reuse) để nuôi Graph-Lookup */
   initialSummaryCache?: Map<string, string>;
-  /** Callback báo tiến độ theo thời gian thực ngay sau khi lập kế hoạch và sau mỗi lượt slice hoàn thành */
+  /** Callback báo tiến độ theo thời gian thực ngay sau khi lập kế hoạch và sau mỗi lô hoàn thành */
   onProgress?: (update: NodeBatchProgressUpdate) => void;
   systemPrompt?: string;
 }
@@ -911,7 +922,13 @@ export async function generateNodeDocsInBatches(
     });
   }
   const waves = groupBatchesIntoTopologicalWaves(batches);
-  let effectiveConcurrency = resolveBatchConcurrency(params.batchConcurrency);
+  const maxConcurrency = resolveBatchConcurrency(params.batchConcurrency);
+  const aimd = new AimdConcurrencyController({
+    maxConcurrency,
+    recoverySuccessThreshold: resolveAimdRecoveryStreak(params.aimdRecoverySuccessStreak),
+    cooldownMs: params.aimdCooldownMs,
+  });
+  const activeRpmPacer = isRealLlm ? params.rpmPacer : undefined;
 
   params.onProgress?.({
     completedBatches: 0,
@@ -1450,83 +1467,132 @@ export async function generateNodeDocsInBatches(
     };
   };
 
-  // Thực thi từng Làn sóng Tô-pô (Wave-level Concurrency): các lô trong cùng làn sóng không phụ thuộc nhau -> chạy song song an toàn
+  // Thực thi từng Làn sóng Tô-pô bằng Sliding Worker Pool + AIMD + Token-Bucket RPM:
+  // - Các worker trong cùng Wave trượt liên tục (không bị chặn đuôi dài như Promise.all(slice)).
+  // - Giữ nguyên Wave Barrier: chỉ chuyển sang Wave kế tiếp sau khi 100% batch của Wave hiện tại xong & nạp vào summaryCache.
+  // - Giữ nguyên thứ tự đầu ra tất định bằng mảng waveResults[localIdx].
+  type SingleBatchResult = Awaited<ReturnType<typeof runSingleBatch>>;
   let dispatchedCount = 0;
   let completedBatches = 0;
-  let sliceCount = 0;
 
   for (let wIdx = 0; wIdx < waves.length; wIdx++) {
     const wave = waves[wIdx]!;
-    let offset = 0;
+    if (wave.length === 0) continue;
 
-    while (offset < wave.length) {
-      const sliceSize = Math.max(1, effectiveConcurrency);
-      const slice = wave.slice(offset, offset + sliceSize);
-      offset += slice.length;
+    const waveResults: Array<SingleBatchResult | undefined> = new Array(wave.length);
+    let nextIndex = 0;
+    let inFlight = 0;
+    let aborted = false;
+    let abortError: unknown = null;
 
-      if (sliceCount > 0 && isRealLlm && interBatchDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, interBatchDelayMs));
-      }
-      sliceCount += 1;
-
-      const sliceResults = await Promise.all(
-        slice.map((batch) => {
+    await new Promise<void>((resolveWave) => {
+      const schedule = () => {
+        while (!aborted && nextIndex < wave.length && inFlight < aimd.getLimit()) {
+          const localIdx = nextIndex;
+          const batch = wave[localIdx]!;
+          nextIndex += 1;
+          inFlight += 1;
           dispatchedCount += 1;
-          return runSingleBatch(batch, dispatchedCount, wIdx + 1);
-        })
-      );
+          const stepNum = dispatchedCount;
 
-      let sliceHitQuotaError = false;
-      for (const r of sliceResults) {
-        for (const [nodeId, summary] of r.batchSummaries) {
-          summaryCache.set(nodeId, summary);
+          void (async () => {
+            if (activeRpmPacer) {
+              await activeRpmPacer.acquire();
+            } else if (isRealLlm && interBatchDelayMs > 0 && stepNum > 1) {
+              await new Promise((resolve) => setTimeout(resolve, interBatchDelayMs));
+            }
+            if (aborted) return;
+
+            const r = await runSingleBatch(batch, stepNum, wIdx + 1);
+            waveResults[localIdx] = r;
+
+            quotaFallbackNodesCount += r.quotaFallbacks;
+            completedBatches += 1;
+            params.onProgress?.({
+              completedBatches,
+              totalBatches: batches.length,
+              currentWave: wIdx + 1,
+              totalWaves: waves.length,
+            });
+
+            // Điều khiển AIMD thích ứng theo tình trạng HTTP 429:
+            // - Gặp 429: giảm nửa concurrency + đẩy cooldown cho pacer.
+            // - Thành công sạch 429 đủ streak: tự phục hồi tăng dần +1 tới maxConcurrency.
+            if (r.hitQuotaError) {
+              const { previous, next, changed } = aimd.onRateLimit(activeRpmPacer);
+              if (changed) {
+                logger.warn("AIMD throttling: lowering node batch concurrency after HTTP 429", {
+                  previous_concurrency: previous,
+                  next_concurrency: next,
+                  wave: wIdx + 1,
+                });
+              }
+
+              // Chặn báo `done` giả khi lỗi 429/quota kéo dài khiến tỷ lệ tài liệu fallback vượt ngưỡng cho phép
+              if (
+                totalPlannedNodes > 0 &&
+                quotaFallbackNodesCount / totalPlannedNodes > maxQuotaFallbackRatio
+              ) {
+                const pct = Math.round((quotaFallbackNodesCount / totalPlannedNodes) * 100);
+                logger.error("Per-node generation aborted due to excessive LLM quota (429) fallbacks", {
+                  quota_fallback_nodes: quotaFallbackNodesCount,
+                  total_planned_nodes: totalPlannedNodes,
+                  fallback_percent: pct,
+                });
+                aborted = true;
+                abortError = new Error(
+                  `LLM_QUOTA_EXCEEDED: Hết hạn mức gọi LLM (429) khiến ${quotaFallbackNodesCount}/${totalPlannedNodes} hàm (${pct}%) phải dùng khung mẫu tĩnh.`
+                );
+              }
+            } else {
+              const { previous, next, increased } = aimd.onSuccess();
+              if (increased) {
+                logger.info("AIMD recovery: increasing node batch concurrency after clean streak", {
+                  previous_concurrency: previous,
+                  next_concurrency: next,
+                  wave: wIdx + 1,
+                });
+              }
+            }
+          })()
+            .catch((err) => {
+              if (!aborted) {
+                aborted = true;
+                abortError = err;
+              }
+            })
+            .finally(() => {
+              inFlight -= 1;
+              if (!aborted && nextIndex < wave.length) {
+                schedule();
+              }
+              if (inFlight === 0 && (aborted || nextIndex >= wave.length)) {
+                resolveWave();
+              }
+            });
         }
-        acceptedEntries.push(...r.entries);
-        checks.push(...r.batchChecks);
-        totalTokens += r.tokens;
-        toolCallsCount += r.toolCalls;
-        attemptsUsed += r.attempts;
-        fallbackDocsCount += r.fallbacks;
-        droppedMermaidCount += r.droppedMermaids;
-        quotaFallbackNodesCount += r.quotaFallbacks;
-        if (r.hitQuotaError) {
-          sliceHitQuotaError = true;
-        }
-      }
+      };
 
-      completedBatches += slice.length;
-      params.onProgress?.({
-        completedBatches,
-        totalBatches: batches.length,
-        currentWave: wIdx + 1,
-        totalWaves: waves.length,
-      });
+      schedule();
+    });
 
-      // Adaptive Throttling: nếu gặp lỗi 429 khi đang chạy song song -> tự hạ về tuần tự (1) cho các làn sóng còn lại
-      if (sliceHitQuotaError && effectiveConcurrency > 1) {
-        logger.warn("Adaptive throttling: lowering node batch concurrency to 1 after HTTP 429", {
-          previous_concurrency: effectiveConcurrency,
-          wave: wIdx + 1,
-        });
-        effectiveConcurrency = 1;
-      }
+    if (abortError) {
+      throw abortError;
+    }
 
-      // Chặn báo `done` giả khi lỗi 429/quota kéo dài khiến tỷ lệ tài liệu fallback vượt ngưỡng cho phép
-      if (
-        sliceHitQuotaError &&
-        totalPlannedNodes > 0 &&
-        quotaFallbackNodesCount / totalPlannedNodes > maxQuotaFallbackRatio
-      ) {
-        const pct = Math.round((quotaFallbackNodesCount / totalPlannedNodes) * 100);
-        logger.error("Per-node generation aborted due to excessive LLM quota (429) fallbacks", {
-          quota_fallback_nodes: quotaFallbackNodesCount,
-          total_planned_nodes: totalPlannedNodes,
-          fallback_percent: pct,
-        });
-        throw new Error(
-          `LLM_QUOTA_EXCEEDED: Hết hạn mức gọi LLM (429) khiến ${quotaFallbackNodesCount}/${totalPlannedNodes} hàm (${pct}%) phải dùng khung mẫu tĩnh.`
-        );
+    // Gộp kết quả của Wave theo đúng thứ tự chỉ số gốc để giữ output tất định & nuôi summaryCache cho Wave kế tiếp
+    for (const r of waveResults) {
+      if (!r) continue;
+      for (const [nodeId, summary] of r.batchSummaries) {
+        summaryCache.set(nodeId, summary);
       }
+      acceptedEntries.push(...r.entries);
+      checks.push(...r.batchChecks);
+      totalTokens += r.tokens;
+      toolCallsCount += r.toolCalls;
+      attemptsUsed += r.attempts;
+      fallbackDocsCount += r.fallbacks;
+      droppedMermaidCount += r.droppedMermaids;
     }
   }
 

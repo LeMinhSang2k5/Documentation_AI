@@ -3,12 +3,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildFeatureRollupDocs,
+  computeIncrementalOverviewDiffSummary,
   DEFAULT_STRUCTURED_JSON_PROMPT,
   generateDocumentWithSelfCheck,
   generateNodeDocsInBatches,
   generateOverviewDocumentWithSelfCheck,
   LLMClient,
   MetricsTracker,
+  patchOverviewDocumentWithSelfCheck,
+  resolveLlmMinStartGapMs,
+  resolveLlmTargetRpm,
+  RpmTokenBucket,
   validateFinalJobOutput,
   type LLMProviderName,
 } from "../ai_harness/index.js";
@@ -35,6 +40,7 @@ import { fileExists, readJsonFile } from "../utils/fileIO.js";
 import {
   cloneGithubRepository,
   diffChangedFilesBetweenCommits,
+  isCommitAncestor,
 } from "../utils/gitClient.js";
 import { finishJobLogs, runWithJobLogContext } from "../utils/jobLogBus.js";
 import { logger } from "../utils/logger.js";
@@ -389,9 +395,18 @@ export class MockJobQueue implements JobQueue {
       logger.error("Background job failed", { job_id: jobId, reason: message });
 
       // Đảm bảo không để unhandled rejection làm sập server; luôn ghi trạng thái "failed"
-      const errorCode = message.startsWith("LLM_API_KEY_NOT_CONFIGURED")
-        ? "LLM_API_KEY_NOT_CONFIGURED"
-        : "JOB_PROCESSING_FAILED";
+      const explicitErrCode =
+        err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string"
+          ? (err as { code: string }).code
+          : null;
+      const errorCode =
+        explicitErrCode === "BRANCH_NOT_FOUND" || message.startsWith("BRANCH_NOT_FOUND")
+          ? "BRANCH_NOT_FOUND"
+          : explicitErrCode === "COMMIT_NOT_FOUND" || message.startsWith("COMMIT_NOT_FOUND")
+            ? "COMMIT_NOT_FOUND"
+            : message.startsWith("LLM_API_KEY_NOT_CONFIGURED")
+              ? "LLM_API_KEY_NOT_CONFIGURED"
+              : "JOB_PROCESSING_FAILED";
       try {
         await this.jobStore.update(jobId, {
           status: "failed",
@@ -443,6 +458,8 @@ export interface TreeSitterJobQueueOptions {
   maxNodeBatches?: number;
   /** Timeout tổng (ms) cho một job phân tích (mặc định: 900000ms = 15 phút hoặc JOB_TIMEOUT_MS; 0 để tắt). */
   jobTimeoutMs?: number;
+  /** Bỏ qua sinh lại `overview.md` khi request là cập nhật cục bộ (`changed_files.length > 0`). Mặc định: false (hoặc `SKIP_OVERVIEW_ON_DELTA=true`). */
+  skipOverviewOnDelta?: boolean;
 }
 
 export const DEFAULT_MAX_AI_MODULES = 40;
@@ -455,6 +472,18 @@ export const DEFAULT_MAX_AI_NODE_BATCHES = 60;
  */
 export function isAllowMockFallbackEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = (env.ALLOW_MOCK_FALLBACK ?? "").trim().toLowerCase();
+  if (["true", "1", "yes", "on"].includes(raw)) return true;
+  if (["false", "0", "no", "off"].includes(raw)) return false;
+  return false;
+}
+
+/**
+ * Kiểm soát cờ `SKIP_OVERVIEW_ON_DELTA`:
+ * - Mặc định là `false` để giữ tương thích ngược (vẫn sinh `overview.md` khóa chặt trong `codeMap` đã lọc).
+ * - Khi bật `true` (`SKIP_OVERVIEW_ON_DELTA=true`) và request có `changed_files.length > 0`, bỏ qua sinh lại `overview.md`.
+ */
+export function isSkipOverviewOnDeltaEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.SKIP_OVERVIEW_ON_DELTA ?? "").trim().toLowerCase();
   if (["true", "1", "yes", "on"].includes(raw)) return true;
   if (["false", "0", "no", "off"].includes(raw)) return false;
   return false;
@@ -1058,6 +1087,7 @@ export class TreeSitterJobQueue implements JobQueue {
   private readonly keepClonedRepo: boolean;
   private readonly llmProviderOverride?: LLMProviderName;
   private readonly allowMockFallbackOverride?: boolean;
+  private readonly skipOverviewOnDeltaOverride?: boolean;
   private readonly maxModuleDocs: number;
   private readonly maxNodesPerDoc: number;
   private readonly interDocDelayMs: number;
@@ -1099,6 +1129,7 @@ export class TreeSitterJobQueue implements JobQueue {
     this.keepClonedRepo = options.keepClonedRepo ?? false;
     this.llmProviderOverride = options.llmProvider;
     this.allowMockFallbackOverride = options.allowMockFallback;
+    this.skipOverviewOnDeltaOverride = options.skipOverviewOnDelta;
     this.maxModuleDocs =
       options.maxModuleDocs !== undefined &&
       Number.isInteger(options.maxModuleDocs) &&
@@ -1483,8 +1514,14 @@ export class TreeSitterJobQueue implements JobQueue {
       // - codeMap: đã lọc theo payload.changed_files (nếu client chỉ định file cần phân tích)
       // - fullCodeMap: bản đồ toàn bộ repo giúp AI vẫn tra cứu được hàm nằm ở file khác qua Tool Calling
       this.setProgress(jobId, startedAt, "parsing", 18, "Đang phân tích AST và đồ thị gọi hàm");
-      const { projectInfo, parsedFiles, codeMap, fullCodeMap } =
+      const { projectInfo, parsedFiles, codeMap, fullCodeMap, skippedChangedFiles } =
         await analyzeRepositoryToCodeMap(cloned.repoDir, payload.changed_files);
+      if (skippedChangedFiles.length > 0) {
+        logger.info("Filtered out non-scannable or missing changed_files entries", {
+          job_id: jobId,
+          skipped_changed_files: skippedChangedFiles,
+        });
+      }
       if (this.forceAbortedJobIds.has(jobId)) return;
 
       // Luôn ghi nhận đúng commit SHA thật đã checkout từ git rev-parse HEAD thay vì tin chuỗi client gửi lên
@@ -1492,6 +1529,14 @@ export class TreeSitterJobQueue implements JobQueue {
       const metrics = new MetricsTracker();
       const llm = this.createJobLLMClient(metrics);
       const isRealLlm = llm.getProviderInfo().provider !== "mock";
+      const targetRpm = resolveLlmTargetRpm();
+      const jobRpmPacer =
+        isRealLlm && this.interDocDelayMs > 0 && targetRpm > 0
+          ? new RpmTokenBucket({
+              rpm: targetRpm,
+              minStartGapMs: resolveLlmMinStartGapMs(),
+            })
+          : undefined;
 
       let totalToolCalls = 0;
       let totalAttemptsUsed = 0;
@@ -1519,13 +1564,17 @@ export class TreeSitterJobQueue implements JobQueue {
         let reusedDocs: DocItem[] = [];
         let initialSummaryCache: Map<string, string> | undefined;
 
-        // Auto-Incremental Doc Reuse: chỉ kích hoạt khi DISABLE_JOB_CACHE=false, changed_files=[] và có job `done` trước đó
+        // Auto-Incremental Doc Reuse: chỉ kích hoạt khi DISABLE_JOB_CACHE=false, changed_files=[] và có job `done` trước đó trên cùng nhánh
         if (
           enableAutoIncrementalReuse &&
           payload.changed_files.length === 0 &&
           typeof this.jobStore.findLatestDoneJob === "function"
         ) {
-          const prevJob = await this.jobStore.findLatestDoneJob(payload.repo_url, "node");
+          const prevJob = await this.jobStore.findLatestDoneJob(
+            payload.repo_url,
+            "node",
+            cloned.branch
+          );
           if (
             prevJob &&
             prevJob.commit_sha &&
@@ -1588,6 +1637,7 @@ export class TreeSitterJobQueue implements JobQueue {
                 repoDir: cloned.repoDir,
                 maxNodeBatches: this.maxNodeBatches,
                 interBatchDelayMs: this.interDocDelayMs,
+                ...(jobRpmPacer ? { rpmPacer: jobRpmPacer } : {}),
                 enableTools: enableNodeTools,
                 maxRetries: 2,
                 ...(initialSummaryCache ? { initialSummaryCache } : {}),
@@ -1697,8 +1747,10 @@ export class TreeSitterJobQueue implements JobQueue {
           const group = moduleGroups[i];
           if (!group) continue;
 
-          // Nghỉ giữa 2 lượt gọi LLM thật (mặc định 2.5s hoặc AI_INTER_DOC_DELAY_MS) để hạn chế lỗi 429 Free Tier
-          if (i > 0 && isRealLlm && this.interDocDelayMs > 0) {
+          // Điều tiết nhịp gọi LLM thật bằng Token-Bucket RPM (hoặc fallback ngủ cứng khi LLM_TARGET_RPM=0)
+          if (jobRpmPacer) {
+            await jobRpmPacer.acquire();
+          } else if (i > 0 && isRealLlm && this.interDocDelayMs > 0) {
             await new Promise((resolve) => setTimeout(resolve, this.interDocDelayMs));
           }
 
@@ -1788,68 +1840,196 @@ export class TreeSitterJobQueue implements JobQueue {
         overviewInputDocs = moduleDocs;
       }
 
-      // === CHẶNG 5: Tổng hợp trang kiến trúc tổng quan `overview.md` bằng Bottom-Up LLM (KAN-6) ===
-      // Tự động fallback về bản tĩnh nếu LLM gặp lỗi 429/503 hoặc hết quota để không làm hỏng job.
-      this.setProgress(
-        jobId,
-        startedAt,
-        "generating_overview",
-        88,
-        "Đang tổng hợp tài liệu kiến trúc tổng quan"
-      );
-      if (isRealLlm && hadGenerationCalls && this.interDocDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, this.interDocDelayMs));
-      }
+      // === CHẶNG 5: Tổng hợp trang kiến trúc tổng quan `overview.md` bằng Bottom-Up LLM (KAN-6) hoặc Incremental Patch (#5b) ===
+      // - Khi bật `SKIP_OVERVIEW_ON_DELTA=true` và đây là delta job (`changed_files.length > 0`), bỏ qua sinh lại `overview.md`.
+      // - Khi `SKIP_OVERVIEW_ON_DELTA=false` và có job `done` trước đó là tổ tiên hợp lệ (`git merge-base --is-ancestor`),
+      //   cập nhật có chọn lọc `overview.md` cũ (giữ đủ kiến trúc toàn dự án, chống patch ngược chiều lịch sử `abc2 -> abc1`).
+      const skipOverviewOnDelta =
+        payload.changed_files.length > 0 &&
+        (this.skipOverviewOnDeltaOverride ?? isSkipOverviewOnDeltaEnabled());
 
-      let overviewDoc: DocItem;
-      let overviewUsedFallback = false;
+      let overviewMode:
+        | "llm_bottom_up"
+        | "llm_incremental_patch"
+        | "reused_previous_overview"
+        | "static_fallback"
+        | "skipped_on_delta" = "skipped_on_delta";
+      let overviewBaseCommit: string | null = null;
       let overviewModuleEdgesCount = 0;
+      let documents: DocItem[];
 
-      try {
-        const overviewRes = await generateOverviewDocumentWithSelfCheck({
-          llm,
-          repoUrl: payload.repo_url,
-          branch: cloned.branch,
-          commitSha: resolvedCommitSha,
-          moduleDocs: overviewInputDocs,
-          // Overview và bản dự phòng chỉ được liên kết ID có trong JSON trả cho client.
-          fullCodeMap: codeMap,
-          projectInfo,
-          maxRetries: 3,
+      if (skipOverviewOnDelta) {
+        documents = [...contentDocs];
+        logger.info("Skipped overview.md generation on delta job due to SKIP_OVERVIEW_ON_DELTA=true", {
+          job_id: jobId,
+          changed_files_count: payload.changed_files.length,
+          documents_count: documents.length,
         });
-        overviewDoc = overviewRes.document;
-        overviewUsedFallback = overviewRes.usedFallback;
-        overviewModuleEdgesCount = overviewRes.moduleEdges.length;
-        totalAttemptsUsed += overviewRes.attemptsUsed;
+      } else {
+        this.setProgress(
+          jobId,
+          startedAt,
+          "generating_overview",
+          88,
+          "Đang tổng hợp tài liệu kiến trúc tổng quan"
+        );
+        if (jobRpmPacer && hadGenerationCalls) {
+          await jobRpmPacer.acquire();
+        } else if (isRealLlm && hadGenerationCalls && this.interDocDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, this.interDocDelayMs));
+        }
 
-        logger.info("Bottom-Up Overview document generated", {
-          job_id: jobId,
-          used_fallback: overviewRes.usedFallback,
-          attempts_used: overviewRes.attemptsUsed,
-          module_edges_count: overviewRes.moduleEdges.length,
-          mermaid_valid: overviewRes.mermaidValid,
-        });
-      } catch (overviewErr) {
-        overviewUsedFallback = true;
-        logger.warn("Unexpected error during LLM overview generation, falling back to static overview", {
-          job_id: jobId,
-          reason: overviewErr instanceof Error ? overviewErr.message : String(overviewErr),
-        });
-        overviewDoc = buildOverviewDocument({
-          repoUrl: payload.repo_url,
-          branch: cloned.branch,
-          commitSha: resolvedCommitSha,
-          projectInfo,
-          parsedFiles,
-          codeMap,
-          moduleDocs: overviewInputDocs,
-        });
+        let overviewDoc: DocItem | null = null;
+        let overviewUsedFallback = false;
+
+        // Thử Incremental Overview Patch khi chạy delta (`changed_files.length > 0`) và có mốc commit nền là tổ tiên thật
+        if (
+          payload.changed_files.length > 0 &&
+          typeof this.jobStore.findLatestDoneJob === "function"
+        ) {
+          const prevJob = await this.jobStore.findLatestDoneJob(
+            payload.repo_url,
+            effectiveGranularity,
+            cloned.branch
+          );
+          const prevOverviewDoc = prevJob?.documents?.find(
+            (d) => d.doc_id === "doc_overview" || d.path === "overview.md"
+          );
+          if (
+            prevJob &&
+            prevJob.commit_sha &&
+            prevOverviewDoc &&
+            prevJob.commit_sha.toLowerCase() !== resolvedCommitSha.toLowerCase()
+          ) {
+            const prevCommitTs =
+              typeof prevJob.metadata?.commit_timestamp === "string"
+                ? prevJob.metadata.commit_timestamp
+                : undefined;
+            const isForwardHistory = await isCommitAncestor(
+              cloned.repoDir,
+              prevJob.commit_sha,
+              resolvedCommitSha,
+              {
+                branch: cloned.branch,
+                ...(prevCommitTs ? { ancestorTimestamp: prevCommitTs } : {}),
+              }
+            );
+
+            if (isForwardHistory) {
+              const diffSummary = computeIncrementalOverviewDiffSummary({
+                baseCommitSha: prevJob.commit_sha,
+                targetCommitSha: resolvedCommitSha,
+                previousCodeMap: prevJob.code_map,
+                currentFullCodeMap: fullCodeMap,
+                requestedChangedFiles: payload.changed_files,
+                skippedChangedFiles,
+              });
+              try {
+                const patchRes = await patchOverviewDocumentWithSelfCheck({
+                  llm,
+                  repoUrl: payload.repo_url,
+                  branch: cloned.branch,
+                  commitSha: resolvedCommitSha,
+                  previousOverviewDoc: prevOverviewDoc,
+                  diffSummary,
+                  changedModuleDocs: overviewInputDocs,
+                  scopedCodeMap: codeMap,
+                  fullRepoCodeMap: fullCodeMap,
+                  projectInfo,
+                  maxRetries: 3,
+                });
+                overviewDoc = patchRes.document;
+                overviewBaseCommit = prevJob.commit_sha;
+                overviewModuleEdgesCount = patchRes.moduleEdges.length;
+                totalAttemptsUsed += patchRes.attemptsUsed;
+                overviewMode = patchRes.reusedWithoutLlm
+                  ? "reused_previous_overview"
+                  : patchRes.usedFallback
+                    ? "static_fallback"
+                    : "llm_incremental_patch";
+
+                logger.info("Incremental overview patch completed", {
+                  job_id: jobId,
+                  overview_mode: overviewMode,
+                  base_commit_sha: prevJob.commit_sha.slice(0, 12),
+                  target_commit_sha: resolvedCommitSha.slice(0, 12),
+                  added_files: diffSummary.addedFiles.length,
+                  modified_files: diffSummary.modifiedFiles.length,
+                  deleted_files: diffSummary.deletedFiles.length,
+                  reused_without_llm: patchRes.reusedWithoutLlm,
+                  attempts_used: patchRes.attemptsUsed,
+                });
+              } catch (patchErr) {
+                logger.warn(
+                  "Unexpected error during incremental overview patch; falling back to standalone overview generation",
+                  {
+                    job_id: jobId,
+                    reason: patchErr instanceof Error ? patchErr.message : String(patchErr),
+                  }
+                );
+              }
+            } else {
+              logger.info(
+                "Skipped incremental overview patch because previous done commit is not an ancestor of target commit (out-of-order or diverged history)",
+                {
+                  job_id: jobId,
+                  previous_commit_sha: prevJob.commit_sha.slice(0, 12),
+                  target_commit_sha: resolvedCommitSha.slice(0, 12),
+                }
+              );
+            }
+          }
+        }
+
+        if (!overviewDoc) {
+          try {
+            const overviewRes = await generateOverviewDocumentWithSelfCheck({
+              llm,
+              repoUrl: payload.repo_url,
+              branch: cloned.branch,
+              commitSha: resolvedCommitSha,
+              moduleDocs: overviewInputDocs,
+              // Overview và bản dự phòng chỉ được liên kết ID có trong JSON trả cho client.
+              fullCodeMap: codeMap,
+              projectInfo,
+              maxRetries: 3,
+            });
+            overviewDoc = overviewRes.document;
+            overviewUsedFallback = overviewRes.usedFallback;
+            overviewModuleEdgesCount = overviewRes.moduleEdges.length;
+            totalAttemptsUsed += overviewRes.attemptsUsed;
+
+            logger.info("Bottom-Up Overview document generated", {
+              job_id: jobId,
+              used_fallback: overviewRes.usedFallback,
+              attempts_used: overviewRes.attemptsUsed,
+              module_edges_count: overviewRes.moduleEdges.length,
+              mermaid_valid: overviewRes.mermaidValid,
+            });
+          } catch (overviewErr) {
+            overviewUsedFallback = true;
+            logger.warn("Unexpected error during LLM overview generation, falling back to static overview", {
+              job_id: jobId,
+              reason: overviewErr instanceof Error ? overviewErr.message : String(overviewErr),
+            });
+            overviewDoc = buildOverviewDocument({
+              repoUrl: payload.repo_url,
+              branch: cloned.branch,
+              commitSha: resolvedCommitSha,
+              projectInfo,
+              parsedFiles,
+              codeMap,
+              moduleDocs: overviewInputDocs,
+            });
+          }
+          overviewMode = overviewUsedFallback ? "static_fallback" : "llm_bottom_up";
+        }
+
+        documents =
+          effectiveGranularity === "node"
+            ? [overviewDoc, ...contentDocs]
+            : [...contentDocs, overviewDoc];
       }
-
-      const documents: DocItem[] =
-        effectiveGranularity === "node"
-          ? [overviewDoc, ...contentDocs]
-          : [...contentDocs, overviewDoc];
 
       // === CHẶNG 6: Lưu trữ kép (Dual-Write: đĩa cứng Local + metrics.json + Backup Supabase) ===
       this.setProgress(jobId, startedAt, "saving", 96, "Đang lưu kết quả tài liệu");
@@ -1873,6 +2053,7 @@ export class TreeSitterJobQueue implements JobQueue {
         llm_provider: providerInfo.provider,
         llm_model: providerInfo.model,
         resolved_branch: cloned.branch,
+        ...(cloned.commitTimestamp ? { commit_timestamp: cloned.commitTimestamp } : {}),
         parsed_files_count: parsedFiles.length,
         code_map_nodes_count: codeMap.length,
         documents_count: documents.length,
@@ -1883,7 +2064,9 @@ export class TreeSitterJobQueue implements JobQueue {
         mermaid_valid_percent: metricsSummary.mermaidSuccessAfterPercent,
         duration_ms: Date.now() - startedAt,
         changed_files_count: payload.changed_files.length,
-        overview_mode: overviewUsedFallback ? "static_fallback" : "llm_bottom_up",
+        ...(payload.changed_files.length > 0 ? { skipped_changed_files: skippedChangedFiles } : {}),
+        overview_mode: overviewMode,
+        ...(overviewBaseCommit ? { overview_base_commit: overviewBaseCommit } : {}),
         overview_module_edges_count: overviewModuleEdgesCount,
         doc_granularity: effectiveGranularity,
         fallback_docs_count: fallbackDocsCount,
@@ -1896,7 +2079,6 @@ export class TreeSitterJobQueue implements JobQueue {
               regenerated_nodes_count: regeneratedNodesCount,
             }
           : {}),
-        ...(cloned.requestedCommitFallback ? { commit_fallback_to_head: true } : {}),
         primary_language: projectInfo.primary_language,
         languages: projectInfo.languages,
         frameworks: projectInfo.frameworks,
@@ -1966,9 +2148,18 @@ export class TreeSitterJobQueue implements JobQueue {
         reason: message,
       });
 
-      const errorCode = message.startsWith("LLM_API_KEY_NOT_CONFIGURED")
-        ? "LLM_API_KEY_NOT_CONFIGURED"
-        : "JOB_PROCESSING_FAILED";
+      const explicitErrCode =
+        err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string"
+          ? (err as { code: string }).code
+          : null;
+      const errorCode =
+        explicitErrCode === "BRANCH_NOT_FOUND" || message.startsWith("BRANCH_NOT_FOUND")
+          ? "BRANCH_NOT_FOUND"
+          : explicitErrCode === "COMMIT_NOT_FOUND" || message.startsWith("COMMIT_NOT_FOUND")
+            ? "COMMIT_NOT_FOUND"
+            : message.startsWith("LLM_API_KEY_NOT_CONFIGURED")
+              ? "LLM_API_KEY_NOT_CONFIGURED"
+              : "JOB_PROCESSING_FAILED";
       try {
         await this.jobStore.update(jobId, {
           status: "failed",

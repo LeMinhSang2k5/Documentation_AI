@@ -926,6 +926,7 @@ export async function generateNodeDocsInBatches(
   let fallbackDocsCount = 0;
   let droppedMermaidCount = 0;
   let quotaFallbackNodesCount = 0;
+  let receivedBatchResponse = false;
 
   const runSingleBatch = async (
     batch: PlannedNodeBatch,
@@ -1085,6 +1086,7 @@ export async function generateNodeDocsInBatches(
         });
 
         rawText = res.rawText;
+        receivedBatchResponse = true;
         batchTokens += res.usage.totalTokens;
         batchToolCalls += res.toolCallsCount ?? 0;
         batchHitQuotaError = false;
@@ -1526,6 +1528,11 @@ export async function generateNodeDocsInBatches(
         );
       }
     }
+  }
+
+  // Phân biệt mất kết nối toàn bộ với lỗi nội dung cục bộ vẫn có thể phục hồi.
+  if (totalPlannedNodes > 0 && !receivedBatchResponse) {
+    throw new Error("LLM_UNAVAILABLE: Không nhận được phản hồi từ LLM cho bất kỳ lô nào.");
   }
 
   return {

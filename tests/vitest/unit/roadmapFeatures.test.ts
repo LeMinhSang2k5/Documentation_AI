@@ -247,6 +247,17 @@ describe("Roadmap 1-2-3: CLI Preview Tree/XSS, Wave Concurrency & Auto-Increment
     ]);
     expect(plan.reusedSummaryCache.get("fn_unchanged_leaf")).toContain("Mô tả cũ cho fmt.");
 
+    // Commit tiếp theo đổi tên tax.ts và xóa health.ts. Hàm cha đổi đích gọi.
+    const renamed = { ...prevCodeMap[1]!, node_id: "fn_vat", file_path: "src/vat.ts" };
+    const caller = { ...prevCodeMap[2]!, calls: ["fn_vat", "fn_unchanged_leaf"] };
+    const afterRename = planIncrementalNodeReuse(
+      [prevCodeMap[0]!, renamed, caller], prevCodeMap, prevDocs,
+      ["src/tax.ts", "src/vat.ts", "src/health.ts"]
+    );
+    expect(afterRename.nodesToRegenerate.map(n => n.node_id).sort()).toEqual(["fn_parent_caller", "fn_vat"]);
+    expect(afterRename.reusedDocs).toEqual([prevDocs[0]]);
+    expect([...afterRename.reusedSummaryCache.keys()]).toEqual(["fn_unchanged_leaf"]);
+
     // Kiểm tra diffChangedFilesBetweenCommits với SHA không hợp lệ và trùng SHA
     expect(await diffChangedFilesBetweenCommits(tmpRepo, "short-sha", "abc1234")).toBeNull();
     const sameSha = "a".repeat(40);

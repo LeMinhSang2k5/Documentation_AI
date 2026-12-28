@@ -99,7 +99,45 @@ export const LocalJobResultSchema = z.object({
   commit_sha: z.string().min(1),
   code_map: z.array(CodeMapNodeSchema),
   documents: z.array(DocItemSchema),
+}).superRefine(({ code_map, documents }, ctx) => {
+  // calls có thể trỏ ra ngoài changed_files, còn nguồn của tài liệu phải có trong kết quả.
+  const nodeIds = new Set<string>();
+  const docIds = new Set<string>();
+  const paths = new Set<string>();
+  for (const [i, node] of code_map.entries()) {
+    if (nodeIds.has(node.node_id)) {
+      ctx.addIssue({ code: "custom", path: ["code_map", i, "node_id"], message: "Trùng node_id" });
+    }
+    nodeIds.add(node.node_id);
+  }
+  for (const [i, doc] of documents.entries()) {
+    if (docIds.has(doc.doc_id)) {
+      ctx.addIssue({ code: "custom", path: ["documents", i, "doc_id"], message: "Trùng doc_id" });
+    }
+    if (paths.has(doc.path)) {
+      ctx.addIssue({ code: "custom", path: ["documents", i, "path"], message: "Trùng đường dẫn" });
+    }
+    docIds.add(doc.doc_id);
+    paths.add(doc.path);
+    for (const [j, id] of doc.source_node_ids.entries()) {
+      if (!nodeIds.has(id)) {
+        ctx.addIssue({
+          code: "custom", path: ["documents", i, "source_node_ids", j],
+          message: "ID không có trong code_map",
+        });
+      }
+    }
+  }
 });
+
+export function validateFinalJobOutput(result: unknown): void {
+  const parsed = LocalJobResultSchema.safeParse(result);
+  if (!parsed.success) {
+    // Không đưa dữ liệu thô từ LLM vào thông báo lỗi lưu trong job.
+    const issue = parsed.error.issues[0]!;
+    throw new Error(`INVALID_JOB_OUTPUT: ${issue.path.join(".")} (${issue.message})`);
+  }
+}
 
 /**
  * Schema đầu ra cho từng `node_id` trong chế độ sinh tài liệu chi tiết theo từng hàm (`DOC_GRANULARITY=node`).

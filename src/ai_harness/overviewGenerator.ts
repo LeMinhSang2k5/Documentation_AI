@@ -10,12 +10,12 @@ import type {
 import { logger } from "../utils/logger.js";
 import type { LLMClient } from "./llmClient.js";
 import {
-  detectOutputPromptLeakage,
   sanitizeDocItemOutput,
   wrapUntrustedSourceCode,
 } from "./promptGuard.js";
 import { AIDocumentOutputSchema, type AIDocumentOutput } from "./schema.js";
 import { autoFixMermaidSyntax, kiem_tra_cu_phap_so_do_chuan } from "./tools/checkMermaid.js";
+import { verifyDocument } from "./verifier.js";
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_OVERVIEW_PROMPT_PATH = path.join(CURRENT_DIR, "prompts", "overview_prompt.txt");
@@ -326,7 +326,6 @@ export async function generateOverviewDocumentWithSelfCheck(
 
   const representativeNodes = collectRepresentativeNodes(nonOverviewDocs, params.fullCodeMap, 30);
   const representativeNodeIds = representativeNodes.map((n) => n.node_id);
-  const validFullNodeIds = new Set(params.fullCodeMap.map((n) => n.node_id));
 
   const moduleSummaries = nonOverviewDocs.map((doc) => {
     const compactSpecs = (doc.specs ?? []).slice(0, 5).map((s) => ({
@@ -438,20 +437,15 @@ export async function generateOverviewDocumentWithSelfCheck(
       : buildFallbackMermaidDiagram(nonOverviewDocs, moduleEdges);
 
     const mermaidCheck = await kiem_tra_cu_phap_so_do_chuan(cleanedMermaid);
-    const invalidSourceNodeIds = parsed.source_node_ids.filter((id) => !validFullNodeIds.has(id));
-    const overviewOutputForLeakCheck = [
-      parsed.title,
-      parsed.markdown,
-      ...(parsed.specs ?? []).map((s) => `${s.key}: ${s.value}`),
-      cleanedMermaid,
-    ].join("\n");
-    const promptLeakageFindings = detectOutputPromptLeakage(overviewOutputForLeakCheck);
+    const verification = verifyDocument(
+      { ...parsed, mermaid_diagram: cleanedMermaid },
+      params.fullCodeMap,
+      undefined,
+      undefined,
+      mermaidCheck
+    );
 
-    if (
-      mermaidCheck.valid &&
-      invalidSourceNodeIds.length === 0 &&
-      promptLeakageFindings.length === 0
-    ) {
+    if (verification.passed) {
       const specs = parsed.specs ?? [];
       const finalSourceNodeIds =
         parsed.source_node_ids.length > 0 ? parsed.source_node_ids : representativeNodeIds;
@@ -477,25 +471,11 @@ export async function generateOverviewDocumentWithSelfCheck(
     }
 
     if (attempt < maxRetries) {
-      const feedbackParts: string[] = [];
-      if (!mermaidCheck.valid) {
-        feedbackParts.push(`- Lỗi cú pháp Mermaid:\n  ${mermaidCheck.errors.join("\n  ")}`);
-      }
-      if (invalidSourceNodeIds.length > 0) {
-        feedbackParts.push(
-          `- Các mã source_node_ids không hợp lệ: ${invalidSourceNodeIds.join(", ")}. Chỉ chọn từ: ${JSON.stringify(representativeNodeIds)}.`
-        );
-      }
-      if (promptLeakageFindings.length > 0) {
-        feedbackParts.push(
-          `- Phát hiện rò rỉ system prompt hoặc khóa bí mật (${promptLeakageFindings.join(", ")}). Hãy xóa sạch và chỉ viết mô tả kiến trúc thuần túy.`
-        );
-      }
       currentUserPrompt = [
         baseUserPrompt,
         "",
         `=== PHẢN HỒI SỬA LỖI OVERVIEW (LẦN ${attempt + 1}/${maxRetries}) ===`,
-        feedbackParts.join("\n"),
+        verification.feedbackForRetry ?? "",
         "",
         "Hãy sửa các lỗi trên và trả về JSON hợp lệ.",
       ].join("\n");

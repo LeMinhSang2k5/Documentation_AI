@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocalFileStorage } from "../../../src/storage/fileStorage.js";
+import { LLMClient } from "../../../src/ai_harness/index.js";
 import type { JobStore } from "../../../src/storage/jobStore.js";
 import type { JobPatch, JobRecord, NewJobRecord } from "../../../src/types/index.js";
 
@@ -92,6 +93,136 @@ describe("TreeSitterJobQueue & MockJobQueue End-to-End Pipeline (TC-AI-08, TC-SE
   afterEach(async () => {
     vi.restoreAllMocks();
     await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  describe("Kiểm tra đầu ra trước khi lưu job", () => {
+    const jobId = "doc_job_guard";
+    const files = {
+      "invoice.ts": "import {price} from './price'; export function invoice() {return price();}",
+      "price.ts": "export function price() {return 100;}",
+      "tax.ts": "export function tax() {return 10;}",
+      "fee.ts": "export function fee() {return 5;}",
+    };
+
+    async function runJob(granularity: "node" | "module", changed_files: string[] = []) {
+      mockCloneGithubRepository.mockImplementation(async (_url: string, dir: string) => {
+        await fs.mkdir(dir, { recursive: true });
+        for (const [name, source] of Object.entries(files)) {
+          await fs.writeFile(path.join(dir, name), source);
+        }
+        return { repoDir: dir, branch: "main", commitSha: "abcdef123456" };
+      });
+      const payload = {
+        repo_url: "https://github.com/example/guard", branch: "main",
+        commit_sha: null, changed_files, granularity,
+      };
+      await store.create({
+        job_id: jobId, repo_url: payload.repo_url, branch: payload.branch, commit_sha: null,
+        changed_files, status: "processing", result_path: null, code_map: null,
+        documents: null, metadata: {}, error: null,
+      });
+      const queue = new TreeSitterJobQueue(store, fileStorage, {
+        reposBaseDir: reposDir, llmProvider: "mock", interDocDelayMs: 0,
+      });
+      queue.enqueue(jobId, payload);
+      return waitForJobTerminal(store, jobId);
+    }
+
+    function injectDraft(overview: boolean, fields: Record<string, unknown>) {
+      const original = LLMClient.prototype.generate;
+      return vi.spyOn(LLMClient.prototype, "generate").mockImplementation(async function (
+        this: LLMClient, request
+      ) {
+        const res = await original.call(this, request);
+        if ((request.mockContext?.filePath === "overview.md") !== overview) return res;
+        return { ...res, rawText: JSON.stringify({
+          title: "Demo", markdown: "Pricing", source_node_ids: [],
+          mermaid_diagram: "flowchart TD\n A --> B", ...fields,
+        }) };
+      });
+    }
+
+    it.each([
+      { markdown: "Gọi `fakeGhostHelper()`" },
+      { source_node_ids: ["ghost_id"] },
+      { mermaid_diagram: "invalid diagram" },
+      { title: "QUY TẮC BẮT BUỘC (v3)" },
+    ])("module lỗi sau cả 4 lượt không ghi result.json (%j)", async (fields) => {
+      const save = vi.spyOn(fileStorage, "saveJobResult");
+      const generate = injectDraft(false, fields);
+      const job = await runJob("module", ["price.ts"]);
+      expect(job.status).toBe("failed");
+      expect(generate).toHaveBeenCalledTimes(4);
+      expect(save).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { markdown: "Gọi `fakeGhostHelper()`" },
+      { specs: [{ key: "Call", value: "`fakeGhostHelper()`" }] },
+      { source_node_ids: ["fn_invoice_invoice"] },
+    ])("overview chỉ dùng dữ liệu hợp lệ trong phạm vi cập nhật (%j)", async (fields) => {
+      const generate = injectDraft(true, fields);
+      const job = await runJob("module", ["price.ts"]);
+      expect(job.status).toBe("done");
+      expect(job.metadata.overview_mode).toBe("static_fallback");
+      const overview = job.documents!.find(d => d.path === "overview.md")!;
+      expect(overview.source_node_ids).toEqual(["fn_price_price"]);
+      expect(JSON.stringify(overview)).not.toContain("fakeGhostHelper");
+      expect(generate.mock.calls.filter(([r]) => r.mockContext?.filePath === "overview.md")).toHaveLength(4);
+    });
+
+    it("file đã xóa không tạo tham chiếu ngoài code_map rỗng", async () => {
+      const job = await runJob("node", ["removed.ts"]);
+      expect(job.status).toBe("done");
+      expect(job.code_map).toEqual([]);
+      expect(job.documents!.flatMap(d => d.source_node_ids)).toEqual([]);
+    });
+
+    it("đổi tên và sửa 3 file chỉ xuất ID còn tồn tại", async () => {
+      const job = await runJob("node", ["old_price.ts", "price.ts", "tax.ts", "fee.ts"]);
+      expect(job.status).toBe("done");
+      const ids = job.code_map!.map(n => n.node_id).sort();
+      expect(ids).toEqual(["fn_fee_fee", "fn_price_price", "fn_tax_tax"]);
+      expect(job.documents!.flatMap(d => d.source_node_ids).every(id => ids.includes(id))).toBe(true);
+    });
+
+    it.each(["HTTP 429", "HTTP 503", "HTTP 502", "HTTP 500", "ETIMEDOUT"])(
+      "toàn bộ provider lỗi %s không ghi kết quả tĩnh thay cho thành công", async reason => {
+        const save = vi.spyOn(fileStorage, "saveJobResult");
+        vi.spyOn(LLMClient.prototype, "generate").mockRejectedValue(new Error(reason));
+        const job = await runJob("node");
+        expect(job.status).toBe("failed");
+        expect(job.error?.message).toContain(reason === "HTTP 429" ? "LLM_QUOTA_EXCEEDED" : "LLM_UNAVAILABLE");
+        expect(save).not.toHaveBeenCalled();
+      }
+    );
+
+    it("không ghi kết quả khi toàn bộ lô trả JSON rỗng", async () => {
+      const save = vi.spyOn(fileStorage, "saveJobResult");
+      vi.spyOn(LLMClient.prototype, "generate").mockResolvedValue({
+        rawText: "{}", provider: "mock", model: "empty", latencyMs: 1,
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      });
+      const job = await runJob("node");
+      expect(job.status).toBe("failed");
+      expect(job.error?.message).toContain("INVALID_NODE_OUTPUT");
+      expect(save).not.toHaveBeenCalled();
+    });
+
+    it("vẫn giữ tài liệu tốt khi chỉ một lô cần dự phòng", async () => {
+      const original = LLMClient.prototype.generate;
+      vi.spyOn(LLMClient.prototype, "generate").mockImplementation(function (this: LLMClient, request) {
+        const ctx = request.mockContext;
+        if (ctx?.mode === "node_batch" && ctx.codeMap.some(n => n.name === "invoice")) {
+          return Promise.reject(new Error("HTTP 503"));
+        }
+        return original.call(this, request);
+      });
+      const job = await runJob("node");
+      expect(job.status).toBe("done");
+      expect(job.metadata.fallback_docs_count).toBeGreaterThan(0);
+      expect(job.metadata.fallback_docs_count).toBeLessThan(job.code_map!.length);
+    });
   });
 
   it("TreeSitterJobQueue chạy đủ pipeline: Parse -> CodeMap -> AI Harness v3 -> Bottom-Up LLM Overview -> Save & Cleanup", async () => {

@@ -18,6 +18,7 @@ export {
   AINodeDocItemSchema,
   DocSpecItemSchema,
   LocalJobResultSchema,
+  validateFinalJobOutput,
   type AIDocumentOutput,
   type AINodeBatchOutput,
   type AINodeDocItemOutput,

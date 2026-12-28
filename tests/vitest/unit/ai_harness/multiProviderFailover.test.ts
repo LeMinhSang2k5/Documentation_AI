@@ -189,6 +189,31 @@ describe("LLMClient Multi-Provider (OpenRouter, Groq & Cross-Provider Failover)"
     ]);
   });
 
+  it.each([
+    [0, 503], [1, 503], [2, 503], [3, 503], [3, 429],
+  ] as const)("Gemini → OpenRouter → Groq sau %i lần lỗi HTTP %i", async (failures, status) => {
+    const providers = ["gemini", "openrouter", "groq"];
+    const client = new LLMClient({
+      provider: "gemini", apiKey: "local-mock",
+      fallbackProviders: [
+        { provider: "openrouter", apiKey: "local-mock" },
+        { provider: "groq", apiKey: "local-mock" },
+      ],
+    });
+    // Giữ vòng failover thật, giả lập ranh giới gọi SDK để không phát sinh request.
+    const visited: string[] = [];
+    const target = client as unknown as { invokeProviderTarget(t: { provider: string }): Promise<unknown> };
+    vi.spyOn(target, "invokeProviderTarget").mockImplementation(async ({ provider }) => {
+      visited.push(provider);
+      if (visited.length <= failures) throw new Error(`HTTP ${status}`);
+      return { provider, rawText: "ok" };
+    });
+    const response = client.generate({ systemPrompt: "s", userPrompt: "u" });
+    if (failures === 3) await expect(response).rejects.toThrow(`HTTP ${status}`);
+    else expect((await response).provider).toBe(providers[failures]);
+    expect(visited).toEqual(providers.slice(0, failures + 1));
+  });
+
   it("đọc tự động chuỗi LLM_FALLBACK_PROVIDERS=groq,openrouter từ .env và bỏ qua provider thiếu key", async () => {
     process.env.LLM_PROVIDER = "openai";
     process.env.LLM_API_KEY = "sk-primary-env";

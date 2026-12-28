@@ -1,6 +1,34 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import type { LocalJobResult } from "../types/index.js";
 import { fileExists, readJsonFile, writeJsonFile } from "../utils/fileIO.js";
+import { logger } from "../utils/logger.js";
+
+/** Số ngày lưu tối đa các thư mục kết quả cục bộ `data/jobs/<job_id>` (mặc định 7 ngày; 0 để tắt theo tuổi). */
+export const DEFAULT_LOCAL_JOB_RETENTION_DAYS = 7;
+/** Số lượng thư mục job cục bộ giữ lại tối đa trên đĩa (mặc định 100; 0 để tắt theo số lượng). */
+export const DEFAULT_MAX_LOCAL_JOB_DIRS = 100;
+
+export interface PruneLocalJobsOptions {
+  /** Xóa thư mục cũ hơn số ngày này (mặc định: env LOCAL_JOB_RETENTION_DAYS hoặc 7; 0 = không xóa theo ngày). */
+  maxAgeDays?: number;
+  /** Số thư mục job mới nhất tối đa giữ lại trên đĩa (mặc định: env MAX_LOCAL_JOB_DIRS hoặc 100; 0 = không giới hạn). */
+  maxDirs?: number;
+  /** Mốc thời gian hiện tại tính bằng ms (dùng để kiểm thử deterministic). */
+  nowMs?: number;
+}
+
+export interface PruneLocalJobsResult {
+  scanned: number;
+  deletedJobIds: string[];
+  kept: number;
+}
+
+function parseNonNegativeIntEnv(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = Number(raw.trim());
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback;
+}
 
 const SAFE_JOB_ID_RE = /^[a-zA-Z0-9_-]+$/;
 
@@ -71,5 +99,106 @@ export class LocalFileStorage {
     }
 
     return readJsonFile<LocalJobResult>(absPath);
+  }
+
+  /**
+   * Tự động dọn các thư mục kết quả cục bộ quá cũ hoặc vượt trần số lượng trong `data/jobs/`
+   * để chống đầy ổ cứng khi chạy lâu dài (các job cũ bị xóa trên đĩa vẫn tự fallback đọc từ Supabase).
+   */
+  async pruneOldJobDirs(options: PruneLocalJobsOptions = {}): Promise<PruneLocalJobsResult> {
+    const maxAgeDays =
+      options.maxAgeDays !== undefined &&
+      Number.isInteger(options.maxAgeDays) &&
+      options.maxAgeDays >= 0
+        ? options.maxAgeDays
+        : parseNonNegativeIntEnv(
+            process.env.LOCAL_JOB_RETENTION_DAYS,
+            DEFAULT_LOCAL_JOB_RETENTION_DAYS
+          );
+
+    const maxDirs =
+      options.maxDirs !== undefined &&
+      Number.isInteger(options.maxDirs) &&
+      options.maxDirs >= 0
+        ? options.maxDirs
+        : parseNonNegativeIntEnv(process.env.MAX_LOCAL_JOB_DIRS, DEFAULT_MAX_LOCAL_JOB_DIRS);
+
+    if (maxAgeDays === 0 && maxDirs === 0) {
+      return { scanned: 0, deletedJobIds: [], kept: 0 };
+    }
+
+    let entries;
+    try {
+      entries = await fs.readdir(this.jobsBaseDir, { withFileTypes: true });
+    } catch {
+      return { scanned: 0, deletedJobIds: [], kept: 0 };
+    }
+
+    const candidates: Array<{ jobId: string; absPath: string; mtimeMs: number }> = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !isValidJobId(entry.name)) continue;
+
+      const absPath = path.resolve(this.jobsBaseDir, entry.name);
+      if (!absPath.startsWith(`${this.jobsBaseDir}${path.sep}`)) continue;
+
+      try {
+        const stat = await fs.stat(absPath);
+        candidates.push({
+          jobId: entry.name,
+          absPath,
+          mtimeMs: stat.mtimeMs,
+        });
+      } catch {
+        // Bỏ qua thư mục vừa bị xóa song song
+      }
+    }
+
+    // Sắp xếp mới nhất trước để dễ cắt theo `maxDirs`
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+    const nowMs = options.nowMs ?? Date.now();
+    const cutoffMs = maxAgeDays > 0 ? nowMs - maxAgeDays * 24 * 60 * 60 * 1000 : -Infinity;
+
+    const toDelete: typeof candidates = [];
+    let keptCount = 0;
+
+    for (const item of candidates) {
+      const expiredByAge = maxAgeDays > 0 && item.mtimeMs < cutoffMs;
+      const exceedsMaxDirs = maxDirs > 0 && keptCount >= maxDirs;
+
+      if (expiredByAge || exceedsMaxDirs) {
+        toDelete.push(item);
+      } else {
+        keptCount += 1;
+      }
+    }
+
+    const deletedJobIds: string[] = [];
+    for (const item of toDelete) {
+      try {
+        await fs.rm(item.absPath, { recursive: true, force: true });
+        deletedJobIds.push(item.jobId);
+      } catch (err) {
+        logger.warn("Failed to prune old local job directory", {
+          job_id: item.jobId,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    if (deletedJobIds.length > 0) {
+      logger.info("Pruned old local job directories", {
+        deleted_count: deletedJobIds.length,
+        kept_count: keptCount,
+        max_age_days: maxAgeDays,
+        max_dirs: maxDirs,
+      });
+    }
+
+    return {
+      scanned: candidates.length,
+      deletedJobIds,
+      kept: keptCount,
+    };
   }
 }

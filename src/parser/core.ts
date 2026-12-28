@@ -136,9 +136,66 @@ export async function loadLanguageForFile(filePath: string): Promise<Language> {
   return loadLanguage(grammar);
 }
 
+const MAX_POOLED_PARSERS_PER_GRAMMAR = 4;
+const parserPool = new Map<SupportedGrammar, Parser[]>();
+
 export async function createParserForFile(filePath: string): Promise<Parser> {
   const language = await loadLanguageForFile(filePath);
   const parser = new Parser();
   parser.setLanguage(language);
   return parser;
+}
+
+/**
+ * Mượn một `Parser` WASM tái sử dụng theo từng ngữ pháp để tránh cấp phát/hủy `new Parser()` liên tục
+ * cho hàng trăm file cùng ngôn ngữ, nhưng vẫn bảo đảm không hai lệnh `.parse()` nào dùng chung 1 instance.
+ */
+export async function withGrammarParser<T>(
+  filePath: string,
+  fn: (parser: Parser) => T
+): Promise<T> {
+  const grammar = resolveGrammarForFile(filePath);
+  const bucket = parserPool.get(grammar);
+  let parser = bucket?.pop();
+
+  if (!parser) {
+    const language = await loadLanguage(grammar);
+    parser = new Parser();
+    parser.setLanguage(language);
+  }
+
+  try {
+    return fn(parser);
+  } finally {
+    try {
+      parser.reset();
+      const targetBucket = parserPool.get(grammar) ?? [];
+      if (targetBucket.length < MAX_POOLED_PARSERS_PER_GRAMMAR) {
+        targetBucket.push(parser);
+        parserPool.set(grammar, targetBucket);
+      } else {
+        parser.delete();
+      }
+    } catch {
+      try {
+        parser.delete();
+      } catch {
+        // Ignore WASM cleanup error
+      }
+    }
+  }
+}
+
+/** Giải phóng toàn bộ Parser đang giữ trong pool (phục vụ kiểm thử hoặc dọn tài nguyên). */
+export function clearParserPool(): void {
+  for (const bucket of parserPool.values()) {
+    for (const parser of bucket) {
+      try {
+        parser.delete();
+      } catch {
+        // Ignore WASM cleanup error
+      }
+    }
+  }
+  parserPool.clear();
 }

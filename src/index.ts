@@ -2,6 +2,7 @@ import "dotenv/config";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import express, { type ErrorRequestHandler, type Express } from "express";
+import { createGzipCompressionMiddleware } from "./api/compression.js";
 import type { DocsControllerOptions } from "./api/controller.js";
 import { TreeSitterJobQueue, type JobQueue } from "./api/jobQueue.js";
 import { createDocsRouter } from "./api/routes.js";
@@ -28,6 +29,7 @@ export function createApp(
     res.setHeader("Cache-Control", "no-store");
     next();
   });
+  app.use(createGzipCompressionMiddleware());
   app.use(express.json({ limit: "1mb" }));
 
   // Endpoint kiểm tra sức khỏe dịch vụ cho Docker HEALTHCHECK / Render / Railway / VPS (không cần X-API-Key)
@@ -257,6 +259,13 @@ function startServer(): void {
   // Tự động dọn ngay các job còn kẹt `processing` từ lần chạy trước (vì tiến trình mới khởi động không có worker cũ nào còn sống)
   void jobStore.markStaleProcessingJobsFailed(0).catch((err) => {
     logger.warn("Stale job recovery check skipped", {
+      reason: err instanceof Error ? err.message : String(err),
+    });
+  });
+
+  // Tự động dọn các thư mục kết quả cũ trong data/jobs/ để chống đầy ổ cứng (job cũ vẫn tự fallback từ Supabase)
+  void fileStorage.pruneOldJobDirs().catch((err) => {
+    logger.warn("Local job directory retention prune skipped", {
       reason: err instanceof Error ? err.message : String(err),
     });
   });

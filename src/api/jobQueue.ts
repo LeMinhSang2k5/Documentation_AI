@@ -145,6 +145,8 @@ function isEnvTruthyFlag(val: string | undefined, defaultValue: boolean): boolea
 
 /** Số lượng job chờ mặc định tối đa trong pendingQueue trước khi từ chối 503 (SEC-03). */
 export const DEFAULT_MAX_PENDING_JOBS = 50;
+/** Thời gian tối đa mặc định (ms) cho một job phân tích trước khi tự hủy và nhả slot (15 phút; 0 = tắt). */
+export const DEFAULT_JOB_TIMEOUT_MS = 15 * 60 * 1000;
 
 /**
  * Lỗi ném ra khi hàng đợi chờ `pendingQueue` đã đạt trần tối đa (chống DoS RAM).
@@ -399,6 +401,8 @@ export interface TreeSitterJobQueueOptions {
   docGranularity?: "module" | "node";
   /** Số lượng lô gọi LLM tối đa khi chạy chế độ `docGranularity = "node"` (mặc định: 40 hoặc MAX_AI_NODE_BATCHES). */
   maxNodeBatches?: number;
+  /** Timeout tổng (ms) cho một job phân tích (mặc định: 900000ms = 15 phút hoặc JOB_TIMEOUT_MS; 0 để tắt). */
+  jobTimeoutMs?: number;
 }
 
 /**
@@ -1008,6 +1012,8 @@ export class TreeSitterJobQueue implements JobQueue {
   private readonly docGranularity: "module" | "node";
   /** Giới hạn số lô gọi LLM tối đa cho chế độ sinh theo từng node_id */
   private readonly maxNodeBatches: number;
+  /** Timeout tổng (ms) cho mỗi job phân tích để tránh 1 job treo chiếm vĩnh viễn slot chạy song song (0 = tắt). */
+  private readonly jobTimeoutMs: number;
   /** Hàng đợi FIFO chứa các job đang chờ đến lượt chạy khi `activeJobs === maxConcurrency`. */
   private readonly pendingQueue: Array<{
     jobId: string;
@@ -1075,6 +1081,12 @@ export class TreeSitterJobQueue implements JobQueue {
       options.maxNodeBatches > 0
         ? options.maxNodeBatches
         : parsePositiveInt(process.env.MAX_AI_NODE_BATCHES, 40);
+    this.jobTimeoutMs =
+      options.jobTimeoutMs !== undefined &&
+      Number.isInteger(options.jobTimeoutMs) &&
+      options.jobTimeoutMs >= 0
+        ? options.jobTimeoutMs
+        : parseNonNegativeInt(process.env.JOB_TIMEOUT_MS, DEFAULT_JOB_TIMEOUT_MS);
   }
 
   /** Kiểm tra `pendingQueue` đã đạt trần `maxQueueSize` hay chưa. */
@@ -1255,7 +1267,7 @@ export class TreeSitterJobQueue implements JobQueue {
 
   /**
    * Rút lần lượt các job từ `pendingQueue` cho tới khi đủ giới hạn `maxConcurrency`.
-   * Khi một job chạy xong (dù thành công hay thất bại), khối `.finally()` tự giảm `activeJobs`
+   * Khi một job chạy xong hoặc vượt `jobTimeoutMs`, khối `.finally()` tự giảm `activeJobs`
    * và gọi lại `drainQueue()` để kéo job kế tiếp vào chạy.
    */
   private drainQueue(): void {
@@ -1264,17 +1276,78 @@ export class TreeSitterJobQueue implements JobQueue {
       if (!next) break;
       this.activeJobs += 1;
       this.activeJobIds.add(next.jobId);
-      const jobPromise = this.processRealJob(next.jobId, next.payload, next.startedAt).finally(() => {
+      const jobPromise = this.runRealJobWithTimeout(next.jobId, next.payload, next.startedAt).finally(() => {
         this.activeJobPromises.delete(next.jobId);
         this.activeJobIds.delete(next.jobId);
         this.progressByJobId.delete(next.jobId);
-        this.forceAbortedJobIds.delete(next.jobId);
         this.activeJobs = Math.max(0, this.activeJobs - 1);
         if (!this.shuttingDown) {
           this.drainQueue();
         }
       });
       this.activeJobPromises.set(next.jobId, jobPromise);
+    }
+  }
+
+  /**
+   * Chạy `processRealJob()` kèm cơ chế timeout tổng (`jobTimeoutMs`):
+   * - Nếu job chạy quá hạn, lập tức đánh dấu `forceAbortedJobIds`, cập nhật `status: "failed"`
+   *   (`JOB_EXECUTION_TIMEOUT`) và nhả slot worker để các job khác trong hàng đợi không bị kẹt.
+   * - `forceAbortedJobIds` chỉ được xóa sau khi `workPromise` thực sự kết thúc để tránh ghi đè muộn.
+   */
+  private async runRealJobWithTimeout(
+    jobId: string,
+    payload: AnalyzeRequest,
+    startedAt: number
+  ): Promise<void> {
+    const workPromise = this.processRealJob(jobId, payload, startedAt).finally(() => {
+      this.forceAbortedJobIds.delete(jobId);
+    });
+
+    if (this.jobTimeoutMs <= 0) {
+      await workPromise;
+      return;
+    }
+
+    // Gắn catch rỗng tránh unhandled rejection nếu workPromise lỗi sau khi đã timeout
+    workPromise.catch(() => undefined);
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), this.jobTimeoutMs);
+      timer.unref?.();
+    });
+
+    const outcome = await Promise.race([
+      workPromise.then(() => "completed" as const),
+      timeoutPromise,
+    ]);
+    if (timer) {
+      clearTimeout(timer);
+    }
+
+    if (outcome === "timeout" && !this.forceAbortedJobIds.has(jobId)) {
+      this.forceAbortedJobIds.add(jobId);
+      this.progressByJobId.delete(jobId);
+      const timeoutMsg = `Analysis job exceeded total execution timeout (${this.jobTimeoutMs}ms)`;
+      logger.error("Background analysis job exceeded total execution timeout", {
+        job_id: jobId,
+        timeout_ms: this.jobTimeoutMs,
+      });
+      try {
+        await this.jobStore.update(jobId, {
+          status: "failed",
+          error: {
+            code: "JOB_EXECUTION_TIMEOUT",
+            message: timeoutMsg,
+          },
+        });
+      } catch (updateErr) {
+        logger.error("Failed to mark timed-out job as failed", {
+          job_id: jobId,
+          reason: updateErr instanceof Error ? updateErr.message : String(updateErr),
+        });
+      }
     }
   }
 
@@ -1329,6 +1402,7 @@ export class TreeSitterJobQueue implements JobQueue {
         payload.branch,
         payload.commit_sha
       );
+      if (this.forceAbortedJobIds.has(jobId)) return;
 
       // === CHẶNG 2: Quét & phân tích AST bằng Tree-sitter ===
       // - codeMap: đã lọc theo payload.changed_files (nếu client chỉ định file cần phân tích)
@@ -1336,6 +1410,7 @@ export class TreeSitterJobQueue implements JobQueue {
       this.setProgress(jobId, startedAt, "parsing", 18, "Đang phân tích AST và đồ thị gọi hàm");
       const { projectInfo, parsedFiles, codeMap, fullCodeMap } =
         await analyzeRepositoryToCodeMap(cloned.repoDir, payload.changed_files);
+      if (this.forceAbortedJobIds.has(jobId)) return;
 
       // Luôn ghi nhận đúng commit SHA thật đã checkout từ git rev-parse HEAD thay vì tin chuỗi client gửi lên
       const resolvedCommitSha = cloned.commitSha;

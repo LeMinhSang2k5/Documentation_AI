@@ -1,6 +1,7 @@
+import crypto from "node:crypto";
 import { Router, type RequestHandler } from "express";
 import { z } from "zod";
-import { KEY_TYPE_DEFAULTS, type ApiKeyStore } from "../storage/apiKeyStore.js";
+import { hashApiKey, KEY_TYPE_DEFAULTS, type ApiKeyStore } from "../storage/apiKeyStore.js";
 import type { JobStore } from "../storage/jobStore.js";
 import type { ApiKeyScope, ApiKeyType, PortalUserRole } from "../types/index.js";
 import { getJobLogHistory, subscribeJobLogs } from "../utils/jobLogBus.js";
@@ -145,6 +146,51 @@ function requirePortalRoles(...roles: PortalUserRole[]): RequestHandler {
     }
     next();
   };
+}
+
+function timingSafeCompareApiKey(a: string, b: string): boolean {
+  const hashA = crypto.createHash("sha256").update(a, "utf8").digest();
+  const hashB = crypto.createHash("sha256").update(b, "utf8").digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+/**
+ * Xác thực Proof-of-Key Ownership cho Playground Live Log:
+ * Chỉ mở khóa stream log của đúng job do chính `X-API-Key` gửi kèm tạo ra,
+ * tuyệt đối không nới lỏng RBAC sang job của key khác.
+ */
+async function hasProofOfJobApiKey(
+  rawApiKey: string | undefined,
+  job: { owner_user_id?: string | null; metadata?: Record<string, unknown> | null },
+  apiKeyStore: ApiKeyStore
+): Promise<boolean> {
+  const clientKey = rawApiKey?.trim();
+  if (!clientKey) return false;
+
+  const jobApiKeyId =
+    typeof job.metadata?.api_key_id === "string" && job.metadata.api_key_id.trim().length > 0
+      ? job.metadata.api_key_id.trim()
+      : null;
+  const jobOwner =
+    job.owner_user_id ?? (job.metadata?.owner_user_id as string | undefined) ?? null;
+
+  if (jobApiKeyId) {
+    try {
+      const record = await apiKeyStore.findActiveByHash(hashApiKey(clientKey));
+      return Boolean(record && record.id === jobApiKeyId);
+    } catch {
+      return false;
+    }
+  }
+
+  if (!jobOwner) {
+    const serverKey = process.env.API_KEY?.trim();
+    if (serverKey && timingSafeCompareApiKey(clientKey, serverKey)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 export function createPortalRouter(options: PortalRouterOptions): Router {
@@ -440,36 +486,119 @@ export function createPortalRouter(options: PortalRouterOptions): Router {
     }
   });
 
+  const authorizeJobLogAccess = async (
+    req: Parameters<RequestHandler>[0],
+    res: Parameters<RequestHandler>[1]
+  ) => {
+    const user = (req as AuthenticatedRequest).portalUser!;
+    const jobId = String(req.params.job_id ?? "");
+    const job = await jobStore.get(jobId);
+    if (!job) {
+      res.status(404).json({ error: { code: "JOB_NOT_FOUND", message: "Job not found" } });
+      return null;
+    }
+
+    const owner = job.owner_user_id ?? (job.metadata?.owner_user_id as string | undefined) ?? null;
+    if (user.role !== "admin" && owner !== user.user_id) {
+      const keyMatched = await hasProofOfJobApiKey(req.header("x-api-key"), job, apiKeyStore);
+      if (!keyMatched) {
+        res.status(404).json({ error: { code: "JOB_NOT_FOUND", message: "Job not found" } });
+        return null;
+      }
+    }
+
+    return { jobId, job };
+  };
+
+  // GET /api/v1/portal/jobs/:job_id/logs -> Lấy snapshot log JSON theo ?after_seq= (dùng cho nạp tức thì & dự phòng khi proxy/AV giữ buffer SSE)
+  router.get("/jobs/:job_id/logs", async (req, res, next) => {
+    try {
+      const authorized = await authorizeJobLogAccess(req, res);
+      if (!authorized) return;
+
+      const afterSeq = Math.max(0, Math.floor(Number(req.query.after_seq) || 0));
+      const history = await getJobLogHistory(authorized.jobId);
+      const logs = afterSeq > 0 ? history.filter((entry) => entry.seq > afterSeq) : history;
+      const lastSeq = history.length > 0 ? history[history.length - 1]!.seq : afterSeq;
+
+      res.status(200).json({
+        job_id: authorized.jobId,
+        status: authorized.job.status,
+        logs,
+        last_seq: lastSeq,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // GET /api/v1/portal/jobs/:job_id/logs/stream -> SSE live stream logs + replay lịch sử log theo job
   router.get("/jobs/:job_id/logs/stream", async (req, res, next) => {
     try {
-      const user = (req as AuthenticatedRequest).portalUser!;
-      const jobId = String(req.params.job_id ?? "");
-      const job = await jobStore.get(jobId);
-      if (!job) {
-        res.status(404).json({ error: { code: "JOB_NOT_FOUND", message: "Job not found" } });
-        return;
-      }
+      const authorized = await authorizeJobLogAccess(req, res);
+      if (!authorized) return;
+      const { jobId, job } = authorized;
 
-      const owner = job.owner_user_id ?? (job.metadata?.owner_user_id as string | undefined) ?? null;
-      if (user.role !== "admin" && owner !== user.user_id) {
-        res.status(404).json({ error: { code: "JOB_NOT_FOUND", message: "Job not found" } });
-        return;
-      }
-
+      res.status(200);
       res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
       res.setHeader("Cache-Control", "no-cache, no-transform");
       res.setHeader("Connection", "keep-alive");
       res.setHeader("X-Accel-Buffering", "no");
       res.flushHeaders?.();
+      // Đẩy ngay 1 frame comment để trình duyệt/proxy nhận chunk đầu tiên tức thì, không kẹt ở trạng thái "Đang kết nối..."
+      res.write(": connected\n\n");
 
       const writeEvent = (eventName: string, data: unknown) => {
         if (res.writableEnded) return;
         res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
       };
 
-      const history = await getJobLogHistory(jobId);
+      let closed = false;
+      let replaying = true;
       let lastSentSeq = 0;
+      const queuedLive: Array<{ type: "log"; entry: Awaited<ReturnType<typeof getJobLogHistory>>[number] } | { type: "end"; status: string }> = [];
+
+      let heartbeat: ReturnType<typeof setInterval> | null = null;
+      let unsubscribe: (() => void) | null = null;
+
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (heartbeat) clearInterval(heartbeat);
+        unsubscribe?.();
+        if (!res.writableEnded) {
+          res.end();
+        }
+      };
+
+      // Đăng ký lắng nghe TRƯỚC khi đọc lịch sử bất đồng bộ để không rơi dòng log nào trong khe hở await
+      if (job.status === "processing") {
+        unsubscribe = subscribeJobLogs(jobId, {
+          onLog: (entry) => {
+            if (closed) return;
+            if (replaying) {
+              queuedLive.push({ type: "log", entry });
+              return;
+            }
+            if (entry.seq <= lastSentSeq) return;
+            lastSentSeq = entry.seq;
+            writeEvent("log", entry);
+          },
+          onEnd: (endEvt) => {
+            if (closed) return;
+            if (replaying) {
+              queuedLive.push({ type: "end", status: endEvt.status });
+              return;
+            }
+            writeEvent("end", endEvt);
+            cleanup();
+          },
+        });
+      }
+
+      const history = await getJobLogHistory(jobId);
+      if (closed) return;
+
       for (const entry of history) {
         writeEvent("log", entry);
         if (entry.seq > lastSentSeq) lastSentSeq = entry.seq;
@@ -478,34 +607,25 @@ export function createPortalRouter(options: PortalRouterOptions): Router {
       // Nếu job đã hoàn tất hoặc thất bại thì phát sự kiện end và đóng kết nối ngay sau khi replay xong
       if (job.status !== "processing") {
         writeEvent("end", { status: job.status });
-        res.end();
+        cleanup();
         return;
       }
 
-      let closed = false;
-      const cleanup = () => {
+      replaying = false;
+      for (const item of queuedLive) {
         if (closed) return;
-        closed = true;
-        clearInterval(heartbeat);
-        unsubscribe();
-        if (!res.writableEnded) {
-          res.end();
-        }
-      };
-
-      const unsubscribe = subscribeJobLogs(jobId, {
-        onLog: (entry) => {
-          if (entry.seq <= lastSentSeq) return;
-          lastSentSeq = entry.seq;
-          writeEvent("log", entry);
-        },
-        onEnd: (endEvt) => {
-          writeEvent("end", endEvt);
+        if (item.type === "log") {
+          if (item.entry.seq <= lastSentSeq) continue;
+          lastSentSeq = item.entry.seq;
+          writeEvent("log", item.entry);
+        } else {
+          writeEvent("end", { status: item.status });
           cleanup();
-        },
-      });
+          return;
+        }
+      }
 
-      const heartbeat = setInterval(() => {
+      heartbeat = setInterval(() => {
         if (!res.writableEnded) {
           res.write(": heartbeat\n\n");
         }

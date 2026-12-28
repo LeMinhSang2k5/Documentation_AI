@@ -36,6 +36,7 @@ import {
   cloneGithubRepository,
   diffChangedFilesBetweenCommits,
 } from "../utils/gitClient.js";
+import { finishJobLogs, runWithJobLogContext } from "../utils/jobLogBus.js";
 import { logger } from "../utils/logger.js";
 
 /**
@@ -232,6 +233,32 @@ export interface MockJobQueueOptions {
   sampleFilePath?: string;
 }
 
+const PRESERVED_OWNER_METADATA_KEYS = ["api_key_id", "owner_user_id", "api_key_name"] as const;
+
+/**
+ * Giữ lại thông tin chủ sở hữu API Key (`owner_user_id`, `api_key_id`, `api_key_name`)
+ * đã gắn lúc `POST /analyze` để không bị ghi đè mất khi worker cập nhật `metadata` lúc job `done`.
+ */
+async function preserveOwnerMetadata(
+  jobStore: JobStore,
+  jobId: string,
+  nextMetadata: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  try {
+    const existing = await jobStore.get(jobId);
+    const prevMeta = existing?.metadata ?? {};
+    const preserved: Record<string, unknown> = {};
+    for (const key of PRESERVED_OWNER_METADATA_KEYS) {
+      if (prevMeta[key] !== undefined) {
+        preserved[key] = prevMeta[key];
+      }
+    }
+    return { ...preserved, ...nextMetadata };
+  } catch {
+    return nextMetadata;
+  }
+}
+
 /**
  * Hàng đợi giả lập (Mock) dùng cho bộ kiểm thử tự động (npm run test:api).
  * Không clone GitHub hay gọi LLM thật; chỉ chờ delayMs rồi đọc file JSON mẫu để ghi kết quả.
@@ -278,10 +305,12 @@ export class MockJobQueue implements JobQueue {
     });
 
     const timer = setTimeout(() => {
-      void this.processMockJob(jobId, payload, startedAt).finally(() => {
-        this.activeJobIds.delete(jobId);
-        this.progressByJobId.delete(jobId);
-      });
+      void runWithJobLogContext(jobId, () => this.processMockJob(jobId, payload, startedAt)).finally(
+        () => {
+          this.activeJobIds.delete(jobId);
+          this.progressByJobId.delete(jobId);
+        }
+      );
     }, this.delayMs);
 
     timer.unref?.();
@@ -289,20 +318,21 @@ export class MockJobQueue implements JobQueue {
 
   /**
    * Tìm đường dẫn file JSON mẫu hợp lệ:
-   * Ưu tiên src/data/sample-output.json; nếu thiếu thì fallback sang experiments/results/sample_for_group_2_2.json.
+   * Ưu tiên src/data/sample-output.json; nếu thiếu thì fallback sang
+   * experiments/results/week1/sample_for_group_2_2.json (và đường dẫn cũ experiments/results/sample_for_group_2_2.json).
    */
   private async resolveMockSamplePath(): Promise<string> {
     if (await fileExists(this.sampleFilePath)) {
       return this.sampleFilePath;
     }
-    const fallback = path.resolve(
-      process.cwd(),
-      "experiments",
-      "results",
-      "sample_for_group_2_2.json"
-    );
-    if (await fileExists(fallback)) {
-      return fallback;
+    const fallbacks = [
+      path.resolve(process.cwd(), "experiments", "results", "week1", "sample_for_group_2_2.json"),
+      path.resolve(process.cwd(), "experiments", "results", "sample_for_group_2_2.json"),
+    ];
+    for (const fallback of fallbacks) {
+      if (await fileExists(fallback)) {
+        return fallback;
+      }
     }
     return this.sampleFilePath;
   }
@@ -336,32 +366,37 @@ export class MockJobQueue implements JobQueue {
       const resultPath = await this.fileStorage.saveJobResult(jobId, resultPayload);
 
       // Bước 2: Cập nhật trạng thái "done" kèm bản sao lưu jsonb lên Supabase/JobStore
+      const mergedMockMetadata = await preserveOwnerMetadata(this.jobStore, jobId, {
+        pipeline_mode: "week1_mock",
+        duration_ms: Date.now() - startedAt,
+        changed_files_count: payload.changed_files.length,
+      });
       await this.jobStore.update(jobId, {
         status: "done",
         commit_sha: resolvedCommitSha,
         result_path: resultPath,
         code_map: sample.code_map,
         documents: sample.documents,
-        metadata: {
-          pipeline_mode: "week1_mock",
-          duration_ms: Date.now() - startedAt,
-          changed_files_count: payload.changed_files.length,
-        },
+        metadata: mergedMockMetadata,
         error: null,
       });
       this.progressByJobId.delete(jobId);
 
       logger.info("Job completed successfully", { job_id: jobId, result_path: resultPath });
+      finishJobLogs(jobId, "done");
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unexpected background processing error";
       logger.error("Background job failed", { job_id: jobId, reason: message });
 
       // Đảm bảo không để unhandled rejection làm sập server; luôn ghi trạng thái "failed"
+      const errorCode = message.startsWith("LLM_API_KEY_NOT_CONFIGURED")
+        ? "LLM_API_KEY_NOT_CONFIGURED"
+        : "JOB_PROCESSING_FAILED";
       try {
         await this.jobStore.update(jobId, {
           status: "failed",
           error: {
-            code: "JOB_PROCESSING_FAILED",
+            code: errorCode,
             message,
           },
         });
@@ -372,6 +407,7 @@ export class MockJobQueue implements JobQueue {
         });
       } finally {
         this.progressByJobId.delete(jobId);
+        finishJobLogs(jobId, "failed");
       }
     }
   }
@@ -385,7 +421,9 @@ export interface TreeSitterJobQueueOptions {
   keepClonedRepo?: boolean;
   /** Ép buộc dùng provider LLM cụ thể ("gemini" | "openai" | "mock") thay vì đọc từ .env. */
   llmProvider?: LLMProviderName;
-  /** Số lượng batch tài liệu tối đa gọi LLM cho mỗi job (mặc định: 8 hoặc MAX_AI_MODULES). */
+  /** Cho phép tụt ngầm về provider "mock" khi thiếu/sai LLM_API_KEY (mặc định: false hoặc ALLOW_MOCK_FALLBACK). */
+  allowMockFallback?: boolean;
+  /** Số lượng batch tài liệu tối đa gọi LLM cho mỗi job (mặc định: 40 hoặc MAX_AI_MODULES). */
   maxModuleDocs?: number;
   /** Số lượng node code_map tối đa gửi trong 1 batch LLM để tránh tràn token (mặc định: 60 hoặc MAX_NODES_PER_DOC). */
   maxNodesPerDoc?: number;
@@ -401,10 +439,25 @@ export interface TreeSitterJobQueueOptions {
    * - "node": 1 node_id = 1 DocItem riêng biệt (tối ưu RAG chi tiết & Doc-Drift cho Nhóm 2.2).
    */
   docGranularity?: "module" | "node";
-  /** Số lượng lô gọi LLM tối đa khi chạy chế độ `docGranularity = "node"` (mặc định: 40 hoặc MAX_AI_NODE_BATCHES). */
+  /** Số lượng lô gọi LLM tối đa khi chạy chế độ `docGranularity = "node"` (mặc định: 60 hoặc MAX_AI_NODE_BATCHES). */
   maxNodeBatches?: number;
   /** Timeout tổng (ms) cho một job phân tích (mặc định: 900000ms = 15 phút hoặc JOB_TIMEOUT_MS; 0 để tắt). */
   jobTimeoutMs?: number;
+}
+
+export const DEFAULT_MAX_AI_MODULES = 40;
+export const DEFAULT_MAX_AI_NODE_BATCHES = 60;
+
+/**
+ * Kiểm soát cờ `ALLOW_MOCK_FALLBACK`:
+ * - Mặc định là `false` để chặn server production tụt ngầm về AI giả lập `mock` khi thiếu/sai API key.
+ * - Chỉ trả về `true` khi biến môi trường `ALLOW_MOCK_FALLBACK` được bật tường minh (`true`/`1`/`yes`/`on`).
+ */
+export function isAllowMockFallbackEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.ALLOW_MOCK_FALLBACK ?? "").trim().toLowerCase();
+  if (["true", "1", "yes", "on"].includes(raw)) return true;
+  if (["false", "0", "no", "off"].includes(raw)) return false;
+  return false;
 }
 
 /**
@@ -1004,6 +1057,7 @@ export class TreeSitterJobQueue implements JobQueue {
   private readonly reposBaseDir: string;
   private readonly keepClonedRepo: boolean;
   private readonly llmProviderOverride?: LLMProviderName;
+  private readonly allowMockFallbackOverride?: boolean;
   private readonly maxModuleDocs: number;
   private readonly maxNodesPerDoc: number;
   private readonly interDocDelayMs: number;
@@ -1044,12 +1098,13 @@ export class TreeSitterJobQueue implements JobQueue {
       options.reposBaseDir ?? path.resolve(process.cwd(), "data", "repos");
     this.keepClonedRepo = options.keepClonedRepo ?? false;
     this.llmProviderOverride = options.llmProvider;
+    this.allowMockFallbackOverride = options.allowMockFallback;
     this.maxModuleDocs =
       options.maxModuleDocs !== undefined &&
       Number.isInteger(options.maxModuleDocs) &&
       options.maxModuleDocs > 0
         ? options.maxModuleDocs
-        : parsePositiveInt(process.env.MAX_AI_MODULES, 8);
+        : parsePositiveInt(process.env.MAX_AI_MODULES, DEFAULT_MAX_AI_MODULES);
     this.maxNodesPerDoc =
       options.maxNodesPerDoc !== undefined &&
       Number.isInteger(options.maxNodesPerDoc) &&
@@ -1082,7 +1137,7 @@ export class TreeSitterJobQueue implements JobQueue {
       Number.isInteger(options.maxNodeBatches) &&
       options.maxNodeBatches > 0
         ? options.maxNodeBatches
-        : parsePositiveInt(process.env.MAX_AI_NODE_BATCHES, 40);
+        : parsePositiveInt(process.env.MAX_AI_NODE_BATCHES, DEFAULT_MAX_AI_NODE_BATCHES);
     this.jobTimeoutMs =
       options.jobTimeoutMs !== undefined &&
       Number.isInteger(options.jobTimeoutMs) &&
@@ -1302,7 +1357,9 @@ export class TreeSitterJobQueue implements JobQueue {
     payload: AnalyzeRequest,
     startedAt: number
   ): Promise<void> {
-    const workPromise = this.processRealJob(jobId, payload, startedAt).finally(() => {
+    const workPromise = runWithJobLogContext(jobId, () =>
+      this.processRealJob(jobId, payload, startedAt)
+    ).finally(() => {
       this.forceAbortedJobIds.delete(jobId);
     });
 
@@ -1349,23 +1406,39 @@ export class TreeSitterJobQueue implements JobQueue {
           job_id: jobId,
           reason: updateErr instanceof Error ? updateErr.message : String(updateErr),
         });
+      } finally {
+        finishJobLogs(jobId, "failed");
       }
     }
   }
 
   /**
    * Khởi tạo `LLMClient` cho từng job kèm bộ đo đạc `MetricsTracker` riêng.
-   * Cơ chế an toàn: nếu máy chưa cấu hình `LLM_API_KEY` hợp lệ trong `.env`,
-   * tự động chuyển sang provider `"mock"` kèm log cảnh báo để job không crash.
+   * Cơ chế bảo vệ production:
+   * - Nếu `llmProvider: "mock"` được truyền tường minh qua constructor (test nội bộ) thì cho phép chạy mock.
+   * - Nếu thiếu/sai API key (hoặc `LLM_PROVIDER` trống/mock khi không bật `ALLOW_MOCK_FALLBACK=true`),
+   *   ném ngay lỗi `LLM_API_KEY_NOT_CONFIGURED` để job chuyển sang `failed` thay vì trả tài liệu giả.
    */
   private createJobLLMClient(metrics: MetricsTracker): LLMClient {
+    if (this.llmProviderOverride === "mock") {
+      return new LLMClient({ provider: "mock", metrics });
+    }
+
     const candidate = new LLMClient({
       ...(this.llmProviderOverride ? { provider: this.llmProviderOverride } : {}),
       metrics,
     });
-    if (!candidate.hasValidApiKey()) {
+    const allowMockFallback = this.allowMockFallbackOverride ?? isAllowMockFallbackEnabled();
+    const isImplicitMock = candidate.getProviderInfo().provider === "mock";
+
+    if (!candidate.hasValidApiKey() || isImplicitMock) {
+      if (!allowMockFallback) {
+        throw new Error(
+          "LLM_API_KEY_NOT_CONFIGURED: Missing or invalid LLM API key while ALLOW_MOCK_FALLBACK=false"
+        );
+      }
       logger.warn(
-        "LLM_API_KEY chưa được cấu hình hợp lệ trong .env; tự động chuyển AI Harness sang chế độ 'mock' để job vẫn hoàn tất an toàn."
+        "LLM_API_KEY chưa được cấu hình hợp lệ trong .env; tự động chuyển AI Harness sang chế độ 'mock' do ALLOW_MOCK_FALLBACK=true."
       );
       return new LLMClient({ provider: "mock", metrics });
     }
@@ -1674,7 +1747,28 @@ export class TreeSitterJobQueue implements JobQueue {
           totalToolCalls += genResult.toolCallsCount;
           totalAttemptsUsed += genResult.attemptsUsed;
           if (!genResult.finalVerification.passed) {
-            throw new Error(`INVALID_MODULE_OUTPUT: ${group.docId} không vượt qua kiểm tra sau ${genResult.attemptsUsed} lượt.`);
+            const fv = genResult.finalVerification;
+            const onlyMermaidInvalid =
+              !fv.mermaidCheck.valid &&
+              fv.invalidSourceNodeIds.length === 0 &&
+              fv.hallucinatedSymbols.length === 0 &&
+              (fv.promptLeakageFindings?.length ?? 0) === 0;
+            if (onlyMermaidInvalid) {
+              genResult.document.mermaid_diagram = null;
+              droppedMermaidCount += 1;
+              logger.warn(
+                "Module Mermaid syntax remained invalid after retries; dropped diagram and kept verified text",
+                {
+                  job_id: jobId,
+                  doc_id: group.docId,
+                  attempts_used: genResult.attemptsUsed,
+                }
+              );
+            } else {
+              throw new Error(
+                `INVALID_MODULE_OUTPUT: ${group.docId} không vượt qua kiểm tra sau ${genResult.attemptsUsed} lượt.`
+              );
+            }
           }
           generatedModuleEntries.push({ group, doc: genResult.document });
           this.setProgress(
@@ -1831,14 +1925,15 @@ export class TreeSitterJobQueue implements JobQueue {
         return;
       }
 
-      // 6c. Cập nhật bản ghi trên Supabase sang "done" kèm bản sao lưu jsonb & metadata
+      // 6c. Cập nhật bản ghi trên Supabase sang "done" kèm bản sao lưu jsonb & metadata (giữ nguyên owner_user_id/api_key_id)
+      const mergedMetadata = await preserveOwnerMetadata(this.jobStore, jobId, metadata);
       await this.jobStore.update(jobId, {
         status: "done",
         commit_sha: resolvedCommitSha,
         result_path: resultPath,
         code_map: codeMap,
         documents,
-        metadata,
+        metadata: mergedMetadata,
         error: null,
       });
       // Xóa ngay progress trong RAM sau khi đã ghi `done` (trước khi chạy fs.rm dọn cloneDir)
@@ -1856,6 +1951,7 @@ export class TreeSitterJobQueue implements JobQueue {
         total_tokens: metricsSummary.totalTokens,
         result_path: resultPath,
       });
+      finishJobLogs(jobId, "done");
     } catch (err) {
       // Nếu job đã bị cưỡng chế hủy do Graceful Shutdown timeout thì không ghi đè lỗi SERVER_SHUTDOWN
       if (this.forceAbortedJobIds.has(jobId)) {
@@ -1870,11 +1966,14 @@ export class TreeSitterJobQueue implements JobQueue {
         reason: message,
       });
 
+      const errorCode = message.startsWith("LLM_API_KEY_NOT_CONFIGURED")
+        ? "LLM_API_KEY_NOT_CONFIGURED"
+        : "JOB_PROCESSING_FAILED";
       try {
         await this.jobStore.update(jobId, {
           status: "failed",
           error: {
-            code: "JOB_PROCESSING_FAILED",
+            code: errorCode,
             message,
           },
         });
@@ -1885,6 +1984,7 @@ export class TreeSitterJobQueue implements JobQueue {
         });
       } finally {
         this.progressByJobId.delete(jobId);
+        finishJobLogs(jobId, "failed");
       }
     } finally {
       // === CHẶNG 7b: Luôn dọn sạch thư mục repo đã clone (trừ khi bật keepClonedRepo = true) ===

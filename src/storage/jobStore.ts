@@ -46,6 +46,53 @@ function resolveRecordGranularity(record: JobRecord): DocGranularity {
   return raw === "node" ? "node" : "module";
 }
 
+/**
+ * Loại bỏ ký tự NUL (`\u0000`) và lone UTF-16 surrogates khỏi chuỗi trước khi ghi vào cột `jsonb`
+ * của PostgreSQL/Supabase (Postgres từ chối `\u0000` bằng lỗi `unsupported Unicode escape sequence`).
+ */
+export function sanitizePostgresString(input: string): string {
+  // Xóa toàn bộ ký tự NUL và thay lone surrogate (high không kèm low, hoặc low đứng lẻ) bằng ký tự trống
+  let out = input.includes("\u0000") ? input.replace(/\u0000/g, "") : input;
+  // eslint-disable-next-line no-control-regex
+  if (/[\uD800-\uDFFF]/.test(out)) {
+    let cleaned = "";
+    for (let i = 0; i < out.length; i++) {
+      const code = out.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = out.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          cleaned += out[i]! + out[i + 1]!;
+          i += 1;
+        }
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        // Bỏ qua low surrogate đứng lẻ
+      } else {
+        cleaned += out[i]!;
+      }
+    }
+    out = cleaned;
+  }
+  return out;
+}
+
+/** Đệ quy làm sạch mọi chuỗi trong payload trước khi đẩy vào cột `jsonb` của Supabase/PostgreSQL. */
+export function sanitizeForPostgresJsonb<T>(value: T): T {
+  if (typeof value === "string") {
+    return sanitizePostgresString(value) as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeForPostgresJsonb(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[sanitizePostgresString(k)] = sanitizeForPostgresJsonb(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
 const TABLE_NAME = "doc_jobs";
 
 /**
@@ -64,19 +111,21 @@ export class SupabaseJobStore implements JobStore {
   async create(job: NewJobRecord): Promise<JobRecord> {
     const { data, error } = await this.supabase
       .from(TABLE_NAME)
-      .insert({
-        job_id: job.job_id,
-        repo_url: job.repo_url,
-        branch: job.branch,
-        commit_sha: job.commit_sha,
-        changed_files: job.changed_files,
-        status: job.status,
-        result_path: job.result_path,
-        code_map: job.code_map,
-        documents: job.documents,
-        metadata: job.metadata,
-        error: job.error,
-      })
+      .insert(
+        sanitizeForPostgresJsonb({
+          job_id: job.job_id,
+          repo_url: job.repo_url,
+          branch: job.branch,
+          commit_sha: job.commit_sha,
+          changed_files: job.changed_files,
+          status: job.status,
+          result_path: job.result_path,
+          code_map: job.code_map,
+          documents: job.documents,
+          metadata: job.metadata,
+          error: job.error,
+        })
+      )
       .select("*")
       .single();
 
@@ -161,10 +210,10 @@ export class SupabaseJobStore implements JobStore {
   }
 
   async update(jobId: string, patch: JobPatch): Promise<JobRecord> {
-    const updatePayload: Record<string, unknown> = {
+    const updatePayload: Record<string, unknown> = sanitizeForPostgresJsonb({
       ...patch,
       updated_at: new Date().toISOString(),
-    };
+    });
 
     const { data, error } = await this.supabase
       .from(TABLE_NAME)

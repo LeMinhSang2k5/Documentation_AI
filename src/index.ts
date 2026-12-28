@@ -2,25 +2,39 @@ import "dotenv/config";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import express, { type ErrorRequestHandler, type Express } from "express";
+import { LLMClient } from "./ai_harness/index.js";
 import { createGzipCompressionMiddleware } from "./api/compression.js";
 import type { DocsControllerOptions } from "./api/controller.js";
-import { TreeSitterJobQueue, type JobQueue } from "./api/jobQueue.js";
+import {
+  isAllowMockFallbackEnabled,
+  TreeSitterJobQueue,
+  type JobQueue,
+} from "./api/jobQueue.js";
+import {
+  createPortalCorsMiddleware,
+  createPortalRouter,
+  type PortalJwtVerifier,
+} from "./api/portalRoutes.js";
 import { createDocsRouter } from "./api/routes.js";
 import { createSwaggerRouter, isSwaggerEnabled } from "./api/swagger.js";
+import { SupabaseApiKeyStore } from "./storage/apiKeyStore.js";
 import { LocalFileStorage } from "./storage/fileStorage.js";
 import { SupabaseJobStore, type JobStore } from "./storage/jobStore.js";
 import { createSupabaseAdminClient } from "./storage/supabaseClient.js";
 import { logger } from "./utils/logger.js";
 
-
+export interface AppOptions extends DocsControllerOptions {
+  /** Hàm xác thực Bearer JWT từ Supabase Auth cho nhánh `/api/v1/portal/*`. */
+  verifyPortalJwt?: PortalJwtVerifier;
+}
 
 export function createApp(
   jobStore: JobStore,
   jobQueue: JobQueue,
-  options?: DocsControllerOptions
+  options?: AppOptions
 ): Express {
   const app = express();
-  // Tắt header x-powered-by, gắn bộ OWASP HTTP Security Headers (SEC-05), đọc JSON tối đa 1mb
+  // Tắt header x-powered-by, gắn bộ OWASP HTTP Security Headers (SEC-05), CORS Whitelist cho Web Portal, gzip & JSON tối đa 1mb
   app.disable("x-powered-by");
   app.use((_req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -29,6 +43,7 @@ export function createApp(
     res.setHeader("Cache-Control", "no-store");
     next();
   });
+  app.use(createPortalCorsMiddleware());
   app.use(createGzipCompressionMiddleware());
   app.use(express.json({ limit: "1mb" }));
 
@@ -56,6 +71,19 @@ export function createApp(
   }
 
   app.use("/api/v1/docs", createDocsRouter(jobStore, jobQueue, options));
+
+  // Nhánh Developer Web Portal (xác thực bằng Supabase Auth JWT + RBAC)
+  if (options?.apiKeyStore && options?.verifyPortalJwt) {
+    app.use(
+      "/api/v1/portal",
+      createPortalRouter({
+        apiKeyStore: options.apiKeyStore,
+        jobStore,
+        jobQueue,
+        verifyJwt: options.verifyPortalJwt,
+      })
+    );
+  }
   //Gắn bộ bắt lỗi 404 cho đường dẫn lạ và gắn errorHandler toàn cục ở cuối chuỗi.
   app.use((_req, res) => {
     res.status(404).json({
@@ -247,14 +275,44 @@ function startServer(): void {
     throw new Error(`Invalid PORT value: ${process.env.PORT}`);
   }
 
-  //khởi tạo SupabaseClient, LocalFileStorage, SupabaseJobStore, TreeSitterJobQueue,
+  // Cảnh báo sớm lúc khởi động nếu chưa cấu hình LLM API key hợp lệ khi ALLOW_MOCK_FALLBACK=false
+  const startupLlmProbe = new LLMClient();
+  const allowMockFallback = isAllowMockFallbackEnabled();
+  if (
+    !allowMockFallback &&
+    (!startupLlmProbe.hasValidApiKey() || startupLlmProbe.getProviderInfo().provider === "mock")
+  ) {
+    logger.warn(
+      "LLM_API_KEY_NOT_CONFIGURED on startup while ALLOW_MOCK_FALLBACK=false; real analysis jobs will fail fast until a valid LLM_API_KEY is configured.",
+      {
+        llm_provider: startupLlmProbe.getProviderInfo().provider,
+        allow_mock_fallback: false,
+      }
+    );
+  }
+
+  //khởi tạo SupabaseClient, LocalFileStorage, SupabaseJobStore, SupabaseApiKeyStore, TreeSitterJobQueue
   const supabaseClient = createSupabaseAdminClient();
   const fileStorage = new LocalFileStorage();
   const jobStore = new SupabaseJobStore(supabaseClient, fileStorage);
+  const apiKeyStore = new SupabaseApiKeyStore(supabaseClient);
   const jobQueue = new TreeSitterJobQueue(jobStore, fileStorage);
 
+  const verifyPortalJwt: PortalJwtVerifier = async (token: string) => {
+    const { data, error } = await supabaseClient.auth.getUser(token);
+    if (error || !data?.user?.id || !data.user.email) {
+      return null;
+    }
+    const meta = data.user.user_metadata as Record<string, unknown> | undefined;
+    return {
+      id: data.user.id,
+      email: data.user.email,
+      fullName: typeof meta?.full_name === "string" ? meta.full_name : undefined,
+    };
+  };
+
   //tạo app và gọi app.listen(port).
-  const app = createApp(jobStore, jobQueue);
+  const app = createApp(jobStore, jobQueue, { apiKeyStore, verifyPortalJwt });
 
   // Tự động dọn ngay các job còn kẹt `processing` từ lần chạy trước (vì tiến trình mới khởi động không có worker cũ nào còn sống)
   void jobStore.markStaleProcessingJobsFailed(0).catch((err) => {

@@ -1,46 +1,114 @@
 import crypto from "node:crypto";
-import type { RequestHandler } from "express";
+import type { Request, RequestHandler } from "express";
+import { hashApiKey, type ApiKeyStore } from "../storage/apiKeyStore.js";
+import type {
+  ApiKeyScope,
+  AuthenticatedApiKeyContext,
+  PortalProfile,
+} from "../types/index.js";
+
+export interface AuthenticatedRequest extends Request {
+  apiAuth?: AuthenticatedApiKeyContext;
+  portalUser?: PortalProfile;
+}
+
+function timingSafeCompareStrings(a: string, b: string): boolean {
+  const hashA = crypto.createHash("sha256").update(a, "utf8").digest();
+  const hashB = crypto.createHash("sha256").update(b, "utf8").digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
 
 /**
- * Middleware xác thực bắt buộc header `X-API-Key` cho toàn bộ nhánh `/api/v1/docs/*`.
- * - Đọc khóa từ biến môi trường `process.env.API_KEY` (tuyệt đối không hardcode).
- * - Dùng `crypto.timingSafeEqual` để so sánh hằng thời gian, chống tấn công timing attack.
- * - Không bao giờ ghi log giá trị khóa hay `req.headers`.
+ * Factory tạo middleware xác thực header `X-API-Key` cho toàn bộ nhánh `/api/v1/docs/*`:
+ * 1. Hỗ trợ khóa gốc trong `.env` (`process.env.API_KEY`) bằng SHA-256 + `timingSafeEqual`
+ *    (bảo đảm 100% tương thích ngược cho Nhóm 2.2 và chống rò rỉ độ dài khóa SEC-15).
+ * 2. Hỗ trợ xác thực đa khóa động từ bảng `api_keys` (tra cứu bằng SHA-256 `key_hash`,
+ *    kiểm tra `is_active`, `revoked_at`, `expires_at` và gắn `req.apiAuth`).
  */
-export const requireApiKey: RequestHandler = (req, res, next) => {
-  // Express tự chuẩn hóa tên header sang chữ thường khi đọc qua req.header(...)
-  const clientKey = req.header("x-api-key");
-  const serverKey = process.env.API_KEY;
+export function createApiKeyAuthMiddleware(apiKeyStore?: ApiKeyStore): RequestHandler {
+  return async (req, res, next) => {
+    const clientKey = req.header("x-api-key")?.trim();
+    const serverKey = process.env.API_KEY?.trim();
 
-  // Nếu thiếu khóa từ client hoặc server chưa cấu hình API_KEY -> chặn ngay với 401
-  if (!clientKey || !serverKey) {
+    if (!clientKey) {
+      res.status(401).json({
+        error: {
+          code: "UNAUTHORIZED",
+          message: "Invalid or missing X-API-Key header",
+        },
+      });
+      return;
+    }
+
+    // Nhánh 1: Khớp khóa tĩnh trong `.env` (Service Account mặc định của Nhóm 2.2)
+    if (serverKey && timingSafeCompareStrings(clientKey, serverKey)) {
+      (req as AuthenticatedRequest).apiAuth = {
+        source: "env",
+        keyId: null,
+        ownerUserId: null,
+        name: "Default Environment Service Key",
+        keyType: "service",
+        scopes: ["docs:analyze", "docs:read"],
+        rateLimitPerMin: null,
+        dailyJobQuota: null,
+      };
+      next();
+      return;
+    }
+
+    // Nhánh 2: Xác thực khóa động cấp phát qua Web Portal (lưu băm SHA-256 trên Supabase)
+    if (apiKeyStore) {
+      try {
+        const keyHash = hashApiKey(clientKey);
+        const record = await apiKeyStore.findActiveByHash(keyHash);
+        if (record) {
+          (req as AuthenticatedRequest).apiAuth = {
+            source: "db",
+            keyId: record.id,
+            ownerUserId: record.owner_user_id,
+            name: record.name,
+            keyType: record.key_type,
+            scopes: Array.isArray(record.scopes) ? record.scopes : ["docs:read"],
+            rateLimitPerMin: record.rate_limit_per_min,
+            dailyJobQuota: record.daily_job_quota,
+          };
+          apiKeyStore.touchLastUsed(record.id);
+          next();
+          return;
+        }
+      } catch {
+        // Không làm sập middleware xác thực nếu DB tạm lỗi; rơi về 401 an toàn
+      }
+    }
+
     res.status(401).json({
       error: {
         code: "UNAUTHORIZED",
         message: "Invalid or missing X-API-Key header",
       },
     });
-    return;
-  }
+  };
+}
 
-  // Chuyển cả hai chuỗi khóa sang Buffer UTF-8 để so sánh từng byte an toàn
-  const clientBuf = Buffer.from(clientKey, "utf8");
-  const serverBuf = Buffer.from(serverKey, "utf8");
+/**
+ * Middleware kiểm tra quyền (Scope) gắn trên từng API Key (`docs:analyze` hoặc `docs:read`).
+ * Ví dụ: khóa loại `readonly` sẽ bị từ chối `403 INSUFFICIENT_SCOPE` khi gọi `POST /analyze`.
+ */
+export function requireApiScope(requiredScope: ApiKeyScope): RequestHandler {
+  return (req, res, next) => {
+    const auth = (req as AuthenticatedRequest).apiAuth;
+    if (!auth || !auth.scopes.includes(requiredScope)) {
+      res.status(403).json({
+        error: {
+          code: "INSUFFICIENT_SCOPE",
+          message: `API key does not have required scope '${requiredScope}'`,
+        },
+      });
+      return;
+    }
+    next();
+  };
+}
 
-  // Kiểm tra độ dài trước khi gọi timingSafeEqual (tránh lỗi RangeError nếu lệch độ dài)
-  if (
-    clientBuf.length !== serverBuf.length ||
-    !crypto.timingSafeEqual(clientBuf, serverBuf)
-  ) {
-    res.status(401).json({
-      error: {
-        code: "UNAUTHORIZED",
-        message: "Invalid or missing X-API-Key header",
-      },
-    });
-    return;
-  }
-
-  // Xác thực hợp lệ -> chuyển request đi tiếp vào router/controller
-  next();
-};
+/** Middleware mặc định tương thích ngược (dùng `process.env.API_KEY`). */
+export const requireApiKey: RequestHandler = createApiKeyAuthMiddleware();

@@ -94,8 +94,90 @@ export interface JobRecord {
   documents: DocItem[] | null;
   metadata: Record<string, unknown>;
   error: JobError | null;
+  api_key_id?: string | null;
+  owner_user_id?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+// --- Portal & Multi-Tenant API Key Types ---
+
+export type PortalUserRole = "admin" | "developer" | "viewer";
+
+export type ApiKeyType = "service" | "sandbox" | "readonly";
+
+export type ApiKeyScope = "docs:analyze" | "docs:read";
+
+export interface PortalProfile {
+  user_id: string;
+  email: string;
+  full_name: string;
+  role: PortalUserRole;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApiKeyRecord {
+  id: string;
+  owner_user_id: string;
+  owner_email?: string;
+  name: string;
+  key_prefix: string;
+  key_hash: string;
+  key_type: ApiKeyType;
+  scopes: ApiKeyScope[];
+  rate_limit_per_min: number;
+  daily_job_quota: number;
+  is_active: boolean;
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type PublicApiKeyRecord = Omit<ApiKeyRecord, "key_hash">;
+
+export interface AuthenticatedApiKeyContext {
+  source: "env" | "db";
+  keyId: string | null;
+  ownerUserId: string | null;
+  name: string;
+  keyType: ApiKeyType;
+  scopes: ApiKeyScope[];
+  rateLimitPerMin: number | null;
+  dailyJobQuota: number | null;
+}
+
+export interface PortalAuditLog {
+  id: number;
+  actor_user_id: string | null;
+  actor_email: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface PortalUsageOverview {
+  total_jobs: number;
+  done_jobs: number;
+  failed_jobs: number;
+  processing_jobs: number;
+  total_tokens: number;
+  avg_hallucination_rate: number;
+  avg_mermaid_valid_rate: number;
+  active_api_keys: number;
+  daily_jobs_today: number;
+  daily_trend: Array<{
+    date: string;
+    total: number;
+    done: number;
+    failed: number;
+    tokens: number;
+  }>;
 }
 
 export type NewJobRecord = Omit<JobRecord, "created_at" | "updated_at">;

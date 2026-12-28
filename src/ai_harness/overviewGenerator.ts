@@ -23,7 +23,8 @@ const DEFAULT_OVERVIEW_PROMPT_PATH = path.join(CURRENT_DIR, "prompts", "overview
 const FALLBACK_OVERVIEW_PROMPT = [
   "Bạn là Kiến trúc sư Phần mềm tổng hợp tài liệu kiến trúc tổng quan toàn hệ thống từ danh sách moduleSummaries và moduleEdges.",
   "Trả về đúng JSON Schema: { title, specs, markdown, mermaid_diagram, source_node_ids }.",
-  "Trường specs tối thiểu 5 cặp { key, value }: Tổng quan hệ thống, Ngôn ngữ & Công nghệ, Các phân hệ / Module chính, Luồng tương tác liên Module, Điểm vào & Luồng dữ liệu chính.",
+  "Trường specs tối thiểu 6 cặp { key, value }: Tổng quan hệ thống, Thành phần lõi (Core Engine), Ngôn ngữ & Công nghệ, Các phân hệ / Module chính, Luồng tương tác liên Module, Điểm vào & Luồng dữ liệu chính.",
+  "Ưu tiên phân tích sâu các module thuộc scope core_application và source_dirs mã nguồn chính; tuyệt đối không nhầm thư mục kiểm thử/thực nghiệm/dataset (auxiliary_test_or_experiment) thành phân hệ sản phẩm lõi.",
   'Sơ đồ mermaid_diagram dùng flowchart LR/TD thuần túy (không bọc ```mermaid), bọc nhãn có dấu cách hoặc () trong "...".',
   "Mọi source_node_ids phải lấy chính xác từ representative_node_ids được cung cấp.",
 ].join("\n");
@@ -59,6 +60,108 @@ export interface OverviewGenerationResult {
 
 function isOverviewDoc(doc: Pick<DocItem, "doc_id" | "path">): boolean {
   return doc.doc_id === "doc_overview" || doc.path === "overview.md";
+}
+
+const AUXILIARY_DIR_SEGMENTS = new Set([
+  "test",
+  "tests",
+  "__tests__",
+  "spec",
+  "specs",
+  "experiments",
+  "experiment",
+  "benchmarks",
+  "benchmark",
+  "examples",
+  "example",
+  "scripts",
+  "dataset",
+  "datasets",
+  "fixtures",
+  "__fixtures__",
+  "testdata",
+  "samples",
+]);
+
+export type ModuleArchitecturalScope = "core_application" | "auxiliary_test_or_experiment";
+
+export interface ClassifiedModuleMeta {
+  scope: ModuleArchitecturalScope;
+  sourceDirs: string[];
+}
+
+function isAuxiliaryFilePath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+  const segments = normalized.split("/").slice(0, -1);
+  return segments.some((seg) => AUXILIARY_DIR_SEGMENTS.has(seg));
+}
+
+function extractCompactDirPrefix(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/").replace(/^\/+/, "");
+  const parts = normalized.split("/");
+  if (parts.length <= 1) return ".";
+  const dirParts = parts.slice(0, -1);
+  // Giữ tối đa 3 tầng thư mục đầu (vd: src/backend/CodeSimilarity.Matching) để làm nổi bật phân hệ lõi
+  return dirParts.slice(0, 3).join("/");
+}
+
+/**
+ * Phân loại một tài liệu module là mã nguồn ứng dụng lõi (`core_application`)
+ * hay thư mục phụ trợ kiểm thử/thực nghiệm/dữ liệu mẫu (`auxiliary_test_or_experiment`),
+ * kèm danh sách thư mục nguồn đại diện (`sourceDirs`) để giúp `overview.md` nêu trúng phần core.
+ */
+export function classifyModuleScope(
+  doc: Pick<DocItem, "doc_id" | "path" | "title" | "source_node_ids">,
+  nodeById: Map<string, CodeMapNode>
+): ClassifiedModuleMeta {
+  const dirCounts = new Map<string, number>();
+  let totalNodes = 0;
+  let auxiliaryNodes = 0;
+
+  for (const nid of doc.source_node_ids) {
+    const node = nodeById.get(nid);
+    if (!node) continue;
+    totalNodes += 1;
+    if (isAuxiliaryFilePath(node.file_path)) {
+      auxiliaryNodes += 1;
+    }
+    const dir = extractCompactDirPrefix(node.file_path);
+    dirCounts.set(dir, (dirCounts.get(dir) ?? 0) + 1);
+  }
+
+  const sourceDirs = Array.from(dirCounts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 4)
+    .map(([dir]) => dir);
+
+  if (totalNodes > 0) {
+    return {
+      scope: auxiliaryNodes * 2 > totalNodes ? "auxiliary_test_or_experiment" : "core_application",
+      sourceDirs,
+    };
+  }
+
+  const probe = `${doc.path} ${doc.title}`.toLowerCase();
+  const looksAux = /(?:^|[/_\s-])(tests?|experiments?|benchmarks?|datasets?|fixtures?|examples?)(?:$|[/_\s-])/.test(
+    probe
+  );
+  return {
+    scope: looksAux ? "auxiliary_test_or_experiment" : "core_application",
+    sourceDirs,
+  };
+}
+
+function summarizeCoreDirectories(fullCodeMap: CodeMapNode[], limit = 12): Array<{ dir: string; nodes_count: number }> {
+  const counts = new Map<string, number>();
+  for (const node of fullCodeMap) {
+    if (isAuxiliaryFilePath(node.file_path)) continue;
+    const dir = extractCompactDirPrefix(node.file_path);
+    counts.set(dir, (counts.get(dir) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, limit)
+    .map(([dir, nodes_count]) => ({ dir, nodes_count }));
 }
 
 function truncateText(text: string, maxLen: number): string {
@@ -136,8 +239,16 @@ function collectRepresentativeNodes(
   const picked: CodeMapNode[] = [];
   const seen = new Set<string>();
 
-  for (const doc of moduleDocs) {
-    if (isOverviewDoc(doc)) continue;
+  // Ưu tiên chọn node đại diện từ các module ứng dụng lõi (`core_application`) trước rồi mới đến phụ trợ
+  const orderedDocs = [...moduleDocs]
+    .filter((doc) => !isOverviewDoc(doc))
+    .sort((a, b) => {
+      const aAux = classifyModuleScope(a, nodeById).scope === "auxiliary_test_or_experiment" ? 1 : 0;
+      const bAux = classifyModuleScope(b, nodeById).scope === "auxiliary_test_or_experiment" ? 1 : 0;
+      return aAux - bAux;
+    });
+
+  for (const doc of orderedDocs) {
     for (const nodeId of doc.source_node_ids) {
       if (seen.has(nodeId)) continue;
       const node = nodeById.get(nodeId);
@@ -149,7 +260,11 @@ function collectRepresentativeNodes(
   }
 
   if (picked.length === 0) {
-    return fullCodeMap.slice(0, limit);
+    const coreFirst = [
+      ...fullCodeMap.filter((n) => !isAuxiliaryFilePath(n.file_path)),
+      ...fullCodeMap.filter((n) => isAuxiliaryFilePath(n.file_path)),
+    ];
+    return coreFirst.slice(0, limit);
   }
   return picked;
 }
@@ -233,10 +348,26 @@ export function buildStaticFallbackOverviewDoc(
           .join("; ")
       : "Chưa ghi nhận liên kết gọi chéo giữa các module trong code_map";
 
+  const nodeById = new Map(params.fullCodeMap.map((n) => [n.node_id, n]));
+  const coreModules = nonOverviewDocs.filter(
+    (d) => classifyModuleScope(d, nodeById).scope === "core_application"
+  );
+  const coreDirs = summarizeCoreDirectories(params.fullCodeMap, 8);
+  const coreEngineText =
+    coreDirs.length > 0
+      ? `Các phân hệ mã nguồn lõi chính: ${coreDirs.map((d) => `${d.dir} (${d.nodes_count} nút)`).join(", ")}.`
+      : coreModules.length > 0
+        ? `Các module ứng dụng chính: ${coreModules.slice(0, 8).map((d) => d.title).join(", ")}.`
+        : "Chưa phát hiện phân hệ mã nguồn lõi rõ ràng trong code_map.";
+
   const specs: DocSpecItem[] = [
     {
       key: "Tổng quan hệ thống",
       value: `Kho mã nguồn ${params.repoUrl} (nhánh ${params.branch}, commit ${params.commitSha}) gồm ${uniqueFiles.size} file có hàm và ${params.fullCodeMap.length} nút trong code_map.`,
+    },
+    {
+      key: "Thành phần lõi (Core Engine)",
+      value: coreEngineText,
     },
     {
       key: "Ngôn ngữ & Công nghệ",
@@ -326,8 +457,26 @@ export async function generateOverviewDocumentWithSelfCheck(
 
   const representativeNodes = collectRepresentativeNodes(nonOverviewDocs, params.fullCodeMap, 30);
   const representativeNodeIds = representativeNodes.map((n) => n.node_id);
+  const nodeById = new Map(params.fullCodeMap.map((n) => [n.node_id, n]));
+  const edgeDegreeByDocId = new Map<string, number>();
+  for (const edge of moduleEdges) {
+    edgeDegreeByDocId.set(edge.fromDocId, (edgeDegreeByDocId.get(edge.fromDocId) ?? 0) + edge.callCount);
+    edgeDegreeByDocId.set(edge.toDocId, (edgeDegreeByDocId.get(edge.toDocId) ?? 0) + edge.callCount);
+  }
 
-  const moduleSummaries = nonOverviewDocs.map((doc) => {
+  // Sắp xếp ưu tiên các module mã nguồn lõi (`core_application`) lên trước, tách biệt rõ với kiểm thử/thực nghiệm
+  const orderedModuleDocs = [...nonOverviewDocs].sort((a, b) => {
+    const scopeA = classifyModuleScope(a, nodeById).scope === "core_application" ? 0 : 1;
+    const scopeB = classifyModuleScope(b, nodeById).scope === "core_application" ? 0 : 1;
+    if (scopeA !== scopeB) return scopeA - scopeB;
+    const degA = edgeDegreeByDocId.get(a.doc_id) ?? 0;
+    const degB = edgeDegreeByDocId.get(b.doc_id) ?? 0;
+    if (degA !== degB) return degB - degA;
+    return b.source_node_ids.length - a.source_node_ids.length || a.doc_id.localeCompare(b.doc_id);
+  });
+
+  const moduleSummaries = orderedModuleDocs.map((doc) => {
+    const meta = classifyModuleScope(doc, nodeById);
     const compactSpecs = (doc.specs ?? []).slice(0, 5).map((s) => ({
       key: s.key,
       value: truncateText(s.value, 260),
@@ -336,12 +485,16 @@ export async function generateOverviewDocumentWithSelfCheck(
       doc_id: doc.doc_id,
       title: doc.title,
       path: doc.path,
+      scope: meta.scope,
+      ...(meta.sourceDirs.length > 0 ? { source_dirs: meta.sourceDirs } : {}),
       node_count: doc.source_node_ids.length,
       ...(compactSpecs.length > 0
         ? { specs: compactSpecs }
         : { summary: truncateText(doc.markdown, 240) }),
     };
   });
+
+  const coreDirectories = summarizeCoreDirectories(params.fullCodeMap, 12);
 
   const baseUserPrompt = [
     "Hãy tổng hợp tài liệu KIẾN TRÚC TỔNG QUAN TOÀN HỆ THỐNG (`overview.md`) từ dữ liệu các module dưới đây:",
@@ -353,6 +506,7 @@ export async function generateOverviewDocumentWithSelfCheck(
         branch: params.branch,
         commit_sha: params.commitSha,
         total_code_map_nodes: params.fullCodeMap.length,
+        core_source_directories: coreDirectories,
         project_info: params.projectInfo ?? null,
       },
       null,

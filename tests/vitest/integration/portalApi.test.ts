@@ -1,0 +1,605 @@
+import crypto from "node:crypto";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import request from "supertest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { JobQueue } from "../../../src/api/jobQueue.js";
+import type { PortalJwtVerifier } from "../../../src/api/portalRoutes.js";
+import { createApp } from "../../../src/index.js";
+import {
+  generateRawApiKey,
+  hashApiKey,
+  SupabaseApiKeyStore,
+} from "../../../src/storage/apiKeyStore.js";
+import type { JobStore } from "../../../src/storage/jobStore.js";
+import type {
+  ApiKeyRecord,
+  JobPatch,
+  JobRecord,
+  NewJobRecord,
+  PortalAuditLog,
+  PortalProfile,
+} from "../../../src/types/index.js";
+
+function createInMemoryPortalSupabase() {
+  const profiles = new Map<string, PortalProfile>();
+  const apiKeys = new Map<string, ApiKeyRecord>();
+  const auditLogs: PortalAuditLog[] = [];
+  const jobs = new Map<string, JobRecord>();
+  let auditSeq = 1;
+
+  const client = {
+    from(table: string) {
+      const selectFromRows = (rowsArr: Array<Record<string, unknown>>) => {
+        const filters: Array<(r: Record<string, unknown>) => boolean> = [];
+        let limitCount = 500;
+        let orderDesc = false;
+        let orderCol: string | null = null;
+
+        const execute = () => {
+          let out = rowsArr.filter((r) => filters.every((fn) => fn(r)));
+          if (orderCol) {
+            const col = orderCol;
+            out = [...out].sort((a, b) => {
+              const av = String(a[col] ?? "");
+              const bv = String(b[col] ?? "");
+              return orderDesc ? bv.localeCompare(av) : av.localeCompare(bv);
+            });
+          }
+          return out.slice(0, limitCount).map((r) => structuredClone(r));
+        };
+
+        const builder: Record<string, unknown> = {
+          eq(col: string, val: unknown) {
+            filters.push((r) => r[col] === val);
+            return builder;
+          },
+          gte(col: string, val: string) {
+            filters.push((r) => String(r[col] ?? "") >= val);
+            return builder;
+          },
+          order(col: string, opts?: { ascending?: boolean }) {
+            orderCol = col;
+            orderDesc = opts?.ascending === false;
+            return builder;
+          },
+          limit(n: number) {
+            limitCount = n;
+            return builder;
+          },
+          async maybeSingle() {
+            const found = execute()[0] ?? null;
+            return { data: found, error: null };
+          },
+          async single() {
+            const found = execute()[0] ?? null;
+            return found
+              ? { data: found, error: null }
+              : { data: null, error: { message: "Not found" } };
+          },
+          then(resolve: (val: { data: unknown[]; error: null }) => void) {
+            resolve({ data: execute(), error: null });
+          },
+        };
+        return builder;
+      };
+
+      const getTableRows = (): Array<Record<string, unknown>> => {
+        if (table === "portal_profiles") return [...profiles.values()] as unknown as Array<Record<string, unknown>>;
+        if (table === "api_keys") return [...apiKeys.values()] as unknown as Array<Record<string, unknown>>;
+        if (table === "portal_audit_logs") return [...auditLogs] as unknown as Array<Record<string, unknown>>;
+        if (table === "doc_jobs") return [...jobs.values()] as unknown as Array<Record<string, unknown>>;
+        return [];
+      };
+
+      return {
+        select(_cols: string) {
+          return selectFromRows(getTableRows());
+        },
+        insert(payload: Record<string, unknown>) {
+          const now = new Date().toISOString();
+          let inserted: Record<string, unknown>;
+          if (table === "portal_profiles") {
+            inserted = { created_at: now, updated_at: now, ...payload };
+            profiles.set(String(inserted.user_id), structuredClone(inserted) as unknown as PortalProfile);
+          } else if (table === "api_keys") {
+            const id = crypto.randomUUID();
+            inserted = {
+              id,
+              revoked_at: null,
+              last_used_at: null,
+              created_at: now,
+              updated_at: now,
+              ...payload,
+            };
+            apiKeys.set(id, structuredClone(inserted) as unknown as ApiKeyRecord);
+          } else if (table === "portal_audit_logs") {
+            inserted = { id: auditSeq++, created_at: now, ...payload };
+            auditLogs.push(structuredClone(inserted) as unknown as PortalAuditLog);
+          } else {
+            inserted = { created_at: now, updated_at: now, ...payload };
+            jobs.set(String(inserted.job_id), structuredClone(inserted) as unknown as JobRecord);
+          }
+
+          return {
+            select(_cols: string) {
+              return {
+                async single() {
+                  return { data: structuredClone(inserted), error: null };
+                },
+              };
+            },
+            then(resolve: (val: { data: unknown; error: null }) => void) {
+              resolve({ data: structuredClone(inserted), error: null });
+            },
+          };
+        },
+        update(patch: Record<string, unknown>) {
+          return {
+            eq(col: string, val: unknown) {
+              let updated: Record<string, unknown> | null = null;
+              if (table === "api_keys") {
+                const existing = apiKeys.get(String(val));
+                if (existing) {
+                  updated = { ...(existing as unknown as Record<string, unknown>), ...patch };
+                  apiKeys.set(String(val), structuredClone(updated) as unknown as ApiKeyRecord);
+                }
+              } else if (table === "portal_profiles") {
+                const existing = profiles.get(String(val));
+                if (existing) {
+                  updated = { ...(existing as unknown as Record<string, unknown>), ...patch };
+                  profiles.set(String(val), structuredClone(updated) as unknown as PortalProfile);
+                }
+              }
+              return {
+                select(_cols: string) {
+                  return {
+                    async maybeSingle() {
+                      return { data: updated ? structuredClone(updated) : null, error: null };
+                    },
+                  };
+                },
+                then(resolve: (val: { data: unknown; error: null }) => void) {
+                  resolve({ data: updated ? structuredClone(updated) : null, error: null });
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  } as unknown as SupabaseClient;
+
+  return { client, profiles, apiKeys, auditLogs, jobs };
+}
+
+class InMemoryJobStore implements JobStore {
+  constructor(private readonly jobs: Map<string, JobRecord>) {}
+
+  async create(job: NewJobRecord): Promise<JobRecord> {
+    const now = new Date().toISOString();
+    const rec: JobRecord = { ...job, created_at: now, updated_at: now };
+    this.jobs.set(job.job_id, structuredClone(rec));
+    return rec;
+  }
+
+  async get(jobId: string): Promise<JobRecord | null> {
+    const rec = this.jobs.get(jobId);
+    return rec ? structuredClone(rec) : null;
+  }
+
+  async update(jobId: string, patch: JobPatch): Promise<JobRecord> {
+    const existing = this.jobs.get(jobId);
+    if (!existing) throw new Error(`Missing job ${jobId}`);
+    const updated: JobRecord = { ...existing, ...patch, updated_at: new Date().toISOString() };
+    this.jobs.set(jobId, structuredClone(updated));
+    return updated;
+  }
+}
+
+describe("Developer Web Portal, Multi-Tenant API Keys (SHA-256) & RBAC", () => {
+  const prevApiKey = process.env.API_KEY;
+  const prevCors = process.env.PORTAL_CORS_ORIGINS;
+  const prevAdmins = process.env.PORTAL_ADMIN_EMAILS;
+
+  let db: ReturnType<typeof createInMemoryPortalSupabase>;
+  let apiKeyStore: SupabaseApiKeyStore;
+  let jobStore: InMemoryJobStore;
+  let jobQueue: JobQueue;
+  let verifyJwt: PortalJwtVerifier;
+  let app: ReturnType<typeof createApp>;
+
+  beforeEach(() => {
+    process.env.API_KEY = "env-legacy-team22-secret";
+    process.env.PORTAL_CORS_ORIGINS = "http://localhost:5173,https://portal.codedoc.dev";
+    process.env.PORTAL_ADMIN_EMAILS = "admin@fpt.edu.vn";
+
+    db = createInMemoryPortalSupabase();
+    apiKeyStore = new SupabaseApiKeyStore(db.client);
+    jobStore = new InMemoryJobStore(db.jobs);
+    jobQueue = {
+      enqueue: () => undefined,
+      getProgress: () => null,
+    };
+
+    const tokenDirectory: Record<string, { id: string; email: string; fullName: string }> = {
+      "jwt-admin": { id: "u-admin", email: "admin@fpt.edu.vn", fullName: "Binh Admin" },
+      "jwt-dev-a": { id: "u-dev-a", email: "deva@team22.dev", fullName: "Dev A" },
+      "jwt-dev-b": { id: "u-dev-b", email: "devb@other.dev", fullName: "Dev B" },
+      "jwt-viewer": { id: "u-viewer", email: "mentor@fpt.edu.vn", fullName: "Mentor Viewer" },
+    };
+
+    verifyJwt = async (token: string) => tokenDirectory[token] ?? null;
+    app = createApp(jobStore, jobQueue, { apiKeyStore, verifyPortalJwt: verifyJwt });
+  });
+
+  afterEach(() => {
+    if (prevApiKey === undefined) delete process.env.API_KEY;
+    else process.env.API_KEY = prevApiKey;
+    if (prevCors === undefined) delete process.env.PORTAL_CORS_ORIGINS;
+    else process.env.PORTAL_CORS_ORIGINS = prevCors;
+    if (prevAdmins === undefined) delete process.env.PORTAL_ADMIN_EMAILS;
+    else process.env.PORTAL_ADMIN_EMAILS = prevAdmins;
+  });
+
+  it("CORS Whitelist xử lý preflight OPTIONS cho Portal origin hợp lệ và bỏ qua origin lạ", async () => {
+    const allowedRes = await request(app)
+      .options("/api/v1/portal/me")
+      .set("Origin", "http://localhost:5173");
+    expect(allowedRes.status).toBe(204);
+    expect(allowedRes.headers["access-control-allow-origin"]).toBe("http://localhost:5173");
+
+    const blockedRes = await request(app)
+      .options("/api/v1/portal/me")
+      .set("Origin", "https://evil.example.com");
+    expect(blockedRes.status).toBe(204);
+    expect(blockedRes.headers["access-control-allow-origin"]).toBeUndefined();
+  });
+
+  it("generateRawApiKey & hashApiKey sinh prefix đúng chuẩn và băm SHA-256 64 ký tự", () => {
+    const live = generateRawApiKey("service");
+    const test = generateRawApiKey("sandbox");
+    const ro = generateRawApiKey("readonly");
+
+    expect(live.rawKey.startsWith("docai_live_")).toBe(true);
+    expect(test.rawKey.startsWith("docai_test_")).toBe(true);
+    expect(ro.rawKey.startsWith("docai_ro_")).toBe(true);
+    expect(live.keyHash).toBe(hashApiKey(live.rawKey));
+    expect(live.keyHash).toHaveLength(64);
+  });
+
+  it("Vòng đời API Key trên Portal (create show-once -> call /analyze -> BOLA isolation -> quota -> rotate -> revoke)", async () => {
+    // 1. Khởi tạo profile Admin & Dev A & Dev B
+    const adminMe = await request(app)
+      .get("/api/v1/portal/me")
+      .set("Authorization", "Bearer jwt-admin");
+    expect(adminMe.status).toBe(200);
+    expect(adminMe.body.profile.role).toBe("admin");
+
+    const devAMe = await request(app)
+      .get("/api/v1/portal/me")
+      .set("Authorization", "Bearer jwt-dev-a");
+    expect(devAMe.status).toBe(200);
+    // Tài khoản mới đăng ký mặc định nhận `viewer` (least privilege) cho tới khi Admin nâng lên `developer`
+    expect(devAMe.body.profile.role).toBe("viewer");
+
+    const devBMe = await request(app)
+      .get("/api/v1/portal/me")
+      .set("Authorization", "Bearer jwt-dev-b");
+    expect(devBMe.status).toBe(200);
+    expect(devBMe.body.profile.role).toBe("viewer");
+
+    // Admin duyệt nâng quyền Dev A & Dev B lên `developer`
+    await request(app)
+      .patch("/api/v1/portal/admin/users/u-dev-a")
+      .set("Authorization", "Bearer jwt-admin")
+      .send({ role: "developer" });
+    await request(app)
+      .patch("/api/v1/portal/admin/users/u-dev-b")
+      .set("Authorization", "Bearer jwt-admin")
+      .send({ role: "developer" });
+
+    // Developer không được tạo key loại `service` (chỉ Admin được phép)
+    const forbiddenService = await request(app)
+      .post("/api/v1/portal/keys")
+      .set("Authorization", "Bearer jwt-dev-a")
+      .send({ name: "Unauthorized Service", key_type: "service" });
+    expect(forbiddenService.status).toBe(403);
+
+    // 2. Dev A tạo sandbox key và readonly key
+    const createSandbox = await request(app)
+      .post("/api/v1/portal/keys")
+      .set("Authorization", "Bearer jwt-dev-a")
+      .send({ name: "Dev A Sandbox", key_type: "sandbox" });
+    expect(createSandbox.status).toBe(201);
+    const devASandboxRawKey = createSandbox.body.raw_key as string;
+    const devASandboxId = createSandbox.body.key.id as string;
+    expect(devASandboxRawKey.startsWith("docai_test_")).toBe(true);
+    expect(createSandbox.body.key.key_hash).toBeUndefined();
+
+    // Admin hạ daily_job_quota của Dev A xuống 1 để test chặn hạn mức ngày
+    const updateQuota = await request(app)
+      .patch(`/api/v1/portal/keys/${devASandboxId}`)
+      .set("Authorization", "Bearer jwt-admin")
+      .send({ daily_job_quota: 1, name: "Dev A Sandbox Limited" });
+    expect(updateQuota.status).toBe(200);
+    expect(updateQuota.body.key.daily_job_quota).toBe(1);
+
+    const createReadonly = await request(app)
+      .post("/api/v1/portal/keys")
+      .set("Authorization", "Bearer jwt-dev-a")
+      .send({ name: "Dev A ReadOnly", key_type: "readonly" });
+    expect(createReadonly.status).toBe(201);
+    const devARoKey = createReadonly.body.raw_key as string;
+
+    // 3. Key `readonly` gọi POST /analyze bị chặn 403 INSUFFICIENT_SCOPE
+    const roAnalyze = await request(app)
+      .post("/api/v1/docs/analyze")
+      .set("X-API-Key", devARoKey)
+      .send({ repo_url: "https://github.com/example/demo-ro" });
+    expect(roAnalyze.status).toBe(403);
+    expect(roAnalyze.body.error.code).toBe("INSUFFICIENT_SCOPE");
+
+    // 4. Dev A dùng sandbox key tạo job 1 thành công (202), job 2 chạm DAILY_QUOTA_EXCEEDED (429)
+    const jobRes1 = await request(app)
+      .post("/api/v1/docs/analyze")
+      .set("X-API-Key", devASandboxRawKey)
+      .send({ repo_url: "https://github.com/example/demo-tenant-a" });
+    expect(jobRes1.status).toBe(202);
+    const tenantAJobId = jobRes1.body.job_id as string;
+
+    const jobRes2 = await request(app)
+      .post("/api/v1/docs/analyze")
+      .set("X-API-Key", devASandboxRawKey)
+      .send({ repo_url: "https://github.com/example/demo-tenant-a-2" });
+    expect(jobRes2.status).toBe(429);
+    expect(jobRes2.body.error.code).toBe("DAILY_QUOTA_EXCEEDED");
+
+    // 5. Dev B tạo key riêng và thử đọc trộm job của Dev A -> bị chặn 404 (Anti-BOLA/IDOR)
+    const createDevBKey = await request(app)
+      .post("/api/v1/portal/keys")
+      .set("Authorization", "Bearer jwt-dev-b")
+      .send({ name: "Dev B Key", key_type: "sandbox" });
+    expect(createDevBKey.status).toBe(201);
+    const devBRawKey = createDevBKey.body.raw_key as string;
+
+    const crossTenantGet = await request(app)
+      .get(`/api/v1/docs/jobs/${tenantAJobId}`)
+      .set("X-API-Key", devBRawKey);
+    expect(crossTenantGet.status).toBe(404);
+
+    // Nhưng chính chủ Dev A (dùng readonly key của mình) vẫn đọc được job của mình
+    const ownGet = await request(app)
+      .get(`/api/v1/docs/jobs/${tenantAJobId}`)
+      .set("X-API-Key", devARoKey);
+    expect(ownGet.status).toBe(200);
+    expect(ownGet.body.job_id).toBe(tenantAJobId);
+
+    // 6. Xoay khóa (Rotate): khóa cũ lập tức 401, khóa mới chạy được ngay
+    const rotated = await request(app)
+      .post(`/api/v1/portal/keys/${devASandboxId}/rotate`)
+      .set("Authorization", "Bearer jwt-dev-a");
+    expect(rotated.status).toBe(201);
+    const rotatedRawKey = rotated.body.raw_key as string;
+    const rotatedId = rotated.body.key.id as string;
+
+    const oldKeyCheck = await request(app)
+      .get(`/api/v1/docs/jobs/${tenantAJobId}`)
+      .set("X-API-Key", devASandboxRawKey);
+    expect(oldKeyCheck.status).toBe(401);
+
+    const newKeyCheck = await request(app)
+      .get(`/api/v1/docs/jobs/${tenantAJobId}`)
+      .set("X-API-Key", rotatedRawKey);
+    expect(newKeyCheck.status).toBe(200);
+
+    // 7. Thu hồi (Revoke) khóa mới -> 401 ngay lập tức
+    const revokeRes = await request(app)
+      .delete(`/api/v1/portal/keys/${rotatedId}`)
+      .set("Authorization", "Bearer jwt-dev-a");
+    expect(revokeRes.status).toBe(200);
+
+    const revokedCheck = await request(app)
+      .get(`/api/v1/docs/jobs/${tenantAJobId}`)
+      .set("X-API-Key", rotatedRawKey);
+    expect(revokedCheck.status).toBe(401);
+
+    // 8. Legacy env API_KEY của Nhóm 2.2 vẫn hoạt động 100% không bị ảnh hưởng
+    const envKeyCheck = await request(app)
+      .get(`/api/v1/docs/jobs/${tenantAJobId}`)
+      .set("X-API-Key", "env-legacy-team22-secret");
+    expect(envKeyCheck.status).toBe(200);
+  });
+
+  it("Phân quyền RBAC Admin / Viewer / Developer, Dashboard Overview, Jobs & Audit Logs", async () => {
+    // Khởi tạo admin, viewer và dev-a
+    await request(app).get("/api/v1/portal/me").set("Authorization", "Bearer jwt-admin");
+    await request(app).get("/api/v1/portal/me").set("Authorization", "Bearer jwt-dev-a");
+    await request(app).get("/api/v1/portal/me").set("Authorization", "Bearer jwt-viewer");
+
+    // Admin nâng dev-a lên `developer`; mentor@fpt.edu.vn giữ nguyên mặc định `viewer`
+    const promoteDev = await request(app)
+      .patch("/api/v1/portal/admin/users/u-dev-a")
+      .set("Authorization", "Bearer jwt-admin")
+      .send({ role: "developer" });
+    expect(promoteDev.status).toBe(200);
+    expect(promoteDev.body.user.role).toBe("developer");
+
+    // Viewer mặc định (least privilege): chỉ thấy phạm vi `mine`, KHÔNG tạo được key và KHÔNG đọc được audit logs
+    const viewerOverview = await request(app)
+      .get("/api/v1/portal/overview?scope=all")
+      .set("Authorization", "Bearer jwt-viewer");
+    expect(viewerOverview.status).toBe(200);
+    expect(viewerOverview.body.scope).toBe("mine");
+    expect(viewerOverview.body.overview.daily_trend).toHaveLength(7);
+
+    const viewerCreateKey = await request(app)
+      .post("/api/v1/portal/keys")
+      .set("Authorization", "Bearer jwt-viewer")
+      .send({ name: "Viewer Cannot Create" });
+    expect(viewerCreateKey.status).toBe(403);
+
+    const viewerLogs = await request(app)
+      .get("/api/v1/portal/admin/audit-logs")
+      .set("Authorization", "Bearer jwt-viewer");
+    expect(viewerLogs.status).toBe(403);
+
+    const adminLogs = await request(app)
+      .get("/api/v1/portal/admin/audit-logs")
+      .set("Authorization", "Bearer jwt-admin");
+    expect(adminLogs.status).toBe(200);
+    expect(adminLogs.body.logs.length).toBeGreaterThanOrEqual(1);
+
+    // Developer gọi /admin/users bị chặn 403; Admin gọi được danh sách users + khóa tài khoản dev-a
+    const devUsers = await request(app)
+      .get("/api/v1/portal/admin/users")
+      .set("Authorization", "Bearer jwt-dev-a");
+    expect(devUsers.status).toBe(403);
+
+    const adminUsers = await request(app)
+      .get("/api/v1/portal/admin/users")
+      .set("Authorization", "Bearer jwt-admin");
+    expect(adminUsers.status).toBe(200);
+    expect(adminUsers.body.users.length).toBe(3);
+
+    const disableDev = await request(app)
+      .patch("/api/v1/portal/admin/users/u-dev-a")
+      .set("Authorization", "Bearer jwt-admin")
+      .send({ is_active: false });
+    expect(disableDev.status).toBe(200);
+
+    const disabledMe = await request(app)
+      .get("/api/v1/portal/me")
+      .set("Authorization", "Bearer jwt-dev-a");
+    expect(disabledMe.status).toBe(403);
+    expect(disabledMe.body.error.code).toBe("ACCOUNT_DISABLED");
+
+    // Admin xem danh sách jobs & chi tiết job
+    await jobStore.create({
+      job_id: "doc_job_portal_view_01",
+      repo_url: "https://github.com/example/portal-demo",
+      branch: "main",
+      commit_sha: "abc123",
+      changed_files: [],
+      status: "done",
+      result_path: null,
+      code_map: [],
+      documents: [],
+      metadata: {
+        owner_user_id: "u-admin",
+        total_tokens: 15000,
+        hallucination_rate_percent: 0,
+        mermaid_valid_percent: 100,
+      },
+      error: null,
+    });
+
+    const jobsList = await request(app)
+      .get("/api/v1/portal/jobs?scope=all")
+      .set("Authorization", "Bearer jwt-admin");
+    expect(jobsList.status).toBe(200);
+    expect(jobsList.body.jobs.length).toBe(1);
+
+    const jobDetail = await request(app)
+      .get("/api/v1/portal/jobs/doc_job_portal_view_01")
+      .set("Authorization", "Bearer jwt-admin");
+    expect(jobDetail.status).toBe(200);
+    expect(jobDetail.body.job.job_id).toBe("doc_job_portal_view_01");
+
+    const adminOverview = await request(app)
+      .get("/api/v1/portal/overview?scope=all")
+      .set("Authorization", "Bearer jwt-admin");
+    expect(adminOverview.status).toBe(200);
+    expect(adminOverview.body.overview.total_tokens).toBe(15000);
+    expect(adminOverview.body.overview.done_jobs).toBe(1);
+  });
+
+  it("SupabaseApiKeyStore: xử lý khóa hết hạn, cache hit, tự phong admin user đầu tiên, lọc jobs & thống kê failed/processing", async () => {
+    delete process.env.PORTAL_ADMIN_EMAILS;
+
+    // 1. User đầu tiên (kể cả khi trigger SQL đã tạo sẵn dòng `viewer`) tự động nhận role `admin`, user thứ 2 nhận `viewer`
+    db.profiles.set("u-first", {
+      user_id: "u-first",
+      email: "first@demo.dev",
+      full_name: "First User",
+      role: "viewer",
+      is_active: true,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    const firstProfile = await apiKeyStore.ensureProfile("u-first", "first@demo.dev");
+    expect(firstProfile.role).toBe("admin");
+    const secondProfile = await apiKeyStore.ensureProfile("u-second", "second@demo.dev", "Second User");
+    expect(secondProfile.role).toBe("viewer");
+
+    // 2. Tạo khóa hết hạn & khóa còn hạn -> kiểm tra cache + từ chối khóa hết hạn
+    const expiredCreated = await apiKeyStore.createKey({
+      ownerUserId: "u-first",
+      name: "Expired Key",
+      keyType: "sandbox",
+      expiresAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    expect(await apiKeyStore.findActiveByHash(hashApiKey(expiredCreated.rawKey))).toBeNull();
+
+    const validCreated = await apiKeyStore.createKey({
+      ownerUserId: "u-first",
+      name: "Valid Key",
+      keyType: "service",
+    });
+    const active1 = await apiKeyStore.findActiveByHash(hashApiKey(validCreated.rawKey));
+    const active2 = await apiKeyStore.findActiveByHash(hashApiKey(validCreated.rawKey));
+    expect(active1?.id).toBe(validCreated.record.id);
+    expect(active2?.id).toBe(validCreated.record.id);
+    apiKeyStore.touchLastUsed(validCreated.record.id);
+    apiKeyStore.touchLastUsed(validCreated.record.id); // throttled
+
+    // 3. Các nhánh not-found trả null an toàn
+    expect(await apiKeyStore.getKeyById("missing-key")).toBeNull();
+    expect(await apiKeyStore.updateKey("missing-key", { name: "x" })).toBeNull();
+    expect(await apiKeyStore.revokeKey("missing-key")).toBeNull();
+    expect(await apiKeyStore.rotateKey("missing-key")).toBeNull();
+    expect(await apiKeyStore.updateProfile("missing-user", { role: "viewer" })).toBeNull();
+
+    // 4. listPortalJobs lọc theo ownerUserId & status + getUsageOverview với đủ trạng thái done/failed/processing
+    await jobStore.create({
+      job_id: "doc_job_stat_fail",
+      repo_url: "https://github.com/example/fail",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+      status: "failed",
+      result_path: null,
+      code_map: null,
+      documents: null,
+      metadata: { owner_user_id: "u-first", total_tokens: 1000 },
+      error: { code: "ERR", message: "boom" },
+    });
+    await jobStore.create({
+      job_id: "doc_job_stat_proc",
+      repo_url: "https://github.com/example/proc",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+      status: "processing",
+      result_path: null,
+      code_map: null,
+      documents: null,
+      metadata: { owner_user_id: "u-second" },
+      error: null,
+    });
+
+    const failedOnly = await apiKeyStore.listPortalJobs({
+      ownerUserId: "u-first",
+      status: "failed",
+      limit: 10,
+    });
+    expect(failedOnly).toHaveLength(1);
+
+    const overview = await apiKeyStore.getUsageOverview();
+    expect(overview.failed_jobs).toBe(1);
+    expect(overview.processing_jobs).toBe(1);
+    expect(overview.active_api_keys).toBe(1);
+
+    const firstOverview = await apiKeyStore.getUsageOverview("u-first");
+    expect(firstOverview.total_jobs).toBe(1);
+  });
+});

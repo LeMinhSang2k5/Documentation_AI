@@ -145,15 +145,32 @@ describe("TreeSitterJobQueue & MockJobQueue End-to-End Pipeline (TC-AI-08, TC-SE
     it.each([
       { markdown: "Gọi `fakeGhostHelper()`" },
       { source_node_ids: ["ghost_id"] },
-      { mermaid_diagram: "invalid diagram" },
       { title: "QUY TẮC BẮT BUỘC (v3)" },
-    ])("module lỗi sau cả 4 lượt không ghi result.json (%j)", async (fields) => {
+    ])("module lỗi nội dung/ID/rò rỉ sau cả 4 lượt không ghi result.json (%j)", async (fields) => {
       const save = vi.spyOn(fileStorage, "saveJobResult");
       const generate = injectDraft(false, fields);
       const job = await runJob("module", ["price.ts"]);
       expect(job.status).toBe("failed");
       expect(generate).toHaveBeenCalledTimes(4);
       expect(save).not.toHaveBeenCalled();
+    });
+
+    it("module chỉ lỗi cú pháp Mermaid sau cả 4 lượt vẫn hoàn tất done với mermaid_diagram = null", async () => {
+      const save = vi.spyOn(fileStorage, "saveJobResult");
+      const generate = injectDraft(false, {
+        source_node_ids: ["fn_price_price"],
+        mermaid_diagram: "invalid diagram",
+      });
+      const job = await runJob("module", ["price.ts"]);
+      expect(job.status).toBe("done");
+      const moduleCalls = generate.mock.calls.filter(([r]) => r.mockContext?.filePath !== "overview.md");
+      expect(moduleCalls).toHaveLength(4);
+      expect(save).toHaveBeenCalledTimes(1);
+      const moduleDoc = job.documents!.find((d) => d.path !== "overview.md")!;
+      expect(moduleDoc.markdown).toContain("Pricing");
+      expect(moduleDoc.mermaid_diagram).toBeNull();
+      expect(moduleDoc.source_node_ids).toEqual(["fn_price_price"]);
+      expect(job.metadata.dropped_mermaid_count).toBe(1);
     });
 
     it.each([

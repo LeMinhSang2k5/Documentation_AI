@@ -578,7 +578,7 @@ export class LLMClient {
         config: {
           systemInstruction: request.systemPrompt,
           temperature: this.temperature,
-          httpOptions: { timeout: 45_000 },
+          httpOptions: { timeout: resolveLlmTimeoutMs(60_000) },
           ...(request.expectJsonSchema
             ? {
                 responseMimeType: "application/json",
@@ -627,7 +627,7 @@ export class LLMClient {
         config: {
           systemInstruction: request.systemPrompt,
           temperature: this.temperature,
-          httpOptions: { timeout: 45_000 },
+          httpOptions: { timeout: resolveLlmTimeoutMs(60_000) },
           tools: [{ functionDeclarations: HARNESS_GEMINI_TOOL_DECLARATIONS }],
         },
       });
@@ -698,7 +698,7 @@ export class LLMClient {
         config: {
           systemInstruction: request.systemPrompt,
           temperature: this.temperature,
-          httpOptions: { timeout: 45_000 },
+          httpOptions: { timeout: resolveLlmTimeoutMs(60_000) },
           responseMimeType: "application/json",
           responseJsonSchema: activeJsonSchema,
         },
@@ -1259,6 +1259,12 @@ function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(text.length / 4));
 }
 
+function resolveLlmTimeoutMs(defaultMs: number): number {
+  const raw = Number(process.env.LLM_TIMEOUT_MS);
+  if (!Number.isFinite(raw) || raw <= 0) return defaultMs;
+  return Math.min(300_000, Math.max(10_000, Math.floor(raw)));
+}
+
 async function fetchOpenAIWithRetry(
   url: string,
   apiKey: string,
@@ -1268,6 +1274,7 @@ async function fetchOpenAIWithRetry(
   providerLabel = "openai"
 ): Promise<Response> {
   const retryableStatuses = new Set([429, 502, 503, 504]);
+  const timeoutMs = resolveLlmTimeoutMs(120_000);
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -1280,7 +1287,7 @@ async function fetchOpenAIWithRetry(
           ...extraHeaders,
         },
         body: JSON.stringify(bodyPayload),
-        signal: AbortSignal.timeout(45_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
 
       if (resp.ok) {
@@ -1295,8 +1302,10 @@ async function fetchOpenAIWithRetry(
             ? Number(retryAfterHeader)
             : NaN;
         const delayMs = Number.isFinite(parsedSeconds)
-          ? Math.min(15_000, Math.max(500, Math.ceil(parsedSeconds * 1000)))
-          : attempt * 3000;
+          ? Math.min(20_000, Math.max(1000, Math.ceil(parsedSeconds * 1000)))
+          : resp.status === 429
+            ? attempt * 4000
+            : attempt * 3000;
 
         logger.warn("OpenAI-compatible provider rate-limited or busy, retrying", {
           provider: providerLabel,

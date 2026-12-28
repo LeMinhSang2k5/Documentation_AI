@@ -24,11 +24,16 @@ describe("LLMClient Multi-Provider (OpenRouter, Groq & Cross-Provider Failover)"
     LLM_MODEL: process.env.LLM_MODEL,
     LLM_API_KEY: process.env.LLM_API_KEY,
     LLM_BASE_URL: process.env.LLM_BASE_URL,
+    LLM_FALLBACK_MODELS: process.env.LLM_FALLBACK_MODELS,
+    LLM_FALLBACK_PROVIDER: process.env.LLM_FALLBACK_PROVIDER,
     LLM_FALLBACK_PROVIDERS: process.env.LLM_FALLBACK_PROVIDERS,
+    OPENAI_FALLBACK_MODELS: process.env.OPENAI_FALLBACK_MODELS,
     GROQ_API_KEY: process.env.GROQ_API_KEY,
     GROQ_MODEL: process.env.GROQ_MODEL,
+    GROQ_FALLBACK_MODELS: process.env.GROQ_FALLBACK_MODELS,
     OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
     OPENROUTER_MODEL: process.env.OPENROUTER_MODEL,
+    OPENROUTER_FALLBACK_MODELS: process.env.OPENROUTER_FALLBACK_MODELS,
   };
 
   beforeEach(() => {

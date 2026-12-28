@@ -1,15 +1,19 @@
 import crypto from "node:crypto";
 import type { RequestHandler } from "express";
+import type { ApiKeyStore } from "../storage/apiKeyStore.js";
 import type { JobStore } from "../storage/jobStore.js";
 import type { DocGranularity } from "../types/index.js";
 import { resolveGithubBranchHeadCommit } from "../utils/gitClient.js";
 import { logger } from "../utils/logger.js";
+import type { AuthenticatedRequest } from "./auth.js";
 import { QueueOverloadedError, QueueShuttingDownError, type JobQueue } from "./jobQueue.js";
 import { analyzeRequestSchema } from "./schemas.js";
 
 export interface DocsControllerOptions {
   /** Hàm tra cứu nhanh commit HEAD từ GitHub qua `git ls-remote` (cho phép tiêm mock khi test). */
   resolveRemoteHeadCommit?: (repoUrl: string, branch: string) => Promise<string | null>;
+  /** Kho lưu API key đa khách hàng (tùy chọn; dùng để kiểm tra hạn mức ngày & xác thực động). */
+  apiKeyStore?: ApiKeyStore;
 }
 
 function isTruthyEnv(value: string | undefined, defaultValue: boolean): boolean {
@@ -174,6 +178,28 @@ export function createDocsController(
         return;
       }
 
+      // Kiểm tra hạn mức số job/ngày riêng cho từng API Key cấp phát từ Portal (chống đốt quota LLM)
+      const apiAuth = (req as AuthenticatedRequest).apiAuth;
+      if (
+        apiAuth?.source === "db" &&
+        apiAuth.keyId &&
+        apiAuth.dailyJobQuota !== null &&
+        apiAuth.dailyJobQuota > 0 &&
+        options.apiKeyStore
+      ) {
+        const usedToday = await options.apiKeyStore.countJobsTodayForKey(apiAuth.keyId);
+        if (usedToday >= apiAuth.dailyJobQuota) {
+          res.setHeader("Retry-After", "3600");
+          res.status(429).json({
+            error: {
+              code: "DAILY_QUOTA_EXCEEDED",
+              message: `Daily job quota reached (${usedToday}/${apiAuth.dailyJobQuota}). Try again tomorrow or upgrade key quota.`,
+            },
+          });
+          return;
+        }
+      }
+
       const jobId = generateJobId();
 
       // Bước 2: Lưu bản ghi job trạng thái "processing" trước khi trả 202 để tránh race condition
@@ -189,6 +215,13 @@ export function createDocsController(
         documents: null,
         metadata: {
           doc_granularity: effectiveGranularity,
+          ...(apiAuth?.keyId
+            ? {
+                api_key_id: apiAuth.keyId,
+                owner_user_id: apiAuth.ownerUserId,
+                api_key_name: apiAuth.name,
+              }
+            : {}),
         },
         error: null,
       });
@@ -304,6 +337,22 @@ export function createDocsController(
           },
         });
         return;
+      }
+
+      // Cách ly Multi-Tenant (chống BOLA/IDOR): khóa động của khách hàng B không thể xem job thuộc khách hàng A
+      const apiAuth = (req as AuthenticatedRequest).apiAuth;
+      if (apiAuth?.source === "db" && apiAuth.ownerUserId) {
+        const jobOwner =
+          job.owner_user_id ?? (job.metadata?.owner_user_id as string | undefined) ?? null;
+        if (jobOwner && jobOwner !== apiAuth.ownerUserId) {
+          res.status(404).json({
+            error: {
+              code: "JOB_NOT_FOUND",
+              message: `Job '${jobId}' not found`,
+            },
+          });
+          return;
+        }
       }
 
       // Trạng thái 1: Tiến trình nền vẫn đang clone/parse/gọi AI

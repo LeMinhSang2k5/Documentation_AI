@@ -9,6 +9,7 @@ import { JobNotFoundError, TemplateSlotError } from "../../../src/modules/cli/er
 import { DocumentOrder } from "../../../src/modules/cli/render/order.js";
 import { PreviewRenderer } from "../../../src/modules/cli/render/renderer.js";
 import { LocalFileStorage, isValidJobId } from "../../../src/storage/fileStorage.js";
+import { sanitizeForPostgresJsonb, sanitizePostgresString } from "../../../src/storage/jobStore.js";
 import { createSupabaseAdminClient } from "../../../src/storage/supabaseClient.js";
 import type { LocalJobResult } from "../../../src/types/index.js";
 import { parseSafeGithubRepoUrl } from "../../../src/utils/gitClient.js";
@@ -293,5 +294,29 @@ describe("Storage Security, Git URL Guard, Logger Redaction & CLI Preview (TC-SE
     expect(
       errSpy.mock.calls.some((call) => String(call[0] ?? "").includes("[REDACTED]"))
     ).toBe(true);
+  });
+
+  it("sanitizeForPostgresJsonb: loại bỏ ký tự NUL (\\u0000) & lone surrogates nhưng giữ nguyên tiếng Việt và surrogate pair hợp lệ", () => {
+    expect(sanitizePostgresString("abc\u0000def\uD800ghi\uDC00jkl😀Tiếng Việt")).toBe(
+      "abcdefghijkl😀Tiếng Việt"
+    );
+
+    const payload = {
+      documents: [
+        {
+          markdown: "C++ null terminator: '\u0000' -> kết thúc chuỗi",
+          specs: [{ key: "Lưu ý\u0000", value: "Chuỗi\uD83D sạch" }],
+        },
+      ],
+      count: 42,
+      empty: null,
+    };
+
+    const sanitized = sanitizeForPostgresJsonb(payload);
+    expect(sanitized.documents[0]?.markdown).toBe("C++ null terminator: '' -> kết thúc chuỗi");
+    expect(sanitized.documents[0]?.specs[0]?.key).toBe("Lưu ý");
+    expect(sanitized.documents[0]?.specs[0]?.value).toBe("Chuỗi sạch");
+    expect(sanitized.count).toBe(42);
+    expect(sanitized.empty).toBeNull();
   });
 });

@@ -1,0 +1,573 @@
+import { Router, type RequestHandler } from "express";
+import { z } from "zod";
+import { KEY_TYPE_DEFAULTS, type ApiKeyStore } from "../storage/apiKeyStore.js";
+import type { JobStore } from "../storage/jobStore.js";
+import type { ApiKeyScope, ApiKeyType, PortalUserRole } from "../types/index.js";
+import { getJobLogHistory, subscribeJobLogs } from "../utils/jobLogBus.js";
+import type { AuthenticatedRequest } from "./auth.js";
+import type { JobQueue } from "./jobQueue.js";
+
+export interface VerifiedJwtUser {
+  id: string;
+  email: string;
+  fullName?: string;
+}
+
+export type PortalJwtVerifier = (token: string) => Promise<VerifiedJwtUser | null>;
+
+export interface PortalRouterOptions {
+  apiKeyStore: ApiKeyStore;
+  jobStore: JobStore;
+  jobQueue: JobQueue;
+  verifyJwt: PortalJwtVerifier;
+}
+
+const createKeySchema = z.object({
+  name: z.string().trim().min(2, "Key name must be at least 2 characters").max(80),
+  key_type: z.enum(["service", "sandbox", "readonly"]).optional().default("sandbox"),
+  scopes: z.array(z.enum(["docs:analyze", "docs:read"])).min(1).optional(),
+  rate_limit_per_min: z.number().int().min(0).max(1000).optional(),
+  daily_job_quota: z.number().int().min(0).max(10000).optional(),
+  expires_at: z.string().datetime().nullable().optional(),
+});
+
+const updateKeySchema = z.object({
+  name: z.string().trim().min(2).max(80).optional(),
+  is_active: z.boolean().optional(),
+  rate_limit_per_min: z.number().int().min(0).max(1000).optional(),
+  daily_job_quota: z.number().int().min(0).max(10000).optional(),
+  expires_at: z.string().datetime().nullable().optional(),
+});
+
+const updateUserSchema = z.object({
+  role: z.enum(["admin", "developer", "viewer"]).optional(),
+  is_active: z.boolean().optional(),
+});
+
+function parseAllowedCorsOrigins(): Set<string> {
+  const configured = process.env.PORTAL_CORS_ORIGINS?.trim();
+  if (configured) {
+    return new Set(
+      configured
+        .split(",")
+        .map((s) => s.trim().replace(/\/+$/, ""))
+        .filter(Boolean)
+    );
+  }
+  const isProd = (process.env.NODE_ENV ?? "").trim().toLowerCase() === "production";
+  return isProd
+    ? new Set()
+    : new Set(["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3001"]);
+}
+
+/**
+ * Middleware CORS theo Whitelist (`PORTAL_CORS_ORIGINS`) cho phép Web Portal trên Vercel/localhost
+ * gọi API từ trình duyệt một cách an toàn mà không mở wildcard `*`.
+ */
+export function createPortalCorsMiddleware(): RequestHandler {
+  return (req, res, next) => {
+    const origin = req.header("origin")?.trim().replace(/\/+$/, "");
+    const allowed = parseAllowedCorsOrigins();
+
+    if (origin && (allowed.has(origin) || allowed.has("*"))) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Authorization, Content-Type, X-API-Key, If-None-Match"
+      );
+      res.setHeader("Access-Control-Expose-Headers", "ETag, Retry-After");
+      res.setHeader("Access-Control-Max-Age", "600");
+    }
+
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+
+    next();
+  };
+}
+
+function createPortalJwtMiddleware(
+  verifyJwt: PortalJwtVerifier,
+  apiKeyStore: ApiKeyStore
+): RequestHandler {
+  return async (req, res, next) => {
+    const authHeader = req.header("authorization") ?? "";
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+    if (!match?.[1]) {
+      res.status(401).json({
+        error: { code: "UNAUTHORIZED", message: "Missing or invalid Bearer token" },
+      });
+      return;
+    }
+
+    try {
+      const verified = await verifyJwt(match[1].trim());
+      if (!verified || !verified.id || !verified.email) {
+        res.status(401).json({
+          error: { code: "UNAUTHORIZED", message: "Invalid or expired session token" },
+        });
+        return;
+      }
+
+      const profile = await apiKeyStore.ensureProfile(
+        verified.id,
+        verified.email,
+        verified.fullName
+      );
+
+      if (!profile.is_active) {
+        res.status(403).json({
+          error: { code: "ACCOUNT_DISABLED", message: "Your portal account has been disabled" },
+        });
+        return;
+      }
+
+      (req as AuthenticatedRequest).portalUser = profile;
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
+function requirePortalRoles(...roles: PortalUserRole[]): RequestHandler {
+  return (req, res, next) => {
+    const user = (req as AuthenticatedRequest).portalUser;
+    if (!user || !roles.includes(user.role)) {
+      res.status(403).json({
+        error: { code: "FORBIDDEN", message: "You do not have permission for this action" },
+      });
+      return;
+    }
+    next();
+  };
+}
+
+export function createPortalRouter(options: PortalRouterOptions): Router {
+  const { apiKeyStore, jobStore, jobQueue, verifyJwt } = options;
+  const router = Router();
+
+  router.use(createPortalJwtMiddleware(verifyJwt, apiKeyStore));
+
+  // GET /api/v1/portal/me -> Thông tin hồ sơ + vai trò hiện tại
+  router.get("/me", (req, res) => {
+    const user = (req as AuthenticatedRequest).portalUser!;
+    res.status(200).json({ profile: user });
+  });
+
+  // GET /api/v1/portal/overview -> Thống kê dashboard (chỉ admin mới được truyền ?scope=all)
+  router.get("/overview", async (req, res, next) => {
+    try {
+      const user = (req as AuthenticatedRequest).portalUser!;
+      const wantsAll = req.query.scope === "all" && user.role === "admin";
+      const overview = await apiKeyStore.getUsageOverview(wantsAll ? undefined : user.user_id);
+      res.status(200).json({ scope: wantsAll ? "all" : "mine", overview });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // GET /api/v1/portal/keys -> Danh sách API keys (ẩn key_hash; chỉ admin mới xem ?scope=all)
+  router.get("/keys", async (req, res, next) => {
+    try {
+      const user = (req as AuthenticatedRequest).portalUser!;
+      const wantsAll = req.query.scope === "all" && user.role === "admin";
+      const keys = await apiKeyStore.listKeys(wantsAll ? {} : { ownerUserId: user.user_id });
+      res.status(200).json({ keys });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // POST /api/v1/portal/keys -> Tạo API key mới (chỉ trả raw_key 1 lần duy nhất)
+  router.post("/keys", requirePortalRoles("admin", "developer"), async (req, res, next) => {
+    try {
+      const user = (req as AuthenticatedRequest).portalUser!;
+      const parsed = createKeySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: {
+            code: "INVALID_INPUT",
+            message: parsed.error.issues[0]?.message ?? "Invalid API key payload",
+          },
+        });
+        return;
+      }
+
+      const data = parsed.data;
+      const requestedType: ApiKeyType = data.key_type;
+      if (user.role !== "admin" && requestedType === "service") {
+        res.status(403).json({
+          error: {
+            code: "FORBIDDEN",
+            message: "Only administrators can issue high-quota 'service' keys",
+          },
+        });
+        return;
+      }
+
+      const defaults = KEY_TYPE_DEFAULTS[requestedType];
+      const scopes: ApiKeyScope[] =
+        requestedType === "readonly" ? ["docs:read"] : (data.scopes ?? defaults.scopes);
+      const rateLimitPerMin =
+        user.role === "admin" ? (data.rate_limit_per_min ?? defaults.rateLimitPerMin) : defaults.rateLimitPerMin;
+      const dailyJobQuota =
+        user.role === "admin" ? (data.daily_job_quota ?? defaults.dailyJobQuota) : defaults.dailyJobQuota;
+
+      const created = await apiKeyStore.createKey({
+        ownerUserId: user.user_id,
+        name: data.name,
+        keyType: requestedType,
+        scopes,
+        rateLimitPerMin,
+        dailyJobQuota,
+        expiresAt: data.expires_at ?? null,
+      });
+
+      await apiKeyStore.recordAuditLog({
+        actorUserId: user.user_id,
+        actorEmail: user.email,
+        action: "key.created",
+        targetType: "api_key",
+        targetId: created.record.id,
+        details: { name: created.record.name, key_type: created.record.key_type },
+      });
+
+      res.status(201).json({
+        key: created.record,
+        raw_key: created.rawKey,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // PATCH /api/v1/portal/keys/:id -> Cập nhật tên, bật/tắt, hạn mức (admin)
+  router.patch("/keys/:id", requirePortalRoles("admin", "developer"), async (req, res, next) => {
+    try {
+      const user = (req as AuthenticatedRequest).portalUser!;
+      const keyId = String(req.params.id ?? "");
+      const existing = await apiKeyStore.getKeyById(keyId);
+      if (!existing || (user.role !== "admin" && existing.owner_user_id !== user.user_id)) {
+        res.status(404).json({ error: { code: "KEY_NOT_FOUND", message: "API key not found" } });
+        return;
+      }
+
+      const parsed = updateKeySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: {
+            code: "INVALID_INPUT",
+            message: parsed.error.issues[0]?.message ?? "Invalid update payload",
+          },
+        });
+        return;
+      }
+
+      const patch = parsed.data;
+      const safePatch =
+        user.role === "admin"
+          ? patch
+          : {
+              ...(patch.name !== undefined ? { name: patch.name } : {}),
+              ...(patch.is_active !== undefined ? { is_active: patch.is_active } : {}),
+              ...(patch.expires_at !== undefined ? { expires_at: patch.expires_at } : {}),
+            };
+
+      const updated = await apiKeyStore.updateKey(keyId, safePatch);
+      await apiKeyStore.recordAuditLog({
+        actorUserId: user.user_id,
+        actorEmail: user.email,
+        action: "key.updated",
+        targetType: "api_key",
+        targetId: keyId,
+        details: safePatch,
+      });
+
+      res.status(200).json({ key: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // POST /api/v1/portal/keys/:id/rotate -> Xoay khóa an toàn (cấp khóa mới + thu hồi khóa cũ)
+  router.post(
+    "/keys/:id/rotate",
+    requirePortalRoles("admin", "developer"),
+    async (req, res, next) => {
+      try {
+        const user = (req as AuthenticatedRequest).portalUser!;
+        const keyId = String(req.params.id ?? "");
+        const existing = await apiKeyStore.getKeyById(keyId);
+        if (!existing || (user.role !== "admin" && existing.owner_user_id !== user.user_id)) {
+          res.status(404).json({ error: { code: "KEY_NOT_FOUND", message: "API key not found" } });
+          return;
+        }
+
+        const rotated = await apiKeyStore.rotateKey(keyId);
+        if (!rotated) {
+          res.status(404).json({ error: { code: "KEY_NOT_FOUND", message: "API key not found" } });
+          return;
+        }
+
+        await apiKeyStore.recordAuditLog({
+          actorUserId: user.user_id,
+          actorEmail: user.email,
+          action: "key.rotated",
+          targetType: "api_key",
+          targetId: rotated.record.id,
+          details: { previous_key_id: keyId, name: rotated.record.name },
+        });
+
+        res.status(201).json({
+          key: rotated.record,
+          raw_key: rotated.rawKey,
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // DELETE /api/v1/portal/keys/:id -> Thu hồi khóa ngay lập tức
+  router.delete("/keys/:id", requirePortalRoles("admin", "developer"), async (req, res, next) => {
+    try {
+      const user = (req as AuthenticatedRequest).portalUser!;
+      const keyId = String(req.params.id ?? "");
+      const existing = await apiKeyStore.getKeyById(keyId);
+      if (!existing || (user.role !== "admin" && existing.owner_user_id !== user.user_id)) {
+        res.status(404).json({ error: { code: "KEY_NOT_FOUND", message: "API key not found" } });
+        return;
+      }
+
+      const revoked = await apiKeyStore.revokeKey(keyId);
+      await apiKeyStore.recordAuditLog({
+        actorUserId: user.user_id,
+        actorEmail: user.email,
+        action: "key.revoked",
+        targetType: "api_key",
+        targetId: keyId,
+        details: { name: existing.name },
+      });
+
+      res.status(200).json({ key: revoked });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // GET /api/v1/portal/jobs -> Lịch sử các job phân tích (chỉ admin xem ?scope=all)
+  router.get("/jobs", async (req, res, next) => {
+    try {
+      const user = (req as AuthenticatedRequest).portalUser!;
+      const wantsAll = req.query.scope === "all" && user.role === "admin";
+      const status = typeof req.query.status === "string" && req.query.status ? req.query.status : undefined;
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
+
+      const jobs = await apiKeyStore.listPortalJobs({
+        ...(wantsAll ? {} : { ownerUserId: user.user_id }),
+        ...(status ? { status } : {}),
+        limit,
+      });
+
+      const enriched = jobs.map((job) => ({
+        ...job,
+        progress: job.status === "processing" ? (jobQueue.getProgress?.(job.job_id) ?? null) : null,
+      }));
+      res.status(200).json({ jobs: enriched });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // GET /api/v1/portal/jobs/:job_id -> Xem chi tiết job (kèm kiểm tra quyền sở hữu / admin / viewer)
+  router.get("/jobs/:job_id", async (req, res, next) => {
+    try {
+      const user = (req as AuthenticatedRequest).portalUser!;
+      const jobId = String(req.params.job_id ?? "");
+      const job = await jobStore.get(jobId);
+      if (!job) {
+        res.status(404).json({ error: { code: "JOB_NOT_FOUND", message: "Job not found" } });
+        return;
+      }
+
+      const owner = job.owner_user_id ?? (job.metadata?.owner_user_id as string | undefined) ?? null;
+      if (user.role !== "admin" && owner !== user.user_id) {
+        res.status(404).json({ error: { code: "JOB_NOT_FOUND", message: "Job not found" } });
+        return;
+      }
+
+      res.status(200).json({
+        job,
+        progress: job.status === "processing" ? (jobQueue.getProgress?.(job.job_id) ?? null) : null,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // GET /api/v1/portal/jobs/:job_id/logs/stream -> SSE live stream logs + replay lịch sử log theo job
+  router.get("/jobs/:job_id/logs/stream", async (req, res, next) => {
+    try {
+      const user = (req as AuthenticatedRequest).portalUser!;
+      const jobId = String(req.params.job_id ?? "");
+      const job = await jobStore.get(jobId);
+      if (!job) {
+        res.status(404).json({ error: { code: "JOB_NOT_FOUND", message: "Job not found" } });
+        return;
+      }
+
+      const owner = job.owner_user_id ?? (job.metadata?.owner_user_id as string | undefined) ?? null;
+      if (user.role !== "admin" && owner !== user.user_id) {
+        res.status(404).json({ error: { code: "JOB_NOT_FOUND", message: "Job not found" } });
+        return;
+      }
+
+      res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache, no-transform");
+      res.setHeader("Connection", "keep-alive");
+      res.setHeader("X-Accel-Buffering", "no");
+      res.flushHeaders?.();
+
+      const writeEvent = (eventName: string, data: unknown) => {
+        if (res.writableEnded) return;
+        res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+
+      const history = await getJobLogHistory(jobId);
+      let lastSentSeq = 0;
+      for (const entry of history) {
+        writeEvent("log", entry);
+        if (entry.seq > lastSentSeq) lastSentSeq = entry.seq;
+      }
+
+      // Nếu job đã hoàn tất hoặc thất bại thì phát sự kiện end và đóng kết nối ngay sau khi replay xong
+      if (job.status !== "processing") {
+        writeEvent("end", { status: job.status });
+        res.end();
+        return;
+      }
+
+      let closed = false;
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        clearInterval(heartbeat);
+        unsubscribe();
+        if (!res.writableEnded) {
+          res.end();
+        }
+      };
+
+      const unsubscribe = subscribeJobLogs(jobId, {
+        onLog: (entry) => {
+          if (entry.seq <= lastSentSeq) return;
+          lastSentSeq = entry.seq;
+          writeEvent("log", entry);
+        },
+        onEnd: (endEvt) => {
+          writeEvent("end", endEvt);
+          cleanup();
+        },
+      });
+
+      const heartbeat = setInterval(() => {
+        if (!res.writableEnded) {
+          res.write(": heartbeat\n\n");
+        }
+      }, 15_000);
+      heartbeat.unref?.();
+
+      req.on("close", cleanup);
+      res.on("close", cleanup);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // GET /api/v1/portal/admin/users -> Danh sách người dùng (chỉ Admin)
+  router.get("/admin/users", requirePortalRoles("admin"), async (_req, res, next) => {
+    try {
+      const [users, keys] = await Promise.all([apiKeyStore.listProfiles(), apiKeyStore.listKeys({})]);
+      const keyCounts = new Map<string, number>();
+      for (const k of keys) {
+        if (k.is_active && !k.revoked_at) {
+          keyCounts.set(k.owner_user_id, (keyCounts.get(k.owner_user_id) ?? 0) + 1);
+        }
+      }
+      res.status(200).json({
+        users: users.map((u) => ({
+          ...u,
+          active_keys_count: keyCounts.get(u.user_id) ?? 0,
+        })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // PATCH /api/v1/portal/admin/users/:user_id -> Đổi role hoặc khóa/mở tài khoản (chỉ Admin)
+  router.patch("/admin/users/:user_id", requirePortalRoles("admin"), async (req, res, next) => {
+    try {
+      const actor = (req as AuthenticatedRequest).portalUser!;
+      const targetUserId = String(req.params.user_id ?? "");
+      const parsed = updateUserSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: {
+            code: "INVALID_INPUT",
+            message: parsed.error.issues[0]?.message ?? "Invalid user update payload",
+          },
+        });
+        return;
+      }
+
+      if (targetUserId === actor.user_id && parsed.data.is_active === false) {
+        res.status(400).json({
+          error: { code: "INVALID_INPUT", message: "Cannot disable your own admin account" },
+        });
+        return;
+      }
+
+      const updated = await apiKeyStore.updateProfile(targetUserId, parsed.data);
+      if (!updated) {
+        res.status(404).json({ error: { code: "USER_NOT_FOUND", message: "User not found" } });
+        return;
+      }
+
+      await apiKeyStore.recordAuditLog({
+        actorUserId: actor.user_id,
+        actorEmail: actor.email,
+        action: "user.updated",
+        targetType: "user",
+        targetId: targetUserId,
+        details: parsed.data,
+      });
+
+      res.status(200).json({ user: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // GET /api/v1/portal/admin/audit-logs -> Nhật ký kiểm toán (chỉ Admin)
+  router.get(
+    "/admin/audit-logs",
+    requirePortalRoles("admin"),
+    async (req, res, next) => {
+      try {
+        const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+        const logs = await apiKeyStore.listAuditLogs(limit);
+        res.status(200).json({ logs });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  return router;
+}

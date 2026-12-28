@@ -1,3 +1,5 @@
+import { emitJobLog } from "./jobLogBus.js";
+
 const REDACTED_KEYS = new Set([
   "x-api-key",
   "api_key",
@@ -30,12 +32,18 @@ function formatLine(level: "INFO" | "WARN" | "ERROR", message: string, meta?: Re
 
 export const logger = {
   info(message: string, meta?: Record<string, unknown>): void {
-    console.log(formatLine("INFO", message, meta));
+    const safeMeta = sanitizeMeta(meta);
+    console.log(formatLine("INFO", message, safeMeta));
+    emitJobLog("INFO", message, safeMeta);
   },
   warn(message: string, meta?: Record<string, unknown>): void {
-    console.warn(formatLine("WARN", message, meta));
+    const safeMeta = sanitizeMeta(meta);
+    console.warn(formatLine("WARN", message, safeMeta));
+    emitJobLog("WARN", message, safeMeta);
   },
   error(message: string, meta?: Record<string, unknown>): void {
-    console.error(formatLine("ERROR", message, meta));
+    const safeMeta = sanitizeMeta(meta);
+    console.error(formatLine("ERROR", message, safeMeta));
+    emitJobLog("ERROR", message, safeMeta);
   },
 };

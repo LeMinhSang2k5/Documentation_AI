@@ -1,4 +1,5 @@
 import type { RequestHandler } from "express";
+import type { AuthenticatedRequest } from "./auth.js";
 
 export interface RateLimitOptions {
   /** Độ dài cửa sổ trượt tính bằng mili-giây (mặc định: env API_RATE_LIMIT_WINDOW_MS hoặc 60_000ms) */
@@ -55,7 +56,15 @@ export function createApiKeyRateLimiter(options: RateLimitOptions = {}): Request
   const scope = options.scope ?? "global";
 
   return (req, res, next) => {
-    const maxRequests = resolveMaxRequests(options);
+    const apiAuth = (req as AuthenticatedRequest).apiAuth;
+    const perKeyOverride =
+      scope === "analyze" &&
+      apiAuth?.source === "db" &&
+      apiAuth.rateLimitPerMin !== null &&
+      apiAuth.rateLimitPerMin >= 0
+        ? apiAuth.rateLimitPerMin
+        : undefined;
+    const maxRequests = perKeyOverride !== undefined ? perKeyOverride : resolveMaxRequests(options);
     const windowMs =
       options.windowMs !== undefined
         ? options.windowMs
@@ -66,7 +75,8 @@ export function createApiKeyRateLimiter(options: RateLimitOptions = {}): Request
       return;
     }
 
-    const key = `${scope}:${req.header("x-api-key") || req.ip || "anonymous"}`;
+    const identity = apiAuth?.keyId ?? req.header("x-api-key") ?? req.ip ?? "anonymous";
+    const key = `${scope}:${identity}`;
     const now = Date.now();
     const cutoff = now - windowMs;
 

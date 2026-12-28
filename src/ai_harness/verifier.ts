@@ -370,6 +370,7 @@ export async function generateDocumentWithSelfCheck(params: {
   const allToolCallsLog: ToolCallLogEntry[] = [];
   let initialMermaidValid = false;
   let initialVerification: VerificationResult | undefined;
+  let lastDoc: DocItem | null = null;
   let lastVerification: VerificationResult | null = null;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -461,6 +462,7 @@ export async function generateDocumentWithSelfCheck(params: {
       initialVerification = verification;
     }
 
+    lastDoc = candidateDoc;
     lastVerification = verification;
 
     if (verification.passed) {
@@ -498,16 +500,30 @@ export async function generateDocumentWithSelfCheck(params: {
     );
   }
 
+  const mermaidOnlyFailure =
+    !lastVerification.mermaidCheck.valid &&
+    lastVerification.invalidSourceNodeIds.length === 0 &&
+    lastVerification.hallucinatedSymbols.length === 0 &&
+    (lastVerification.promptLeakageFindings?.length ?? 0) === 0;
+
   return {
-    // Giữ chẩn đoán của lần kiểm tra cuối cho benchmark, không trả bản nháp lỗi.
-    document: {
-      doc_id: params.docId,
-      path: params.docPath,
-      title: "Tài liệu chưa xác minh",
-      markdown: "Không thể xác minh nội dung sau các lượt tự sửa.",
-      mermaid_diagram: null,
-      source_node_ids: [],
-    },
+    // Nếu văn bản/ID/prompt hoàn toàn sạch và chỉ lỗi cú pháp Mermaid ở lượt cuối,
+    // giữ lại văn bản đã kiểm chứng với mermaid_diagram = null để tránh hủy oan cả job.
+    // Ngược lại (còn bịa hàm/ID/leakage), không trả bản nháp lỗi ra ngoài.
+    document:
+      mermaidOnlyFailure && lastDoc
+        ? {
+            ...lastDoc,
+            mermaid_diagram: null,
+          }
+        : {
+            doc_id: params.docId,
+            path: params.docPath,
+            title: "Tài liệu chưa xác minh",
+            markdown: "Không thể xác minh nội dung sau các lượt tự sửa.",
+            mermaid_diagram: null,
+            source_node_ids: [],
+          },
     attemptsUsed: maxRetries + 1,
     initialMermaidValid,
     ...(initialVerification ? { initialVerification } : {}),

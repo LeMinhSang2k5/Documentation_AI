@@ -1895,88 +1895,140 @@ export class TreeSitterJobQueue implements JobQueue {
           const prevOverviewDoc = prevJob?.documents?.find(
             (d) => d.doc_id === "doc_overview" || d.path === "overview.md"
           );
-          if (
-            prevJob &&
-            prevJob.commit_sha &&
-            prevOverviewDoc &&
-            prevJob.commit_sha.toLowerCase() !== resolvedCommitSha.toLowerCase()
-          ) {
-            const prevCommitTs =
-              typeof prevJob.metadata?.commit_timestamp === "string"
-                ? prevJob.metadata.commit_timestamp
-                : undefined;
-            const isForwardHistory = await isCommitAncestor(
-              cloned.repoDir,
-              prevJob.commit_sha,
-              resolvedCommitSha,
-              {
-                branch: cloned.branch,
-                ...(prevCommitTs ? { ancestorTimestamp: prevCommitTs } : {}),
-              }
-            );
+          if (prevJob && prevJob.commit_sha && prevOverviewDoc) {
+            const isSameCommit =
+              prevJob.commit_sha.toLowerCase() === resolvedCommitSha.toLowerCase();
 
-            if (isForwardHistory) {
-              const diffSummary = computeIncrementalOverviewDiffSummary({
-                baseCommitSha: prevJob.commit_sha,
-                targetCommitSha: resolvedCommitSha,
-                previousCodeMap: prevJob.code_map,
-                currentFullCodeMap: fullCodeMap,
-                requestedChangedFiles: payload.changed_files,
-                skippedChangedFiles,
-              });
+            if (isSameCommit) {
+              // Delta trên cùng commit với job full-repo đã hoàn tất -> tái sử dụng thẳng overview.md toàn dự án (0 token LLM)
+              // để giữ nguyên kiến trúc toàn repo, tránh bị thu hẹp thành overview cục bộ chỉ gồm vài file delta.
               try {
-                const patchRes = await patchOverviewDocumentWithSelfCheck({
+                const reuseRes = await patchOverviewDocumentWithSelfCheck({
                   llm,
                   repoUrl: payload.repo_url,
                   branch: cloned.branch,
                   commitSha: resolvedCommitSha,
                   previousOverviewDoc: prevOverviewDoc,
-                  diffSummary,
+                  diffSummary: {
+                    baseCommitSha: prevJob.commit_sha,
+                    targetCommitSha: resolvedCommitSha,
+                    addedFiles: [],
+                    modifiedFiles: [],
+                    deletedFiles: [],
+                    skippedChangedFiles,
+                  },
                   changedModuleDocs: overviewInputDocs,
                   scopedCodeMap: codeMap,
                   fullRepoCodeMap: fullCodeMap,
                   projectInfo,
-                  maxRetries: 3,
+                  maxRetries: 0,
                 });
-                overviewDoc = patchRes.document;
+                overviewDoc = reuseRes.document;
                 overviewBaseCommit = prevJob.commit_sha;
-                overviewModuleEdgesCount = patchRes.moduleEdges.length;
-                totalAttemptsUsed += patchRes.attemptsUsed;
-                overviewMode = patchRes.reusedWithoutLlm
-                  ? "reused_previous_overview"
-                  : patchRes.usedFallback
-                    ? "static_fallback"
-                    : "llm_incremental_patch";
+                overviewModuleEdgesCount =
+                  typeof prevJob.metadata?.overview_module_edges_count === "number"
+                    ? prevJob.metadata.overview_module_edges_count
+                    : reuseRes.moduleEdges.length;
+                totalAttemptsUsed += reuseRes.attemptsUsed;
+                overviewMode = "reused_previous_overview";
 
-                logger.info("Incremental overview patch completed", {
-                  job_id: jobId,
-                  overview_mode: overviewMode,
-                  base_commit_sha: prevJob.commit_sha.slice(0, 12),
-                  target_commit_sha: resolvedCommitSha.slice(0, 12),
-                  added_files: diffSummary.addedFiles.length,
-                  modified_files: diffSummary.modifiedFiles.length,
-                  deleted_files: diffSummary.deletedFiles.length,
-                  reused_without_llm: patchRes.reusedWithoutLlm,
-                  attempts_used: patchRes.attemptsUsed,
-                });
-              } catch (patchErr) {
-                logger.warn(
-                  "Unexpected error during incremental overview patch; falling back to standalone overview generation",
+                logger.info(
+                  "Reused full-repo overview.md without LLM call because delta job matches latest done full-repo commit",
                   {
                     job_id: jobId,
-                    reason: patchErr instanceof Error ? patchErr.message : String(patchErr),
+                    overview_mode: overviewMode,
+                    base_commit_sha: prevJob.commit_sha.slice(0, 12),
+                    target_commit_sha: resolvedCommitSha.slice(0, 12),
+                    changed_files_count: payload.changed_files.length,
+                  }
+                );
+              } catch (reuseErr) {
+                logger.warn(
+                  "Unexpected error reusing same-commit overview.md; falling back to standalone overview generation",
+                  {
+                    job_id: jobId,
+                    reason: reuseErr instanceof Error ? reuseErr.message : String(reuseErr),
                   }
                 );
               }
             } else {
-              logger.info(
-                "Skipped incremental overview patch because previous done commit is not an ancestor of target commit (out-of-order or diverged history)",
+              const prevCommitTs =
+                typeof prevJob.metadata?.commit_timestamp === "string"
+                  ? prevJob.metadata.commit_timestamp
+                  : undefined;
+              const isForwardHistory = await isCommitAncestor(
+                cloned.repoDir,
+                prevJob.commit_sha,
+                resolvedCommitSha,
                 {
-                  job_id: jobId,
-                  previous_commit_sha: prevJob.commit_sha.slice(0, 12),
-                  target_commit_sha: resolvedCommitSha.slice(0, 12),
+                  branch: cloned.branch,
+                  ...(prevCommitTs ? { ancestorTimestamp: prevCommitTs } : {}),
                 }
               );
+
+              if (isForwardHistory) {
+                const diffSummary = computeIncrementalOverviewDiffSummary({
+                  baseCommitSha: prevJob.commit_sha,
+                  targetCommitSha: resolvedCommitSha,
+                  previousCodeMap: prevJob.code_map,
+                  currentFullCodeMap: fullCodeMap,
+                  requestedChangedFiles: payload.changed_files,
+                  skippedChangedFiles,
+                });
+                try {
+                  const patchRes = await patchOverviewDocumentWithSelfCheck({
+                    llm,
+                    repoUrl: payload.repo_url,
+                    branch: cloned.branch,
+                    commitSha: resolvedCommitSha,
+                    previousOverviewDoc: prevOverviewDoc,
+                    diffSummary,
+                    changedModuleDocs: overviewInputDocs,
+                    scopedCodeMap: codeMap,
+                    fullRepoCodeMap: fullCodeMap,
+                    projectInfo,
+                    maxRetries: 3,
+                  });
+                  overviewDoc = patchRes.document;
+                  overviewBaseCommit = prevJob.commit_sha;
+                  overviewModuleEdgesCount = patchRes.moduleEdges.length;
+                  totalAttemptsUsed += patchRes.attemptsUsed;
+                  overviewMode = patchRes.reusedWithoutLlm
+                    ? "reused_previous_overview"
+                    : patchRes.usedFallback
+                      ? "static_fallback"
+                      : "llm_incremental_patch";
+
+                  logger.info("Incremental overview patch completed", {
+                    job_id: jobId,
+                    overview_mode: overviewMode,
+                    base_commit_sha: prevJob.commit_sha.slice(0, 12),
+                    target_commit_sha: resolvedCommitSha.slice(0, 12),
+                    added_files: diffSummary.addedFiles.length,
+                    modified_files: diffSummary.modifiedFiles.length,
+                    deleted_files: diffSummary.deletedFiles.length,
+                    reused_without_llm: patchRes.reusedWithoutLlm,
+                    attempts_used: patchRes.attemptsUsed,
+                  });
+                } catch (patchErr) {
+                  logger.warn(
+                    "Unexpected error during incremental overview patch; falling back to standalone overview generation",
+                    {
+                      job_id: jobId,
+                      reason: patchErr instanceof Error ? patchErr.message : String(patchErr),
+                    }
+                  );
+                }
+              } else {
+                logger.info(
+                  "Skipped incremental overview patch because previous done commit is not an ancestor of target commit (out-of-order or diverged history)",
+                  {
+                    job_id: jobId,
+                    previous_commit_sha: prevJob.commit_sha.slice(0, 12),
+                    target_commit_sha: resolvedCommitSha.slice(0, 12),
+                  }
+                );
+              }
             }
           }
         }

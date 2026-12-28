@@ -503,4 +503,125 @@ describe("Đầu việc #5b: Incremental Overview Patch + git merge-base --is-an
     const latestOther = await jobStore.findLatestDoneJob(basePayload.repo_url, "node", "feature-x");
     expect(latestOther).toBeNull();
   });
+
+  it("chạy delta trên CÙNG commit với job full-repo đã xong -> tái sử dụng thẳng overview.md toàn dự án (0 token, không thu hẹp overview)", async () => {
+    const { client } = createInMemorySupabaseMock();
+    const jobStore = new SupabaseJobStore(client, fileStorage);
+    const queue = new TreeSitterJobQueue(jobStore, fileStorage, {
+      reposBaseDir: reposDir,
+      llmProvider: "mock",
+      allowMockFallback: true,
+      interDocDelayMs: 0,
+      docGranularity: "node",
+    });
+
+    const sameSha = "a".repeat(40);
+    const repoUrl = "https://github.com/example/same-commit-repo";
+
+    // Job nền full-repo đã hoàn tất tại commit `sameSha` với overview đầy đủ toàn dự án
+    const fullRepoOverview: DocItem = {
+      doc_id: "doc_overview",
+      title: "Kiến trúc toàn dự án SameCommitRepo (181 files)",
+      path: "overview.md",
+      specs: [
+        { key: "Tổng quan hệ thống", value: "Kiến trúc đầy đủ gồm Auth, Billing và Membership." },
+      ],
+      markdown: "## Tổng quan\nHệ thống đầy đủ gồm Auth, Billing và Membership.",
+      mermaid_diagram: 'flowchart LR\n  Auth["Auth"] --> Billing["Billing"]',
+      source_node_ids: ["fn_src_auth_login_user"],
+    };
+
+    await jobStore.create({
+      job_id: "doc_job_full_same_sha",
+      repo_url: repoUrl,
+      branch: "main",
+      commit_sha: sameSha,
+      changed_files: [],
+      status: "done",
+      result_path: null,
+      code_map: [
+        {
+          node_id: "fn_src_auth_login_user",
+          name: "loginUser",
+          file_path: "src/auth.ts",
+          start_line: 1,
+          end_line: 10,
+          calls: [],
+        },
+        {
+          node_id: "fn_src_billing_charge",
+          name: "charge",
+          file_path: "src/billing.ts",
+          start_line: 1,
+          end_line: 10,
+          calls: [],
+        },
+      ],
+      documents: [fullRepoOverview],
+      metadata: {
+        doc_granularity: "node",
+        resolved_branch: "main",
+        commit_timestamp: "2026-12-28T10:00:00.000Z",
+        overview_module_edges_count: 14,
+      },
+      error: null,
+    });
+
+    mockCloneGithubRepository.mockImplementationOnce(async (_url: string, dir: string) => {
+      await fs.mkdir(path.join(dir, "src"), { recursive: true });
+      await fs.writeFile(
+        path.join(dir, "src", "auth.ts"),
+        "export function loginUser(id: string) { return id; }\n"
+      );
+      await fs.writeFile(
+        path.join(dir, "src", "billing.ts"),
+        "export function charge(amount: number) { return amount * 2; }\n"
+      );
+      return {
+        repoDir: dir,
+        branch: "main",
+        commitSha: sameSha,
+        commitTimestamp: "2026-12-28T10:00:00.000Z",
+      };
+    });
+
+    const deltaJobId = "doc_job_delta_same_sha";
+    const deltaPayload: AnalyzeRequest = {
+      repo_url: repoUrl,
+      branch: "main",
+      commit_sha: sameSha,
+      changed_files: ["src/billing.ts"],
+      granularity: "node",
+    };
+    await jobStore.create({
+      job_id: deltaJobId,
+      repo_url: repoUrl,
+      branch: "main",
+      commit_sha: sameSha,
+      changed_files: deltaPayload.changed_files,
+      status: "processing",
+      result_path: null,
+      code_map: null,
+      documents: null,
+      metadata: { doc_granularity: "node" },
+      error: null,
+    });
+
+    queue.enqueue(deltaJobId, deltaPayload);
+    const done = await waitForTerminal(jobStore, deltaJobId);
+
+    expect(done.status).toBe("done");
+    expect(done.metadata.overview_mode).toBe("reused_previous_overview");
+    expect(done.metadata.overview_base_commit).toBe(sameSha);
+    expect(done.metadata.overview_module_edges_count).toBe(14);
+    // Không cần gọi isCommitAncestor vì cùng 1 commit SHA
+    expect(mockIsCommitAncestor).not.toHaveBeenCalled();
+
+    const overviewDoc = (done.documents ?? []).find((d) => d.doc_id === "doc_overview");
+    expect(overviewDoc?.title).toBe("Kiến trúc toàn dự án SameCommitRepo (181 files)");
+    expect(overviewDoc?.markdown).toContain("Auth, Billing và Membership");
+    // source_node_ids phải được khóa trong scopedCodeMap (chỉ chứa node của src/billing.ts) để pass validateFinalJobOutput
+    const codeMapIds = new Set((done.code_map ?? []).map((n) => n.node_id));
+    expect(overviewDoc?.source_node_ids.every((id) => codeMapIds.has(id))).toBe(true);
+  });
 });

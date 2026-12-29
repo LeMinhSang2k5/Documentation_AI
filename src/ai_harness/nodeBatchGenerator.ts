@@ -5,6 +5,17 @@ import { computeCallGraphPageRank, sortNodesBottomUp } from "../parser/graphMetr
 import { groupFilesByBusinessFeature } from "../parser/featureGrouper.js";
 import type { CodeMapNode, DocItem, ParsedFile } from "../types/index.js";
 import { logger } from "../utils/logger.js";
+import {
+  buildBookendChecklistSection,
+  DEFAULT_MAX_AUTO_SPLIT_DEPTH,
+  detectBatchOverflowOrTruncation,
+  estimateNodeTokenCost,
+  isReasoningOrThinkingModel,
+  orderNodesForUCurve,
+  packNodesByTripleCapBudget,
+  resolveNodeBatchBudgetConfig,
+  type NodeBatchBudgetConfig,
+} from "./batchBudget.js";
 import type { LLMClient } from "./llmClient.js";
 import {
   detectOutputPromptLeakage,
@@ -50,12 +61,24 @@ export interface PlannedNodeBatch {
   avgPageRank: number;
   /** Ánh xạ node_id -> featureKey gốc (giữ nguyên phân nhóm khi gộp các lô nhỏ xuyên Feature) */
   nodeFeatureKeys?: Record<string, string>;
+  /** Ước lượng input token của lô theo Triple-Cap Token Budget (Bước 4) */
+  estimatedInputTokens?: number;
+  /** Ước lượng output token dự kiến của lô theo Triple-Cap Token Budget (Bước 4) */
+  estimatedOutputTokens?: number;
+  /** Số lượng node bắt buộc vẽ sơ đồ Mermaid trong lô */
+  requiredMermaidCount?: number;
 }
 
 export interface PlanNodeBatchesOptions {
   coreBatchSize?: number;
   shortBatchSize?: number;
   maxNodeBatches?: number;
+  /** Cấu hình ngân sách 4 khóa (input/output/mermaid/nodes) cho Triple-Cap Token Budget (Bước 4) */
+  batchBudget?: Partial<NodeBatchBudgetConfig>;
+  /** Bản đồ mã nguồn thực tế theo `node_id` để ước lượng chính xác input token (tùy chọn) */
+  nodeSourceTextById?: ReadonlyMap<string, string>;
+  /** Bật hệ số 1.5x output token cho model có Thinking/Reasoning */
+  isThinkingModel?: boolean;
 }
 
 export interface NodeDocCheckRecord {
@@ -101,6 +124,10 @@ export interface NodeBatchGenerationParams {
   initialSummaryCache?: Map<string, string>;
   /** Callback báo tiến độ theo thời gian thực ngay sau khi lập kế hoạch và sau mỗi lô hoàn thành */
   onProgress?: (update: NodeBatchProgressUpdate) => void;
+  /** Ghi đè ngân sách 4 khóa (Triple-Cap Token Budget) cho phiên sinh tài liệu này */
+  batchBudget?: Partial<NodeBatchBudgetConfig>;
+  /** Độ sâu chẻ đôi tối đa khi Auto-Split gặp lỗi tràn ngữ cảnh/cụt JSON (mặc định: 3) */
+  maxAutoSplitDepth?: number;
   systemPrompt?: string;
 }
 
@@ -119,6 +146,8 @@ export interface NodeBatchGenerationResult {
   droppedMermaidCount: number;
   /** Số node bị cắt bỏ do vượt giới hạn maxNodeBatches */
   truncatedNodesCount: number;
+  /** Số lần Auto-Split đã chẻ đôi lô do gặp tràn ngữ cảnh / cụt JSON / finish_reason=length */
+  autoSplitCount: number;
   checks: NodeDocCheckRecord[];
 }
 
@@ -282,9 +311,16 @@ export function planTopologicalNodeBatches(
 ): PlannedNodeBatch[] {
   if (codeMap.length === 0) return [];
 
-  const coreBatchSize = Math.max(1, options.coreBatchSize ?? 6);
-  const shortBatchSize = Math.max(1, options.shortBatchSize ?? 15);
+  const resolvedBudget = resolveNodeBatchBudgetConfig({
+    ...options.batchBudget,
+    ...(options.coreBatchSize !== undefined ? { maxCoreNodes: Math.max(1, options.coreBatchSize) } : {}),
+    ...(options.shortBatchSize !== undefined ? { maxShortNodes: Math.max(1, options.shortBatchSize) } : {}),
+    ...(options.isThinkingModel !== undefined ? { isThinkingModel: options.isThinkingModel } : {}),
+  });
+  const coreBatchSize = resolvedBudget.maxCoreNodes;
+  const shortBatchSize = resolvedBudget.maxShortNodes;
   const maxNodeBatches = options.maxNodeBatches;
+  const nodeSourceTextById = options.nodeSourceTextById;
 
   const complexityMap = buildNodeComplexityMap(parsedFiles);
   const pageRankMap = computeCallGraphPageRank(fullRepoCodeMap);
@@ -294,6 +330,17 @@ export function planTopologicalNodeBatches(
     bottomUpOrder.orderedNodeIds.map((id, idx) => [id, idx])
   );
   const totalNodes = Math.max(1, fullRepoCodeMap.length);
+
+  const estimateNodeForTier = (node: CodeMapNode, tier: NodeBatchTier) => {
+    const cc = getNodeComplexity(node, complexityMap);
+    const requireMermaid = tier === "core" && shouldRequireMermaidDiagram(node, cc);
+    return estimateNodeTokenCost(node, {
+      sourceText: nodeSourceTextById?.get(node.node_id),
+      tier,
+      requireMermaid,
+      isThinkingModel: resolvedBudget.isThinkingModel,
+    });
+  };
 
   // Tái sử dụng bộ gom Feature theo nghiệp vụ để các hàm liên quan nằm chung lô
   const fallbackFolderKey = (filePath: string): string => {
@@ -378,15 +425,27 @@ export function planTopologicalNodeBatches(
     coreNodes.sort(byBottomUpAndLocation);
     shortNodes.sort(byBottomUpAndLocation);
 
-    const pushChunks = (nodes: CodeMapNode[], tier: NodeBatchTier, size: number) => {
-      for (let offset = 0; offset < nodes.length; offset += size) {
-        const slice = nodes.slice(offset, offset + size);
+    const pushChunks = (nodes: CodeMapNode[], tier: NodeBatchTier, maxNodes: number) => {
+      const packed = packNodesByTripleCapBudget(
+        nodes,
+        (node) => estimateNodeForTier(node, tier),
+        {
+          maxInputTokens: resolvedBudget.maxInputTokens,
+          maxOutputTokens: resolvedBudget.maxOutputTokens,
+          maxMermaids: resolvedBudget.maxMermaids,
+          maxNodes,
+        }
+      );
+      for (const slice of packed) {
         rawBatches.push({
           batchId: `batch_${seq++}`,
           featureKey,
           tier,
-          nodes: slice,
-          avgPageRank: computeAvgPageRank(slice),
+          nodes: slice.nodes,
+          avgPageRank: computeAvgPageRank(slice.nodes),
+          estimatedInputTokens: slice.estimatedInputTokens,
+          estimatedOutputTokens: slice.estimatedOutputTokens,
+          requiredMermaidCount: slice.requiredMermaidCount,
         });
       }
     };
@@ -402,20 +461,32 @@ export function planTopologicalNodeBatches(
 
   if (pooledShortNodes.length > 0) {
     pooledShortNodes.sort(byBottomUpAndLocation);
-    for (let offset = 0; offset < pooledShortNodes.length; offset += shortBatchSize) {
-      const slice = pooledShortNodes.slice(offset, offset + shortBatchSize);
+    const packedShorts = packNodesByTripleCapBudget(
+      pooledShortNodes,
+      (node) => estimateNodeForTier(node, "short"),
+      {
+        maxInputTokens: resolvedBudget.maxInputTokens,
+        maxOutputTokens: resolvedBudget.maxOutputTokens,
+        maxMermaids: resolvedBudget.maxMermaids,
+        maxNodes: shortBatchSize,
+      }
+    );
+    for (const slice of packedShorts) {
       rawBatches.push({
         batchId: `batch_${seq++}`,
-        featureKey: buildMergedFeatureLabel(slice, "Short Utilities"),
+        featureKey: buildMergedFeatureLabel(slice.nodes, "Short Utilities"),
         tier: "short",
-        nodes: slice,
-        avgPageRank: computeAvgPageRank(slice),
-        nodeFeatureKeys: buildNodeFeatureKeysMap(slice),
+        nodes: slice.nodes,
+        avgPageRank: computeAvgPageRank(slice.nodes),
+        nodeFeatureKeys: buildNodeFeatureKeysMap(slice.nodes),
+        estimatedInputTokens: slice.estimatedInputTokens,
+        estimatedOutputTokens: slice.estimatedOutputTokens,
+        requiredMermaidCount: slice.requiredMermaidCount,
       });
     }
   }
 
-  // Trên repo cỡ vừa/lớn (> 20 lô): gộp các lô `core` siêu nhỏ (1-2 hàm) KHÔNG gọi lẫn nhau để giảm số lượt gọi LLM
+  // Trên repo cỡ vừa/lớn (> 20 lô): gộp các lô `core` siêu nhỏ (1-2 hàm) KHÔNG gọi lẫn nhau và vẫn nằm trong ngân sách 4 khóa
   let packedBatches = rawBatches;
   if (rawBatches.length > 20 && coreBatchSize >= 3) {
     const keptBatches: PlannedNodeBatch[] = [];
@@ -439,30 +510,55 @@ export function planTopologicalNodeBatches(
         );
       };
 
-      const bins: CodeMapNode[][] = [];
+      const bins: Array<{
+        nodes: CodeMapNode[];
+        inputTokens: number;
+        outputTokens: number;
+        mermaids: number;
+      }> = [];
       for (const tiny of tinyCoreBatches) {
+        const tinyIn = tiny.estimatedInputTokens ?? 0;
+        const tinyOut = tiny.estimatedOutputTokens ?? 0;
+        const tinyMermaids = tiny.requiredMermaidCount ?? 0;
         let placed = false;
         for (const bin of bins) {
-          if (bin.length + tiny.nodes.length <= coreBatchSize && !hasDirectEdge(bin, tiny.nodes)) {
-            bin.push(...tiny.nodes);
+          if (
+            bin.nodes.length + tiny.nodes.length <= coreBatchSize &&
+            bin.inputTokens + tinyIn <= resolvedBudget.maxInputTokens &&
+            bin.outputTokens + tinyOut <= resolvedBudget.maxOutputTokens &&
+            bin.mermaids + tinyMermaids <= resolvedBudget.maxMermaids &&
+            !hasDirectEdge(bin.nodes, tiny.nodes)
+          ) {
+            bin.nodes.push(...tiny.nodes);
+            bin.inputTokens += tinyIn;
+            bin.outputTokens += tinyOut;
+            bin.mermaids += tinyMermaids;
             placed = true;
             break;
           }
         }
         if (!placed) {
-          bins.push([...tiny.nodes]);
+          bins.push({
+            nodes: [...tiny.nodes],
+            inputTokens: tinyIn,
+            outputTokens: tinyOut,
+            mermaids: tinyMermaids,
+          });
         }
       }
 
       for (const bin of bins) {
-        bin.sort(byBottomUpAndLocation);
+        bin.nodes.sort(byBottomUpAndLocation);
         keptBatches.push({
           batchId: `batch_${seq++}`,
-          featureKey: buildMergedFeatureLabel(bin, "Core Modules"),
+          featureKey: buildMergedFeatureLabel(bin.nodes, "Core Modules"),
           tier: "core",
-          nodes: bin,
-          avgPageRank: computeAvgPageRank(bin),
-          nodeFeatureKeys: buildNodeFeatureKeysMap(bin),
+          nodes: bin.nodes,
+          avgPageRank: computeAvgPageRank(bin.nodes),
+          nodeFeatureKeys: buildNodeFeatureKeysMap(bin.nodes),
+          estimatedInputTokens: bin.inputTokens,
+          estimatedOutputTokens: bin.outputTokens,
+          requiredMermaidCount: bin.mermaids,
         });
       }
       packedBatches = keptBatches;
@@ -870,15 +966,63 @@ export function buildFeatureRollupDocs(
 }
 
 /**
+ * Đọc sẵn thân mã nguồn từng hàm từ đĩa (mỗi file chỉ đọc 1 lần) để `planTopologicalNodeBatches`
+ * ước lượng chính xác chi phí input token thực tế của mỗi node trước khi chia lô.
+ */
+async function loadNodeSourceTextsForBudget(
+  codeMap: CodeMapNode[],
+  repoDir: string
+): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  if (codeMap.length === 0) return result;
+
+  const resolvedRoot = path.resolve(repoDir);
+  const nodesByFile = new Map<string, CodeMapNode[]>();
+  for (const node of codeMap) {
+    const list = nodesByFile.get(node.file_path) ?? [];
+    list.push(node);
+    nodesByFile.set(node.file_path, list);
+  }
+
+  for (const [filePath, fileNodes] of nodesByFile.entries()) {
+    const absPath = path.resolve(resolvedRoot, filePath);
+    const rel = path.relative(resolvedRoot, absPath).replace(/\\/g, "/");
+    if (rel === ".." || rel.startsWith("../") || path.isAbsolute(rel)) {
+      continue;
+    }
+    try {
+      const raw = await fs.readFile(absPath, "utf-8");
+      const lines = raw.split(/\r?\n/);
+      for (const node of fileNodes) {
+        const startIdx = Math.max(0, node.start_line - 1);
+        const endIdx = Math.min(lines.length, node.end_line);
+        if (startIdx < endIdx) {
+          result.set(node.node_id, lines.slice(startIdx, endIdx).join("\n"));
+        }
+      }
+    } catch {
+      // File không tồn tại hoặc không đọc được -> bỏ qua, estimateNodeTokenCost tự fallback theo số dòng
+    }
+  }
+
+  return result;
+}
+
+/**
  * Điều phối toàn bộ quy trình sinh tài liệu 1-1 theo từng `node_id` (`DOC_GRANULARITY=node`):
- * 1. Lập kế hoạch lô theo Feature + Core/Short + thứ tự Tô-pô Bottom-Up.
- * 2. Nạp sẵn thân mã nguồn bằng `doc_nhieu_ma_nguon_ham` + Graph-Lookup bằng `xem_ham_lien_quan`.
+ * 1. Lập kế hoạch lô theo Feature + Core/Short + Ngân sách 3 chiều (Triple-Cap Token Budget) + thứ tự Tô-pô Bottom-Up.
+ * 2. Nạp sẵn thân mã nguồn bằng `doc_nhieu_ma_nguon_ham` + Graph-Lookup bằng `xem_ham_lien_quan` + sắp xếp U-Curve & Bookend Checklist.
  * 3. Ép khuôn JSON mảng `items[]` trong 1 lượt (kèm Hybrid Tool Calling nếu AI cần tra sâu).
- * 4. Unpacking + Kiểm định từng hàm (`verifyDocument` + `kiem_tra_cu_phap_so_do_chuan`) + Partial Retry đúng ID lỗi/thiếu.
+ * 4. Unpacking + Kiểm định từng hàm (`verifyDocument` + `kiem_tra_cu_phap_so_do_chuan`) + Auto-Split khi tràn ngữ cảnh/cụt JSON + Partial Retry đúng ID lỗi/thiếu.
  */
 export async function generateNodeDocsInBatches(
   params: NodeBatchGenerationParams
 ): Promise<NodeBatchGenerationResult> {
+  const providerInfo = params.llm.getProviderInfo();
+  const isThinkingModel =
+    params.batchBudget?.isThinkingModel ?? isReasoningOrThinkingModel(providerInfo.model);
+  const nodeSourceTextById = await loadNodeSourceTextsForBudget(params.codeMap, params.repoDir);
+
   const batches = planTopologicalNodeBatches(
     params.codeMap,
     params.fullRepoCodeMap,
@@ -887,6 +1031,9 @@ export async function generateNodeDocsInBatches(
       coreBatchSize: params.coreBatchSize,
       shortBatchSize: params.shortBatchSize,
       maxNodeBatches: params.maxNodeBatches,
+      batchBudget: params.batchBudget,
+      nodeSourceTextById,
+      isThinkingModel,
     }
   );
 
@@ -894,11 +1041,15 @@ export async function generateNodeDocsInBatches(
   const shortSystemPrompt = params.systemPrompt ?? (await loadDefaultShortNodeBatchPrompt());
   const complexityMap = buildNodeComplexityMap(params.parsedFiles);
   const maxRetries = params.maxRetries ?? 2;
+  const maxAutoSplitDepth = Math.max(
+    0,
+    Math.min(5, Math.floor(params.maxAutoSplitDepth ?? DEFAULT_MAX_AUTO_SPLIT_DEPTH))
+  );
   // Mặc định tắt Tool Calling ở chế độ node để đi thẳng 1 request kèm JSON Schema (cắt lỗi gọi Gemini 2 lần tốn 30-38% token)
   const enableTools = params.enableTools ?? false;
   // Hạ ngưỡng Fail-Fast quota 429 xuống 20% để không báo "done" giả khi tỷ lệ lớn tài liệu bị rơi fallback tĩnh
   const maxQuotaFallbackRatio = params.maxQuotaFallbackRatio ?? 0.2;
-  const isRealLlm = params.llm.getProviderInfo().provider !== "mock";
+  const isRealLlm = providerInfo.provider !== "mock";
   const interBatchDelayMs = params.interBatchDelayMs ?? 0;
 
   const summaryCache = new Map<string, string>(params.initialSummaryCache ?? []);
@@ -943,13 +1094,10 @@ export async function generateNodeDocsInBatches(
   let fallbackDocsCount = 0;
   let droppedMermaidCount = 0;
   let quotaFallbackNodesCount = 0;
+  let autoSplitCount = 0;
   let receivedBatchResponse = false;
 
-  const runSingleBatch = async (
-    batch: PlannedNodeBatch,
-    stepNum: number,
-    waveNum: number
-  ): Promise<{
+  interface SingleBatchOutput {
     entries: Array<{ featureKey: string; doc: DocItem; summary: string }>;
     batchChecks: NodeDocCheckRecord[];
     batchSummaries: Array<[string, string]>;
@@ -959,8 +1107,16 @@ export async function generateNodeDocsInBatches(
     fallbacks: number;
     droppedMermaids: number;
     quotaFallbacks: number;
+    autoSplits: number;
     hitQuotaError: boolean;
-  }> => {
+  }
+
+  const runSingleBatch = async (
+    batch: PlannedNodeBatch,
+    stepNum: number,
+    waveNum: number,
+    splitDepth: number = 0
+  ): Promise<SingleBatchOutput> => {
     const batchEntries: Array<{ featureKey: string; doc: DocItem; summary: string }> = [];
     const batchChecks: NodeDocCheckRecord[] = [];
     const batchSummaries: Array<[string, string]> = [];
@@ -971,10 +1127,19 @@ export async function generateNodeDocsInBatches(
     let batchDroppedMermaids = 0;
     let batchQuotaFallbacks = 0;
 
-    // Bước 1: Dùng sẵn tool `doc_nhieu_ma_nguon_ham` đọc thân mã nguồn thực tế của các hàm trong lô (cho lượt đầu)
-    const batchIds = batch.nodes.map((n) => n.node_id);
+    // Xếp các hàm trong lô theo đường cong U-Curve (hàm phức tạp/có Mermaid ở 2 đầu prompt) để chống Lost-in-the-Middle
+    const computeAttentionWeight = (node: CodeMapNode): number => {
+      const cc = getNodeComplexity(node, complexityMap);
+      const reqMermaid = batch.tier === "core" && shouldRequireMermaidDiagram(node, cc);
+      const lineSpan = Math.max(1, node.end_line - node.start_line + 1);
+      return (reqMermaid ? 1000 : 0) + cc * 20 + node.calls.length * 10 + lineSpan;
+    };
+
+    const initialOrderedNodes = orderNodesForUCurve(batch.nodes, computeAttentionWeight);
+
+    // Bước 1: Dùng sẵn tool `doc_nhieu_ma_nguon_ham` đọc thân mã nguồn thực tế của các hàm trong lô (theo thứ tự U-Curve)
     const initialSourceRead = await doc_nhieu_ma_nguon_ham(
-      batchIds,
+      initialOrderedNodes.map((n) => n.node_id),
       params.fullRepoCodeMap,
       params.repoDir
     );
@@ -994,9 +1159,17 @@ export async function generateNodeDocsInBatches(
       feature: batch.featureKey,
       tier: batch.tier,
       nodes_count: batch.nodes.length,
+      ...(splitDepth > 0 ? { split_depth: splitDepth } : {}),
+      ...(batch.estimatedInputTokens !== undefined
+        ? {
+            est_input_tokens: batch.estimatedInputTokens,
+            est_output_tokens: batch.estimatedOutputTokens,
+            req_mermaids: batch.requiredMermaidCount,
+          }
+        : {}),
     });
 
-    // Trạng thái theo dõi từng node trong lô để hỗ trợ Partial Retry (không sinh lại hàm đã PASS)
+    // Trạng thái theo dõi từng node trong lô để hỗ trợ Partial Retry & Auto-Split (không sinh lại hàm đã PASS)
     let pendingNodes: CodeMapNode[] = [...batch.nodes];
     let retryFeedback = "";
     let batchHitQuotaError = false;
@@ -1018,14 +1191,107 @@ export async function generateNodeDocsInBatches(
       }
     >();
 
+    // Helper Auto-Split: chẻ đôi các `pendingNodes` còn lại khi gặp tràn ngữ cảnh / cụt JSON / finish_reason=length
+    const splitAndRunRemaining = async (
+      nodesToSplit: CodeMapNode[],
+      reason: string
+    ): Promise<SingleBatchOutput> => {
+      const mid = Math.ceil(nodesToSplit.length / 2);
+      const leftNodes = nodesToSplit.slice(0, mid);
+      const rightNodes = nodesToSplit.slice(mid);
+
+      logger.warn("Auto-Splitting node batch due to context overflow or truncated output", {
+        batch_id: batch.batchId,
+        feature: batch.featureKey,
+        split_depth: splitDepth + 1,
+        pending_nodes: nodesToSplit.length,
+        left_count: leftNodes.length,
+        right_count: rightNodes.length,
+        reason,
+      });
+
+      const makeChildBatch = (childNodes: CodeMapNode[], suffix: string): PlannedNodeBatch => ({
+        batchId: `${batch.batchId}_s${splitDepth + 1}${suffix}`,
+        featureKey: batch.featureKey,
+        tier: batch.tier,
+        nodes: childNodes,
+        avgPageRank: batch.avgPageRank,
+        ...(batch.nodeFeatureKeys ? { nodeFeatureKeys: batch.nodeFeatureKeys } : {}),
+      });
+
+      const paceSubBatch = async (): Promise<void> => {
+        if (activeRpmPacer) {
+          await activeRpmPacer.acquire();
+        } else if (isRealLlm && interBatchDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, interBatchDelayMs));
+        }
+      };
+
+      await paceSubBatch();
+      const leftRes = await runSingleBatch(
+        makeChildBatch(leftNodes, "a"),
+        stepNum,
+        waveNum,
+        splitDepth + 1
+      );
+
+      await paceSubBatch();
+      const rightRes = await runSingleBatch(
+        makeChildBatch(rightNodes, "b"),
+        stepNum,
+        waveNum,
+        splitDepth + 1
+      );
+
+      // Gộp toàn bộ entries (node đã pass từ trước + 2 nửa con) theo ĐÚNG thứ tự `batch.nodes` gốc
+      const entryByNodeId = new Map<string, { featureKey: string; doc: DocItem; summary: string }>();
+      for (const [nodeId, okEntry] of acceptedInBatch.entries()) {
+        const nodeFeatureKey = batch.nodeFeatureKeys?.[nodeId] ?? batch.featureKey;
+        entryByNodeId.set(nodeId, {
+          featureKey: nodeFeatureKey,
+          doc: okEntry.doc,
+          summary: okEntry.summary,
+        });
+      }
+      for (const entry of [...leftRes.entries, ...rightRes.entries]) {
+        const nid = entry.doc.source_node_ids[0];
+        if (nid) entryByNodeId.set(nid, entry);
+      }
+
+      const orderedEntries: Array<{ featureKey: string; doc: DocItem; summary: string }> = [];
+      for (const node of batch.nodes) {
+        const found = entryByNodeId.get(node.node_id);
+        if (found) orderedEntries.push(found);
+      }
+
+      return {
+        entries: orderedEntries,
+        batchChecks: [...batchChecks, ...leftRes.batchChecks, ...rightRes.batchChecks],
+        batchSummaries: [...batchSummaries, ...leftRes.batchSummaries, ...rightRes.batchSummaries],
+        tokens: batchTokens + leftRes.tokens + rightRes.tokens,
+        toolCalls: batchToolCalls + leftRes.toolCalls + rightRes.toolCalls,
+        attempts: batchAttempts + leftRes.attempts + rightRes.attempts,
+        fallbacks: batchFallbacks + leftRes.fallbacks + rightRes.fallbacks,
+        droppedMermaids: batchDroppedMermaids + leftRes.droppedMermaids + rightRes.droppedMermaids,
+        quotaFallbacks: batchQuotaFallbacks + leftRes.quotaFallbacks + rightRes.quotaFallbacks,
+        autoSplits: 1 + leftRes.autoSplits + rightRes.autoSplits,
+        hitQuotaError: batchHitQuotaError || leftRes.hitQuotaError || rightRes.hitQuotaError,
+      };
+    };
+
     for (let attempt = 0; attempt <= maxRetries && pendingNodes.length > 0; attempt++) {
       batchAttempts += 1;
+
+      const orderedPendingNodes =
+        attempt === 0 && pendingNodes.length === batch.nodes.length
+          ? initialOrderedNodes
+          : orderNodesForUCurve(pendingNodes, computeAttentionWeight);
 
       // Tối ưu Partial Retry: ở các lần thử lại (attempt > 0) chỉ gửi mã nguồn & Graph-Lookup của đúng pendingNodes còn lỗi
       const isNarrowedRetry = attempt > 0 && pendingNodes.length < batch.nodes.length;
       const attemptSourceRead = isNarrowedRetry
         ? await doc_nhieu_ma_nguon_ham(
-            pendingNodes.map((n) => n.node_id),
+            orderedPendingNodes.map((n) => n.node_id),
             params.fullRepoCodeMap,
             params.repoDir
           )
@@ -1044,7 +1310,7 @@ export async function generateNodeDocsInBatches(
           ? 'Lô hàm nghiệp vụ LÕI: viết specs là mảng 4 cặp { "key", "value" } chi tiết, markdown rõ luồng. Tuân thủ TUYỆT ĐỐI cờ `require_mermaid` của từng node trong danh sách: `require_mermaid: true` BẮT BUỘC vẽ sơ đồ Mermaid thuần túy hợp lệ; `require_mermaid: false` BẮT BUỘC để `mermaid_diagram: null`.'
           : 'Lô hàm NGẮN / TIỆN ÍCH: viết specs là mảng 2 cặp { "key", "value" } gọn, markdown súc tích 2–4 dòng và bắt buộc để mermaid_diagram = null cho toàn bộ node.';
 
-      const pendingNodesPayload = pendingNodes.map((node) => {
+      const pendingNodesPayload = orderedPendingNodes.map((node) => {
         const complexity = getNodeComplexity(node, complexityMap);
         return {
           ...node,
@@ -1052,6 +1318,14 @@ export async function generateNodeDocsInBatches(
           require_mermaid: batch.tier === "core" && shouldRequireMermaidDiagram(node, complexity),
         };
       });
+
+      const bookendChecklist = buildBookendChecklistSection(
+        pendingNodesPayload.map((n) => ({
+          node_id: n.node_id,
+          name: n.name,
+          require_mermaid: n.require_mermaid,
+        }))
+      );
 
       const userPrompt = [
         `Hãy sinh tài liệu kỹ thuật chi tiết ánh xạ 1-1 cho ĐÚNG ${pendingNodes.length} node_id thuộc nhóm "${batch.featureKey}".`,
@@ -1073,12 +1347,15 @@ export async function generateNodeDocsInBatches(
               "Chỉ cần trả mảng items[] cho ĐÚNG các node_id liệt kê ở trên và sửa triệt để lỗi.",
             ]
           : []),
+        "",
+        bookendChecklist,
       ].join("\n");
 
       const effectiveSystemPrompt =
         batch.tier === "short" ? shortSystemPrompt : coreSystemPrompt;
 
       let rawText = "";
+      let responseFinishReason: string | undefined;
       try {
         const res = await params.llm.generate({
           systemPrompt: effectiveSystemPrompt,
@@ -1103,6 +1380,7 @@ export async function generateNodeDocsInBatches(
         });
 
         rawText = res.rawText;
+        responseFinishReason = res.finishReason;
         receivedBatchResponse = true;
         batchTokens += res.usage.totalTokens;
         batchToolCalls += res.toolCallsCount ?? 0;
@@ -1118,6 +1396,16 @@ export async function generateNodeDocsInBatches(
             reason,
           });
           throw err instanceof Error ? err : new Error(reason);
+        }
+
+        // Auto-Split ngay lập tức nếu lỗi tràn context (HTTP 413 / context_length_exceeded / prompt too long)
+        const overflowSignal = detectBatchOverflowOrTruncation({ errorMessage: reason });
+        if (
+          overflowSignal.shouldSplit &&
+          pendingNodes.length >= 2 &&
+          splitDepth < maxAutoSplitDepth
+        ) {
+          return splitAndRunRemaining(pendingNodes, overflowSignal.reason);
         }
 
         if (isLlmQuotaOrRateLimitError(reason)) {
@@ -1146,6 +1434,16 @@ export async function generateNodeDocsInBatches(
           !Array.isArray((parsedJson as Record<string, unknown>).items) ||
           (parsedJson as { items: unknown[] }).items.length === 0
         ) {
+          const finishOverflow = detectBatchOverflowOrTruncation({
+            finishReason: responseFinishReason,
+          });
+          if (
+            finishOverflow.shouldSplit &&
+            pendingNodes.length >= 2 &&
+            splitDepth < maxAutoSplitDepth
+          ) {
+            return splitAndRunRemaining(pendingNodes, finishOverflow.reason);
+          }
           const reason = "Phản hồi JSON thiếu mảng items[] hợp lệ hoặc mảng rỗng";
           logger.warn("Per-node batch JSON schema validation failed", {
             batch_id: batch.batchId,
@@ -1158,6 +1456,18 @@ export async function generateNodeDocsInBatches(
         rawItemsArray = (parsedJson as { items: unknown[] }).items;
       } catch (parseErr) {
         const reason = parseErr instanceof Error ? parseErr.message : String(parseErr);
+        const truncationSignal = detectBatchOverflowOrTruncation({
+          finishReason: responseFinishReason,
+          rawText,
+          parseErrorMessage: reason,
+        });
+        if (
+          truncationSignal.shouldSplit &&
+          pendingNodes.length >= 2 &&
+          splitDepth < maxAutoSplitDepth
+        ) {
+          return splitAndRunRemaining(pendingNodes, truncationSignal.reason);
+        }
         logger.warn("Per-node batch JSON parse failed", {
           batch_id: batch.batchId,
           attempt: attempt + 1,
@@ -1340,6 +1650,17 @@ export async function generateNodeDocsInBatches(
 
       pendingNodes = nextPending;
       retryFeedback = feedbackLines.join("\n");
+
+      // Nếu phản hồi vừa rồi bị dừng do chạm trần output (`finish_reason = length / MAX_TOKENS`)
+      // và vẫn còn >= 2 hàm chưa xong -> chẻ đôi ngay phần còn lại thay vì nhồi retry chung 1 lô
+      if (pendingNodes.length >= 2 && splitDepth < maxAutoSplitDepth) {
+        const finishSignal = detectBatchOverflowOrTruncation({
+          finishReason: responseFinishReason,
+        });
+        if (finishSignal.shouldSplit) {
+          return splitAndRunRemaining(pendingNodes, finishSignal.reason);
+        }
+      }
     }
 
     // Xử lý fallback an toàn cho các node vẫn còn sót/lỗi sau hết lượt Partial Retry
@@ -1463,6 +1784,7 @@ export async function generateNodeDocsInBatches(
       fallbacks: batchFallbacks,
       droppedMermaids: batchDroppedMermaids,
       quotaFallbacks: batchQuotaFallbacks,
+      autoSplits: 0,
       hitQuotaError: batchHitQuotaError,
     };
   };
@@ -1593,6 +1915,7 @@ export async function generateNodeDocsInBatches(
       attemptsUsed += r.attempts;
       fallbackDocsCount += r.fallbacks;
       droppedMermaidCount += r.droppedMermaids;
+      autoSplitCount += r.autoSplits;
     }
   }
 
@@ -1612,6 +1935,7 @@ export async function generateNodeDocsInBatches(
     fallbackDocsCount,
     droppedMermaidCount,
     truncatedNodesCount,
+    autoSplitCount,
     checks,
   };
 }

@@ -98,12 +98,21 @@ export function createDocsController(
 
       const effectiveGranularity: DocGranularity =
         rawPayload.granularity ?? defaultGranularity;
+      // Bảo vệ chống client lạ spam `force_refresh: true` đốt quota LLM: mặc định bỏ qua trừ khi server bật `ALLOW_CLIENT_FORCE_REFRESH=true`
+      const allowClientForceRefresh = isTruthyEnv(
+        process.env.ALLOW_CLIENT_FORCE_REFRESH,
+        false
+      );
+      const effectiveForceRefresh =
+        allowClientForceRefresh && Boolean(rawPayload.force_refresh);
       const payload = {
         ...rawPayload,
         granularity: effectiveGranularity,
+        ...(effectiveForceRefresh ? { force_refresh: true } : { force_refresh: undefined }),
       };
 
-      const disableJobCache = isTruthyEnv(process.env.DISABLE_JOB_CACHE, false);
+      const disableJobCache =
+        isTruthyEnv(process.env.DISABLE_JOB_CACHE, false) || effectiveForceRefresh;
 
       // Idempotency & Cache thông minh theo commit:
       // - Luôn chống bấm đúp khi job đang `processing` và tự dọn job mồ côi sau restart.

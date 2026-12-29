@@ -100,7 +100,7 @@ describe("Graceful Shutdown (SIGTERM / SIGINT)", () => {
     vi.restoreAllMocks();
     if (originalApiKey === undefined) delete process.env.API_KEY;
     else process.env.API_KEY = originalApiKey;
-    await fs.rm(tmpRoot, { recursive: true, force: true });
+    await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   it("TreeSitterJobQueue.shutdown(): hủy ngay job đang chờ, chờ job đang chạy hoàn tất trong timeoutMs và chặn enqueue mới", async () => {

@@ -64,6 +64,8 @@ export interface AnalyzeRequest {
   changed_files: string[];
   /** Tùy chọn độ mịn tài liệu cho từng job (`module` | `node`); bỏ trống sẽ lấy mặc định từ biến môi trường DOC_GRANULARITY */
   granularity?: DocGranularity;
+  /** Bỏ qua cache commit `done` và bỏ qua Auto-Incremental AST Hash để phân tích lại toàn bộ từ đầu (mặc định `false`) */
+  force_refresh?: boolean;
 }
 
 export interface SampleOutputData {

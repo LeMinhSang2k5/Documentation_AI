@@ -97,6 +97,13 @@ export function buildOpenApiSpec(serverUrl: string = "/"): Record<string, unknow
                 "Độ mịn tài liệu cho từng request: `module` (ưu tiên tốc độ, gom theo Feature) hoặc `node` (1 hàm = 1 DocItem, tối ưu RAG). Bỏ trống sẽ lấy theo `DOC_GRANULARITY` trên server.",
               example: "module",
             },
+            force_refresh: {
+              type: "boolean",
+              default: false,
+              description:
+                "Khi đặt `true` (và server bật `ALLOW_CLIENT_FORCE_REFRESH=true`), bỏ qua cache commit `done` và Auto-Incremental AST Hash để sinh lại toàn bộ tài liệu từ đầu (mặc định server bỏ qua cờ này từ client lạ để bảo vệ quota LLM).",
+              example: false,
+            },
           },
         },
         AnalyzeAcceptedResponse: {

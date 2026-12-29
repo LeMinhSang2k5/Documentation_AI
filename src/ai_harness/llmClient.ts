@@ -589,6 +589,7 @@ export class LLMClient {
       });
 
       const rawText = res.text ?? "";
+      const finishReason = res.candidates?.[0]?.finishReason;
       const promptTokens =
         res.usageMetadata?.promptTokenCount ?? estimateTokens(request.userPrompt);
       const completionTokens =
@@ -604,6 +605,7 @@ export class LLMClient {
         latencyMs: Date.now() - startTime,
         provider: "gemini",
         model: targetModel,
+        ...(finishReason ? { finishReason: String(finishReason) } : {}),
         toolCallsCount: 0,
         toolCallsLog: [],
       };
@@ -619,6 +621,7 @@ export class LLMClient {
     ];
 
     let latestText = "";
+    let latestFinishReason: string | undefined;
 
     for (let round = 0; round < maxToolRounds; round++) {
       const res = await ai.models.generateContent({
@@ -636,6 +639,9 @@ export class LLMClient {
         res.usageMetadata?.promptTokenCount ?? estimateTokens(request.userPrompt);
       totalCompletionTokens +=
         res.usageMetadata?.candidatesTokenCount ?? estimateTokens(res.text ?? "");
+      if (res.candidates?.[0]?.finishReason) {
+        latestFinishReason = String(res.candidates[0].finishReason);
+      }
 
       const calls = res.functionCalls ?? [];
       if (calls.length === 0) {
@@ -705,6 +711,9 @@ export class LLMClient {
       });
 
       latestText = finalRes.text ?? latestText;
+      if (finalRes.candidates?.[0]?.finishReason) {
+        latestFinishReason = String(finalRes.candidates[0].finishReason);
+      }
       totalPromptTokens +=
         finalRes.usageMetadata?.promptTokenCount ?? estimateTokens(latestText);
       totalCompletionTokens +=
@@ -721,6 +730,7 @@ export class LLMClient {
       latencyMs: Date.now() - startTime,
       provider: "gemini",
       model: targetModel,
+      ...(latestFinishReason ? { finishReason: latestFinishReason } : {}),
       toolCallsCount: toolCallsLog.length,
       toolCallsLog,
     };
@@ -881,6 +891,7 @@ export class LLMClient {
 
     const maxRounds = toolCtx ? (toolCtx.maxToolRounds ?? 6) : 1;
     let rawText = "";
+    let latestFinishReason: string | undefined;
 
     for (let round = 0; round < maxRounds; round++) {
       const isLastRound = round === maxRounds - 1;
@@ -898,6 +909,7 @@ export class LLMClient {
 
       const completion = (await resp.json()) as {
         choices?: Array<{
+          finish_reason?: string | null;
           message?: {
             content?: string | null;
             tool_calls?: Array<{
@@ -910,7 +922,11 @@ export class LLMClient {
         usage?: { prompt_tokens?: number; completion_tokens?: number };
       };
 
-      const msg = completion.choices?.[0]?.message;
+      const firstChoice = completion.choices?.[0];
+      const msg = firstChoice?.message;
+      if (firstChoice?.finish_reason) {
+        latestFinishReason = firstChoice.finish_reason;
+      }
       const content = msg?.content ?? "";
       totalPromptTokens +=
         completion.usage?.prompt_tokens ?? estimateTokens(request.userPrompt);
@@ -975,10 +991,16 @@ export class LLMClient {
         response_format: { type: "json_object" },
       });
       const finalJson = (await finalResp.json()) as {
-        choices?: Array<{ message?: { content?: string | null } }>;
+        choices?: Array<{
+          finish_reason?: string | null;
+          message?: { content?: string | null };
+        }>;
         usage?: { prompt_tokens?: number; completion_tokens?: number };
       };
       rawText = finalJson.choices?.[0]?.message?.content ?? rawText;
+      if (finalJson.choices?.[0]?.finish_reason) {
+        latestFinishReason = finalJson.choices[0].finish_reason;
+      }
       totalPromptTokens += finalJson.usage?.prompt_tokens ?? 0;
       totalCompletionTokens += finalJson.usage?.completion_tokens ?? 0;
     }
@@ -993,6 +1015,7 @@ export class LLMClient {
       latencyMs: Date.now() - startTime,
       provider,
       model: modelName,
+      ...(latestFinishReason ? { finishReason: latestFinishReason } : {}),
       toolCallsCount: toolCallsLog.length,
       toolCallsLog,
     };

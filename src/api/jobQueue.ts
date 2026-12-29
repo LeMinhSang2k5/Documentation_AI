@@ -42,6 +42,7 @@ import {
   diffChangedFilesBetweenCommits,
   isCommitAncestor,
 } from "../utils/gitClient.js";
+import { publishJobProgress } from "../utils/jobEventBus.js";
 import { finishJobLogs, runWithJobLogContext } from "../utils/jobLogBus.js";
 import { logger } from "../utils/logger.js";
 
@@ -1210,14 +1211,16 @@ export class TreeSitterJobQueue implements JobQueue {
     completedSteps: number = 0,
     totalSteps: number = 0
   ): void {
-    this.progressByJobId.set(jobId, {
+    const entry: InternalJobProgress = {
       percent,
       stage,
       message,
       completed_steps: completedSteps,
       total_steps: totalSteps,
       startedAtMs,
-    });
+    };
+    this.progressByJobId.set(jobId, entry);
+    publishJobProgress(jobId, toJobProgress(entry));
   }
 
   /** Trả về độ mịn tài liệu mặc định của hàng đợi (`module` hoặc `node`). */

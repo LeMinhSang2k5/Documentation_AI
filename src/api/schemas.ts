@@ -49,7 +49,7 @@ export const analyzeRequestSchema = z.object({
     .optional()
     .default("main"),
 
-  // Mã commit SHA tùy chọn (6-40 ký tự hex); tự chuẩn hóa chuỗi rỗng "" thành null
+  // Mã commit SHA tùy chọn (6-64 ký tự hex; đầy đủ là 40 với repo SHA-1, 64 với repo SHA-256); tự chuẩn hóa chuỗi rỗng "" thành null
   commit_sha: z.preprocess(
     (val) => (val === "" ? null : val),
     z
@@ -57,7 +57,7 @@ export const analyzeRequestSchema = z.object({
         z
           .string()
           .trim()
-          .regex(/^[0-9a-fA-F]{6,40}$/, "commit_sha must be a 6-40 character hex SHA"),
+          .regex(/^[0-9a-fA-F]{6,64}$/, "commit_sha must be a 6-64 character hex SHA"),
         z.null(),
       ])
       .optional()

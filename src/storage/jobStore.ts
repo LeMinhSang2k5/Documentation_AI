@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { DocGranularity, JobPatch, JobRecord, NewJobRecord } from "../types/index.js";
-import { parseSafeGithubRepoUrl } from "../utils/gitClient.js";
+import { FULL_COMMIT_SHA_RE, parseSafeGithubRepoUrl } from "../utils/gitClient.js";
+import { publishJobRecord } from "../utils/jobEventBus.js";
 import { logger } from "../utils/logger.js";
 import { isValidJobId, LocalFileStorage } from "./fileStorage.js";
 
@@ -157,6 +158,7 @@ export class SupabaseJobStore implements JobStore {
       throw new Error(`Supabase insert failed: ${error?.message ?? "No row returned"}`);
     }
 
+    publishJobRecord(data as JobRecord);
     return data as JobRecord;
   }
 
@@ -250,6 +252,7 @@ export class SupabaseJobStore implements JobStore {
       throw new Error(`Supabase update failed: ${error?.message ?? "No row returned"}`);
     }
 
+    publishJobRecord(data as JobRecord);
     return data as JobRecord;
   }
 
@@ -422,7 +425,7 @@ export class SupabaseJobStore implements JobStore {
 
       for (const record of sorted) {
         if (record.status !== "done") continue;
-        if (!record.commit_sha || !/^[0-9a-fA-F]{40}$/.test(record.commit_sha.trim())) continue;
+        if (!record.commit_sha || !FULL_COMMIT_SHA_RE.test(record.commit_sha.trim())) continue;
         if (Array.isArray(record.changed_files) && record.changed_files.length > 0) continue;
         if (resolveRecordGranularity(record) !== docGranularity) continue;
         if (branch) {

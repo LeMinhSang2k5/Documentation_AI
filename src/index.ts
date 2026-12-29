@@ -21,6 +21,7 @@ import { SupabaseApiKeyStore } from "./storage/apiKeyStore.js";
 import { LocalFileStorage } from "./storage/fileStorage.js";
 import { SupabaseJobStore, type JobStore } from "./storage/jobStore.js";
 import { createSupabaseAdminClient } from "./storage/supabaseClient.js";
+import { closeJobEventStreams } from "./utils/jobEventBus.js";
 import { logger } from "./utils/logger.js";
 
 export interface AppOptions extends DocsControllerOptions {
@@ -81,6 +82,7 @@ export function createApp(
         jobStore,
         jobQueue,
         verifyJwt: options.verifyPortalJwt,
+        docsOptions: options,
       })
     );
   }
@@ -210,6 +212,7 @@ export function registerGracefulShutdown(
 
     inFlight = (async () => {
       logger.info("Graceful shutdown initiated", { signal, timeout_ms: timeoutMs });
+      closeJobEventStreams();
       try {
         const queuePromise = jobQueue.shutdown
           ? jobQueue.shutdown({ timeoutMs })

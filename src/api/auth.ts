@@ -19,18 +19,61 @@ function timingSafeCompareStrings(a: string, b: string): boolean {
 }
 
 /**
- * Factory tạo middleware xác thực header `X-API-Key` cho toàn bộ nhánh `/api/v1/docs/*`:
- * 1. Hỗ trợ khóa gốc trong `.env` (`process.env.API_KEY`) bằng SHA-256 + `timingSafeEqual`
+ * Tìm khóa ứng với giá trị `X-API-Key`, hoặc `null` nếu khóa không hợp lệ:
+ * 1. Khóa gốc trong `.env` (`process.env.API_KEY`), so sánh bằng SHA-256 + `timingSafeEqual`
  *    (bảo đảm 100% tương thích ngược cho Nhóm 2.2 và chống rò rỉ độ dài khóa SEC-15).
- * 2. Hỗ trợ xác thực đa khóa động từ bảng `api_keys` (tra cứu bằng SHA-256 `key_hash`,
- *    kiểm tra `is_active`, `revoked_at`, `expires_at` và gắn `req.apiAuth`).
+ * 2. Khóa động từ bảng `api_keys` (tra cứu bằng SHA-256 `key_hash`,
+ *    kiểm tra `is_active`, `revoked_at`, `expires_at`).
  */
+export async function resolveApiKey(
+  rawKey: string,
+  apiKeyStore?: ApiKeyStore
+): Promise<AuthenticatedApiKeyContext | null> {
+  const clientKey = rawKey.trim();
+  if (!clientKey) return null;
+
+  // Nhánh 1: Khớp khóa tĩnh trong `.env` (Service Account mặc định của Nhóm 2.2)
+  const serverKey = process.env.API_KEY?.trim();
+  if (serverKey && timingSafeCompareStrings(clientKey, serverKey)) {
+    return {
+      source: "env",
+      keyId: null,
+      ownerUserId: null,
+      name: "Default Environment Service Key",
+      keyType: "service",
+      scopes: ["docs:analyze", "docs:read"],
+      rateLimitPerMin: null,
+      dailyJobQuota: null,
+    };
+  }
+
+  // Nhánh 2: Xác thực khóa động cấp phát qua Web Portal (lưu băm SHA-256 trên Supabase)
+  if (!apiKeyStore) return null;
+  try {
+    const record = await apiKeyStore.findActiveByHash(hashApiKey(clientKey));
+    if (!record) return null;
+    apiKeyStore.touchLastUsed(record.id);
+    return {
+      source: "db",
+      keyId: record.id,
+      ownerUserId: record.owner_user_id,
+      name: record.name,
+      keyType: record.key_type,
+      scopes: Array.isArray(record.scopes) ? record.scopes : ["docs:read"],
+      rateLimitPerMin: record.rate_limit_per_min,
+      dailyJobQuota: record.daily_job_quota,
+    };
+  } catch {
+    // Không làm sập middleware xác thực nếu DB tạm lỗi; rơi về 401 an toàn
+    return null;
+  }
+}
+
+/** Factory tạo middleware xác thực header `X-API-Key` cho toàn bộ nhánh `/api/v1/docs/*`. */
 export function createApiKeyAuthMiddleware(apiKeyStore?: ApiKeyStore): RequestHandler {
   return async (req, res, next) => {
-    const clientKey = req.header("x-api-key")?.trim();
-    const serverKey = process.env.API_KEY?.trim();
-
-    if (!clientKey) {
+    const auth = await resolveApiKey(req.header("x-api-key") ?? "", apiKeyStore);
+    if (!auth) {
       res.status(401).json({
         error: {
           code: "UNAUTHORIZED",
@@ -39,54 +82,8 @@ export function createApiKeyAuthMiddleware(apiKeyStore?: ApiKeyStore): RequestHa
       });
       return;
     }
-
-    // Nhánh 1: Khớp khóa tĩnh trong `.env` (Service Account mặc định của Nhóm 2.2)
-    if (serverKey && timingSafeCompareStrings(clientKey, serverKey)) {
-      (req as AuthenticatedRequest).apiAuth = {
-        source: "env",
-        keyId: null,
-        ownerUserId: null,
-        name: "Default Environment Service Key",
-        keyType: "service",
-        scopes: ["docs:analyze", "docs:read"],
-        rateLimitPerMin: null,
-        dailyJobQuota: null,
-      };
-      next();
-      return;
-    }
-
-    // Nhánh 2: Xác thực khóa động cấp phát qua Web Portal (lưu băm SHA-256 trên Supabase)
-    if (apiKeyStore) {
-      try {
-        const keyHash = hashApiKey(clientKey);
-        const record = await apiKeyStore.findActiveByHash(keyHash);
-        if (record) {
-          (req as AuthenticatedRequest).apiAuth = {
-            source: "db",
-            keyId: record.id,
-            ownerUserId: record.owner_user_id,
-            name: record.name,
-            keyType: record.key_type,
-            scopes: Array.isArray(record.scopes) ? record.scopes : ["docs:read"],
-            rateLimitPerMin: record.rate_limit_per_min,
-            dailyJobQuota: record.daily_job_quota,
-          };
-          apiKeyStore.touchLastUsed(record.id);
-          next();
-          return;
-        }
-      } catch {
-        // Không làm sập middleware xác thực nếu DB tạm lỗi; rơi về 401 an toàn
-      }
-    }
-
-    res.status(401).json({
-      error: {
-        code: "UNAUTHORIZED",
-        message: "Invalid or missing X-API-Key header",
-      },
-    });
+    (req as AuthenticatedRequest).apiAuth = auth;
+    next();
   };
 }
 

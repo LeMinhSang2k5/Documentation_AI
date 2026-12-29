@@ -8,10 +8,16 @@ import type { JobPatch, JobRecord, NewJobRecord } from "../src/types/index.js";
 
 const mockCloneGithubRepository = vi.fn();
 
-vi.mock("../src/utils/gitClient.js", () => ({
-  cloneGithubRepository: (...args: unknown[]) => mockCloneGithubRepository(...args),
-  diffChangedFilesBetweenCommits: vi.fn(async () => null),
-}));
+vi.mock("../src/utils/gitClient.js", async () => {
+  const actual = await vi.importActual<typeof import("../src/utils/gitClient.js")>(
+    "../src/utils/gitClient.js"
+  );
+  return {
+    ...actual,
+    cloneGithubRepository: (...args: unknown[]) => mockCloneGithubRepository(...args),
+    diffChangedFilesBetweenCommits: vi.fn(async () => null),
+  };
+});
 
 import {
   DEFAULT_MAX_AI_MODULES,

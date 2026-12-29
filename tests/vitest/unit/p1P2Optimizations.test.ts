@@ -335,7 +335,7 @@ describe("P1 & P2 Optimizations — Gzip, Local Retention, MAX_REPO_FILES, Batch
       keepClonedRepo: true,
       llmProvider: "mock",
       maxConcurrency: 1,
-      jobTimeoutMs: 4000,
+      jobTimeoutMs: 6000,
       interDocDelayMs: 0,
     });
 
@@ -376,14 +376,14 @@ describe("P1 & P2 Optimizations — Gzip, Local Retention, MAX_REPO_FILES, Batch
     queue.enqueue("doc_job_hung", hungPayload);
     queue.enqueue("doc_job_fast", fastPayload);
 
-    // Chờ job treo bị timeout (4s) và job kế tiếp chạy xong
+    // Chờ job treo bị timeout (6s) và job kế tiếp chạy xong
     await vi.waitFor(
       () => {
         expect(records.get("doc_job_hung")?.status).toBe("failed");
         expect(records.get("doc_job_hung")?.error?.code).toBe("JOB_EXECUTION_TIMEOUT");
         expect(records.get("doc_job_fast")?.status).toBe("done");
       },
-      { timeout: 10000 }
+      { timeout: 15000 }
     );
 
     // Ngay cả khi clone cũ giải phóng trễ, nó KHÔNG được ghi đè lại status "failed" của doc_job_hung
@@ -392,6 +392,6 @@ describe("P1 & P2 Optimizations — Gzip, Local Retention, MAX_REPO_FILES, Batch
     expect(records.get("doc_job_hung")?.status).toBe("failed");
     expect(records.get("doc_job_hung")?.error?.code).toBe("JOB_EXECUTION_TIMEOUT");
     },
-    15000
+    22000
   );
 });

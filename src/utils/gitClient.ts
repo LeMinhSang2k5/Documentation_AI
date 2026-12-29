@@ -83,8 +83,48 @@ export interface ClonedRepositoryInfo {
   repoDir: string;
   branch: string;
   commitSha: string;
-  /** True nếu người dùng gửi commit_sha cụ thể nhưng remote không cho fetch (VD: short SHA cũ) nên phải fallback về HEAD của nhánh */
-  requestedCommitFallback?: boolean;
+  /** Thời điểm commit thực tế trên Git (ISO-8601 từ `git show -s --format=%cI HEAD`) */
+  commitTimestamp?: string;
+}
+
+export interface CommitAncestryOptions {
+  /** Tên nhánh cần fetch lịch sử commit (không tải blob) khi repo đang là shallow clone `--depth 1`. */
+  branch?: string;
+  /** Mốc thời gian ISO-8601 của `ancestorSha` để giới hạn `--shallow-since` (chỉ tải commit metadata mới hơn mốc này). */
+  ancestorTimestamp?: string;
+  timeoutMs?: number;
+}
+
+/**
+ * Lỗi nghiêm ngặt khi tên nhánh client gửi lên không tồn tại trên remote GitHub (Zero-Trust Input).
+ */
+export class GitBranchNotFoundError extends Error {
+  readonly code = "BRANCH_NOT_FOUND" as const;
+
+  constructor(
+    public readonly branch: string,
+    public readonly repoUrl: string
+  ) {
+    super(`Branch '${branch}' does not exist on remote repository ${repoUrl}`);
+    this.name = "GitBranchNotFoundError";
+  }
+}
+
+/**
+ * Lỗi nghiêm ngặt khi mã commit_sha client gửi lên không tồn tại hoặc không thể fetch từ remote GitHub (Zero-Trust Input).
+ */
+export class GitCommitNotFoundError extends Error {
+  readonly code = "COMMIT_NOT_FOUND" as const;
+
+  constructor(
+    public readonly commitSha: string,
+    public readonly repoUrl: string
+  ) {
+    super(
+      `Commit '${commitSha}' could not be fetched from remote repository ${repoUrl} (verify commit exists or pass full 40-char SHA)`
+    );
+    this.name = "GitCommitNotFoundError";
+  }
 }
 
 /**
@@ -124,6 +164,12 @@ export function parseSafeGithubRepoUrl(rawUrl: string): ParsedGithubRepo | null 
   };
 }
 
+async function safeRemoveDir(dirPath: string): Promise<void> {
+  await fs
+    .rm(dirPath, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 })
+    .catch(() => undefined);
+}
+
 function isRemoteBranchNotFoundError(err: unknown): boolean {
   const details =
     err && typeof err === "object"
@@ -139,7 +185,9 @@ function isRemoteBranchNotFoundError(err: unknown): boolean {
 /**
  * Tra cứu nhanh mã commit SHA (40 ký tự hex) mới nhất của một nhánh GitHub bằng `git ls-remote`
  * mà KHÔNG cần clone mã nguồn (tốn ~0.3–0.5s, dùng cho kiểm tra cache thông minh khi `commit_sha = null`).
- * - Ưu tiên khớp đúng `refs/heads/<branch>`; nếu nhánh không tồn tại trên remote thì fallback lấy `HEAD` mặc định.
+ * - Chính sách Strict (Zero-Trust): nếu `requestedBranch` được chỉ định thì CHỈ khớp đúng `refs/heads/<branch>`;
+ *   nếu nhánh không tồn tại trên remote thì trả về `null` (tuyệt đối không fallback sang `HEAD` nhánh khác để tránh hit cache sai).
+ * - Chỉ truy vấn `HEAD` mặc định khi `requestedBranch` bỏ trống.
  * - Mọi lỗi mạng/timeout trả về `null` an toàn để không chặn luồng tạo job nền.
  */
 export async function resolveGithubBranchHeadCommit(
@@ -153,15 +201,20 @@ export async function resolveGithubBranchHeadCommit(
   }
 
   const trimmedBranch = requestedBranch?.trim();
+  const hasExplicitBranch = Boolean(trimmedBranch);
   const hasValidBranch =
-    Boolean(trimmedBranch) &&
+    hasExplicitBranch &&
     SAFE_BRANCH_RE.test(trimmedBranch!) &&
     !trimmedBranch!.startsWith("-") &&
     !trimmedBranch!.includes("..");
 
+  if (hasExplicitBranch && !hasValidBranch) {
+    return null;
+  }
+
   const cloneUrl = `${safeRepo.normalizedUrl}.git`;
   const branchRef = hasValidBranch && trimmedBranch ? `refs/heads/${trimmedBranch}` : null;
-  const refsToQuery = branchRef ? [branchRef, "HEAD"] : ["HEAD"];
+  const refsToQuery = branchRef ? [branchRef] : ["HEAD"];
 
   const gitEnv = buildSafeGitEnv();
 
@@ -183,12 +236,12 @@ export async function resolveGithubBranchHeadCommit(
       if (!sha || !ref || !/^[0-9a-fA-F]{40}$/.test(sha)) continue;
       if (branchRef && ref === branchRef) {
         branchSha = sha.toLowerCase();
-      } else if (ref === "HEAD") {
+      } else if (!branchRef && ref === "HEAD") {
         headSha = sha.toLowerCase();
       }
     }
 
-    return branchSha ?? headSha;
+    return branchRef ? branchSha : headSha;
   } catch (err) {
     logger.warn("Could not resolve remote HEAD commit via git ls-remote; bypassing commit cache lookup", {
       repo_url: safeRepo.normalizedUrl,
@@ -201,12 +254,13 @@ export async function resolveGithubBranchHeadCommit(
 
 /**
  * Clone nông (shallow clone) một repository GitHub công khai vào thư mục targetDir.
- * Defense-in-depth (SEC-04):
+ * Defense-in-depth (SEC-04) + Zero-Trust Strict Ref Validation:
  * - Dùng `execFile("git", [...])` để tránh hoàn toàn shell injection.
  * - Tắt `core.symlinks=false`, vô hiệu hóa `core.hooksPath`, chặn `protocol.file.allow=never`
  *   và thêm `--no-recurse-submodules` để không kéo submodule từ host ngoài GitHub.
  * - Tắt tương tác mật khẩu bằng `GIT_TERMINAL_PROMPT=0`.
- * Nếu nhánh yêu cầu (vd "main") không tồn tại trên remote, tự động fallback sang nhánh mặc định của repo.
+ * - Chính sách Strict: nếu `requestedBranch` không tồn tại trên remote -> ném `GitBranchNotFoundError` (`BRANCH_NOT_FOUND`);
+ *   nếu `requestedCommitSha` không tồn tại hoặc không thể fetch -> ném `GitCommitNotFoundError` (`COMMIT_NOT_FOUND`).
  */
 export async function cloneGithubRepository(
   rawRepoUrl: string,
@@ -221,20 +275,103 @@ export async function cloneGithubRepository(
 
   const cloneUrl = `${safeRepo.normalizedUrl}.git`;
   const resolvedTarget = path.resolve(targetDir);
-  await fs.rm(resolvedTarget, { recursive: true, force: true });
+  await safeRemoveDir(resolvedTarget);
   await fs.mkdir(path.dirname(resolvedTarget), { recursive: true });
 
   const trimmedBranch = requestedBranch?.trim();
+  const hasExplicitBranch = Boolean(trimmedBranch);
   const hasValidBranch =
-    Boolean(trimmedBranch) &&
+    hasExplicitBranch &&
     SAFE_BRANCH_RE.test(trimmedBranch!) &&
     !trimmedBranch!.startsWith("-") &&
     !trimmedBranch!.includes("..");
 
+  if (hasExplicitBranch && !hasValidBranch) {
+    throw new GitBranchNotFoundError(trimmedBranch!, safeRepo.normalizedUrl);
+  }
+
+  const trimmedCommit = requestedCommitSha?.trim();
+  if (trimmedCommit && !/^[0-9a-fA-F]{6,40}$/.test(trimmedCommit)) {
+    throw new GitCommitNotFoundError(trimmedCommit, safeRepo.normalizedUrl);
+  }
+
   const gitEnv = buildSafeGitEnv();
 
-  let cloned = false;
-  if (hasValidBranch && trimmedBranch) {
+  // Tối ưu Fast-Fail khi có `commit_sha`:
+  // - Nếu có kèm `branch`: kiểm tra nhanh `git ls-remote` (~0.3s) để xác nhận nhánh tồn tại và so khớp HEAD.
+  // - Nếu `commit_sha` khác HEAD (hoặc không truyền branch): `init + fetch --depth 1 origin <commit_sha>` trực tiếp
+  //   thay vì tốn 5–15s clone toàn bộ nhánh HEAD rồi mới phát hiện `COMMIT_NOT_FOUND`.
+  let useDirectCommitFetch = false;
+  if (trimmedCommit) {
+    if (hasValidBranch && trimmedBranch) {
+      const branchRef = `refs/heads/${trimmedBranch}`;
+      const { stdout: lsOut } = await execFileAsync(
+        "git",
+        [...SAFE_GIT_CONFIG_ARGS, "ls-remote", "--", cloneUrl, branchRef],
+        { env: gitEnv, timeout: 15_000 }
+      );
+      let branchHeadSha: string | null = null;
+      for (const rawLine of lsOut.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const [sha, ref] = line.split(/\s+/);
+        if (sha && ref === branchRef && /^[0-9a-fA-F]{40}$/.test(sha)) {
+          branchHeadSha = sha.toLowerCase();
+          break;
+        }
+      }
+      if (!branchHeadSha) {
+        throw new GitBranchNotFoundError(trimmedBranch, safeRepo.normalizedUrl);
+      }
+      useDirectCommitFetch = !branchHeadSha.startsWith(trimmedCommit.toLowerCase());
+    } else {
+      useDirectCommitFetch = true;
+    }
+  }
+
+  if (useDirectCommitFetch && trimmedCommit) {
+    await fs.mkdir(resolvedTarget, { recursive: true });
+    try {
+      await execFileAsync(
+        "git",
+        [...SAFE_GIT_CONFIG_ARGS, "-C", resolvedTarget, "init"],
+        { env: gitEnv, timeout: 10_000 }
+      );
+      await execFileAsync(
+        "git",
+        [...SAFE_GIT_CONFIG_ARGS, "-C", resolvedTarget, "remote", "add", "origin", "--", cloneUrl],
+        { env: gitEnv, timeout: 10_000 }
+      );
+      await execFileAsync(
+        "git",
+        [
+          ...SAFE_GIT_CONFIG_ARGS,
+          "-C",
+          resolvedTarget,
+          "fetch",
+          "--depth",
+          "1",
+          "--no-recurse-submodules",
+          "origin",
+          trimmedCommit,
+        ],
+        { env: gitEnv, timeout: 60_000 }
+      );
+      await execFileAsync(
+        "git",
+        [...SAFE_GIT_CONFIG_ARGS, "-C", resolvedTarget, "checkout", "--detach", "FETCH_HEAD"],
+        { env: gitEnv, timeout: 10_000 }
+      );
+    } catch (err) {
+      await safeRemoveDir(resolvedTarget);
+      logger.warn("Strict commit_sha validation failed: could not fetch/checkout requested commit", {
+        repo_url: safeRepo.normalizedUrl,
+        requested_commit_sha: trimmedCommit,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+      throw new GitCommitNotFoundError(trimmedCommit, safeRepo.normalizedUrl);
+    }
+  } else if (hasValidBranch && trimmedBranch) {
     try {
       await execFileAsync(
         "git",
@@ -253,17 +390,14 @@ export async function cloneGithubRepository(
         ],
         { env: gitEnv, timeout: 60_000 }
       );
-      cloned = true;
     } catch (err) {
-      await fs.rm(resolvedTarget, { recursive: true, force: true });
-      // Chỉ fallback sang nhánh mặc định khi đúng là nhánh yêu cầu không tồn tại trên remote
-      if (!isRemoteBranchNotFoundError(err)) {
-        throw err;
+      await safeRemoveDir(resolvedTarget);
+      if (isRemoteBranchNotFoundError(err)) {
+        throw new GitBranchNotFoundError(trimmedBranch, safeRepo.normalizedUrl);
       }
+      throw err;
     }
-  }
-
-  if (!cloned) {
+  } else {
     await execFileAsync(
       "git",
       [
@@ -280,53 +414,7 @@ export async function cloneGithubRepository(
     );
   }
 
-  let requestedCommitFallback = false;
-  const trimmedCommit = requestedCommitSha?.trim();
-  if (trimmedCommit && /^[0-9a-fA-F]{6,40}$/.test(trimmedCommit)) {
-    const { stdout: currentHead } = await execFileAsync(
-      "git",
-      ["-C", resolvedTarget, "rev-parse", "HEAD"],
-      { env: gitEnv, timeout: 10_000 }
-    );
-    if (!currentHead.trim().toLowerCase().startsWith(trimmedCommit.toLowerCase())) {
-      try {
-        await execFileAsync(
-          "git",
-          [
-            ...SAFE_GIT_CONFIG_ARGS,
-            "-C",
-            resolvedTarget,
-            "fetch",
-            "--depth",
-            "1",
-            "--no-recurse-submodules",
-            "origin",
-            trimmedCommit,
-          ],
-          { env: gitEnv, timeout: 60_000 }
-        );
-        await execFileAsync(
-          "git",
-          [...SAFE_GIT_CONFIG_ARGS, "-C", resolvedTarget, "checkout", "--detach", "FETCH_HEAD"],
-          { env: gitEnv, timeout: 10_000 }
-        );
-      } catch (err) {
-        // Nếu server remote không cho fetch trực tiếp (VD: short SHA cũ hoặc commit không tồn tại) thì ghi cảnh báo rõ và giữ nguyên HEAD hiện tại
-        requestedCommitFallback = true;
-        logger.warn(
-          "Could not fetch requested commit_sha from remote; falling back to branch HEAD (use full 40-char SHA for historical commits)",
-          {
-            repo_url: safeRepo.normalizedUrl,
-            requested_commit_sha: trimmedCommit,
-            fallback_head_sha: currentHead.trim(),
-            reason: err instanceof Error ? err.message : String(err),
-          }
-        );
-      }
-    }
-  }
-
-  const [{ stdout: shaOut }, { stdout: branchOut }] = await Promise.all([
+  const [{ stdout: shaOut }, { stdout: branchOut }, commitTsRes] = await Promise.all([
     execFileAsync("git", ["-C", resolvedTarget, "rev-parse", "HEAD"], {
       env: gitEnv,
       timeout: 10_000,
@@ -335,7 +423,26 @@ export async function cloneGithubRepository(
       env: gitEnv,
       timeout: 10_000,
     }),
+    execFileAsync("git", ["-C", resolvedTarget, "show", "-s", "--format=%cI", "HEAD"], {
+      env: gitEnv,
+      timeout: 10_000,
+    }).catch(() => ({ stdout: "" })),
   ]);
+
+  const resolvedCommitSha = shaOut.trim();
+  if (
+    trimmedCommit &&
+    !resolvedCommitSha.toLowerCase().startsWith(trimmedCommit.toLowerCase())
+  ) {
+    await safeRemoveDir(resolvedTarget);
+    throw new GitCommitNotFoundError(trimmedCommit, safeRepo.normalizedUrl);
+  }
+
+  const rawCommitTs = commitTsRes.stdout.trim();
+  const commitTimestamp =
+    rawCommitTs && !Number.isNaN(Date.parse(rawCommitTs))
+      ? new Date(rawCommitTs).toISOString()
+      : undefined;
 
   const resolvedBranch = branchOut.trim();
   return {
@@ -344,9 +451,95 @@ export async function cloneGithubRepository(
       resolvedBranch && resolvedBranch !== "HEAD"
         ? resolvedBranch
         : trimmedBranch || "main",
-    commitSha: shaOut.trim(),
-    ...(requestedCommitFallback ? { requestedCommitFallback: true } : {}),
+    commitSha: resolvedCommitSha,
+    ...(commitTimestamp ? { commitTimestamp } : {}),
   };
+}
+
+/**
+ * Kiểm tra chính xác quan hệ tổ tiên Git (`git merge-base --is-ancestor <ancestorSha> <descendantSha>`):
+ * - Trả về `true` CHỈ KHI `ancestorSha` thực sự là commit tổ tiên của `descendantSha` (tức chiều lịch sử đi tới `abc1 -> abc2`).
+ * - Hỗ trợ shallow clone (`--depth 1`): nếu kiểm tra trực tiếp chưa thấy lịch sử cha-con, tự động fetch nhẹ commit graph
+ *   không tải blob (`--filter=blob:none --shallow-since=...` hoặc `--deepen=50`) rồi kiểm tra lại.
+ * - Fail-closed: trả `false` trong mọi tình huống không chắc chắn (commit đi lùi `abc2 -> abc1`, force-push, khác nhánh, lỗi mạng).
+ */
+export async function isCommitAncestor(
+  repoDir: string,
+  ancestorSha: string,
+  descendantSha: string,
+  options: CommitAncestryOptions = {}
+): Promise<boolean> {
+  const baseSha = ancestorSha.trim();
+  const targetSha = descendantSha.trim();
+  if (!/^[0-9a-fA-F]{7,40}$/.test(baseSha) || !/^[0-9a-fA-F]{7,40}$/.test(targetSha)) {
+    return false;
+  }
+  if (baseSha.toLowerCase() === targetSha.toLowerCase()) {
+    return true;
+  }
+
+  const resolvedRepo = path.resolve(repoDir);
+  const gitEnv = buildSafeGitEnv();
+  const timeoutMs = options.timeoutMs ?? 15_000;
+
+  const checkDirect = async (): Promise<boolean> => {
+    try {
+      await execFileAsync(
+        "git",
+        [...SAFE_GIT_CONFIG_ARGS, "-C", resolvedRepo, "merge-base", "--is-ancestor", baseSha, targetSha],
+        { env: gitEnv, timeout: 10_000 }
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  if (await checkDirect()) {
+    return true;
+  }
+
+  // Trên shallow clone `--depth 1`, nạp thêm metadata cây commit (không tải nội dung file/blob) để dựng chuỗi cha-con
+  const trimmedBranch = options.branch?.trim();
+  const safeBranch =
+    trimmedBranch &&
+    SAFE_BRANCH_RE.test(trimmedBranch) &&
+    !trimmedBranch.startsWith("-") &&
+    !trimmedBranch.includes("..")
+      ? trimmedBranch
+      : null;
+  const fetchRef = safeBranch ?? targetSha;
+
+  const fetchArgs: string[] = [
+    ...SAFE_GIT_CONFIG_ARGS,
+    "-C",
+    resolvedRepo,
+    "fetch",
+    "--filter=blob:none",
+    "--no-recurse-submodules",
+  ];
+
+  const parsedTs = options.ancestorTimestamp ? Date.parse(options.ancestorTimestamp) : Number.NaN;
+  if (!Number.isNaN(parsedTs)) {
+    const sinceIso = new Date(parsedTs - 24 * 60 * 60 * 1000).toISOString();
+    fetchArgs.push(`--shallow-since=${sinceIso}`);
+  } else {
+    fetchArgs.push("--deepen=50");
+  }
+  fetchArgs.push("origin", fetchRef);
+
+  try {
+    await execFileAsync("git", fetchArgs, { env: gitEnv, timeout: timeoutMs });
+  } catch (err) {
+    logger.warn("Could not deepen shallow commit history for ancestry check; treating as non-ancestor", {
+      ancestor_sha: baseSha.slice(0, 12),
+      descendant_sha: targetSha.slice(0, 12),
+      reason: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
+
+  return checkDirect();
 }
 
 /**

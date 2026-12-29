@@ -70,7 +70,8 @@ export function buildOpenApiSpec(serverUrl: string = "/"): Record<string, unknow
             branch: {
               type: "string",
               default: "main",
-              description: "Tên nhánh Git cần phân tích (mặc định `main`).",
+              description:
+                "Tên nhánh Git cần phân tích (mặc định `main`). Chính sách Strict: nhánh không tồn tại trên GitHub sẽ đánh dấu job `failed` với mã `BRANCH_NOT_FOUND`.",
               example: "master",
             },
             commit_sha: {
@@ -78,7 +79,7 @@ export function buildOpenApiSpec(serverUrl: string = "/"): Record<string, unknow
               nullable: true,
               pattern: "^[0-9a-fA-F]{6,40}$",
               description:
-                "Mã commit SHA (6–40 ký tự hex). Bỏ trống hoặc `null` để tự lấy commit HEAD mới nhất qua `git ls-remote`.",
+                "Mã commit SHA (6–40 ký tự hex; khuyên dùng đủ 40 ký tự cho commit lịch sử). Bỏ trống hoặc `null` để tự lấy commit HEAD mới nhất của nhánh. Chính sách Strict: commit không tồn tại/không fetch được sẽ đánh dấu job `failed` với mã `COMMIT_NOT_FOUND`.",
               example: null,
             },
             changed_files: {
@@ -86,7 +87,7 @@ export function buildOpenApiSpec(serverUrl: string = "/"): Record<string, unknow
               items: { type: "string" },
               default: [],
               description:
-                "Danh sách đường dẫn tương đối (POSIX `/`) để cập nhật cục bộ. Để `[]` để phân tích toàn bộ repo.",
+                "Danh sách đường dẫn tương đối (POSIX `/`) để cập nhật cục bộ. Để `[]` để phân tích toàn bộ repo. Các file đã xóa/phi-code được lọc an toàn và ghi nhận vào `metadata.skipped_changed_files`.",
               example: [],
             },
             granularity: {
@@ -183,6 +184,8 @@ export function buildOpenApiSpec(serverUrl: string = "/"): Record<string, unknow
             error: {
               type: "object",
               nullable: true,
+              description:
+                "Chi tiết lỗi khi `status === 'failed'` (các mã chuẩn: `BRANCH_NOT_FOUND`, `COMMIT_NOT_FOUND`, `LLM_API_KEY_NOT_CONFIGURED`, `JOB_EXECUTION_TIMEOUT`, `JOB_PROCESSING_FAILED`).",
               properties: {
                 code: { type: "string" },
                 message: { type: "string" },

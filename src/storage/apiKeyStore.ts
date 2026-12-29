@@ -88,7 +88,17 @@ export interface UpdateApiKeyInput {
 export interface PortalJobsFilter {
   ownerUserId?: string;
   status?: string;
+  search?: string;
+  page?: number;
   limit?: number;
+}
+
+export interface PaginatedPortalJobs {
+  jobs: JobRecord[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
 }
 
 export interface ApiKeyStore {
@@ -117,6 +127,7 @@ export interface ApiKeyStore {
   }): Promise<void>;
   listAuditLogs(limit?: number): Promise<PortalAuditLog[]>;
   listPortalJobs(filter?: PortalJobsFilter): Promise<JobRecord[]>;
+  listPortalJobsPaginated?(filter?: PortalJobsFilter): Promise<PaginatedPortalJobs>;
   getUsageOverview(ownerUserId?: string): Promise<PortalUsageOverview>;
 }
 
@@ -455,17 +466,37 @@ export class SupabaseApiKeyStore implements ApiKeyStore {
     return data as PortalAuditLog[];
   }
 
-  async listPortalJobs(filter: PortalJobsFilter = {}): Promise<JobRecord[]> {
-    const safeLimit = Math.min(200, Math.max(1, filter.limit ?? 50));
-    const { data, error } = await this.supabase
+  async listPortalJobsPaginated(filter: PortalJobsFilter = {}): Promise<PaginatedPortalJobs> {
+    const safeLimit = Math.min(200, Math.max(1, Math.floor(filter.limit ?? 15)));
+    const requestedPage = Math.max(1, Math.floor(filter.page ?? 1));
+    const searchQuery = (filter.search ?? "").trim().toLowerCase();
+
+    let query = this.supabase
       .from(JOBS_TABLE)
       .select(
         "job_id, repo_url, branch, commit_sha, changed_files, status, result_path, metadata, error, created_at, updated_at"
-      )
-      .order("created_at", { ascending: false })
-      .limit(safeLimit * 2);
+      );
 
-    if (error || !Array.isArray(data)) return [];
+    if (
+      filter.status &&
+      (filter.status === "processing" || filter.status === "done" || filter.status === "failed")
+    ) {
+      query = query.eq("status", filter.status);
+    }
+
+    const { data, error } = await query
+      .order("created_at", { ascending: false })
+      .limit(1000);
+
+    if (error || !Array.isArray(data)) {
+      return {
+        jobs: [],
+        total: 0,
+        page: 1,
+        limit: safeLimit,
+        totalPages: 1,
+      };
+    }
 
     const filtered = (data as JobRecord[]).filter((job) => {
       if (filter.status && job.status !== filter.status) return false;
@@ -473,10 +504,46 @@ export class SupabaseApiKeyStore implements ApiKeyStore {
         const owner = job.owner_user_id ?? (job.metadata?.owner_user_id as string | undefined);
         if (owner !== filter.ownerUserId) return false;
       }
+      if (searchQuery) {
+        const keyName =
+          typeof job.metadata?.api_key_name === "string" ? job.metadata.api_key_name : "";
+        const errCode = job.error?.code ?? "";
+        const haystack = [
+          job.job_id,
+          job.repo_url,
+          job.branch,
+          job.commit_sha ?? "",
+          keyName,
+          errCode,
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(searchQuery)) return false;
+      }
       return true;
     });
 
-    return filtered.slice(0, safeLimit);
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / safeLimit));
+    const page = Math.min(requestedPage, totalPages);
+    const offset = (page - 1) * safeLimit;
+
+    return {
+      jobs: filtered.slice(offset, offset + safeLimit),
+      total,
+      page,
+      limit: safeLimit,
+      totalPages,
+    };
+  }
+
+  async listPortalJobs(filter: PortalJobsFilter = {}): Promise<JobRecord[]> {
+    const result = await this.listPortalJobsPaginated({
+      ...filter,
+      page: filter.page ?? 1,
+      limit: filter.limit ?? 50,
+    });
+    return result.jobs;
   }
 
   async getUsageOverview(ownerUserId?: string): Promise<PortalUsageOverview> {

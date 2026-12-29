@@ -51,7 +51,12 @@ export {
 export {
   buildModuleDependencyEdges,
   buildStaticFallbackOverviewDoc,
+  computeIncrementalOverviewDiffSummary,
   generateOverviewDocumentWithSelfCheck,
+  patchOverviewDocumentWithSelfCheck,
+  type IncrementalOverviewDiffSummary,
+  type IncrementalOverviewPatchParams,
+  type IncrementalOverviewPatchResult,
   type ModuleDependencyEdge,
   type OverviewGenerationParams,
   type OverviewGenerationResult,
@@ -82,4 +87,17 @@ export {
   type PromptInjectionScanResult,
   type UntrustedSourceMeta,
 } from "./promptGuard.js";
+export {
+  AimdConcurrencyController,
+  DEFAULT_AIMD_RECOVERY_SUCCESS_STREAK,
+  DEFAULT_LLM_MIN_START_GAP_MS,
+  DEFAULT_LLM_TARGET_RPM,
+  DEFAULT_RATE_LIMIT_COOLDOWN_MS,
+  resolveAimdRecoveryStreak,
+  resolveLlmMinStartGapMs,
+  resolveLlmTargetRpm,
+  RpmTokenBucket,
+  type AimdConcurrencyOptions,
+  type RpmTokenBucketOptions,
+} from "./ratePacer.js";
 export * from "./harnessTypes.js";

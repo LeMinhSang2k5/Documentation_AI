@@ -118,6 +118,8 @@ export interface RepositoryCodeMapResult {
   parsedFiles: ParsedFile[];
   codeMap: CodeMapNode[];
   fullCodeMap: CodeMapNode[];
+  /** Các đường dẫn trong `changed_files` bị bỏ qua (không tồn tại/đã xóa, phi-code, thư mục bị loại, quá dung lượng hoặc auto-generated) */
+  skippedChangedFiles: string[];
 }
 
 export async function analyzeRepositoryToCodeMap(
@@ -140,6 +142,7 @@ export async function analyzeRepositoryToCodeMap(
       parsedFiles: allParsedFiles,
       codeMap: fullCodeMap,
       fullCodeMap,
+      skippedChangedFiles: [],
     };
   }
 
@@ -147,10 +150,20 @@ export async function analyzeRepositoryToCodeMap(
   const filteredParsed = allParsedFiles.filter((f) => validChanged.has(f.file_path));
   const filteredCodeMap = fullCodeMap.filter((node) => validChanged.has(node.file_path));
 
+  const parsedPathSet = new Set(filteredParsed.map((f) => f.file_path));
+  const skippedChangedFiles = Array.from(
+    new Set(
+      changedFiles
+        .map((rawPath) => rawPath.trim().replace(/\\/g, "/").replace(/^\/+/, ""))
+        .filter((normalized) => normalized.length > 0 && !parsedPathSet.has(normalized))
+    )
+  ).sort((a, b) => a.localeCompare(b));
+
   return {
     projectInfo,
     parsedFiles: filteredParsed,
     codeMap: filteredCodeMap,
     fullCodeMap,
+    skippedChangedFiles,
   };
 }

@@ -602,4 +602,171 @@ describe("Developer Web Portal, Multi-Tenant API Keys (SHA-256) & RBAC", () => {
     const firstOverview = await apiKeyStore.getUsageOverview("u-first");
     expect(firstOverview.total_jobs).toBe(1);
   });
+
+  it("GET /api/v1/portal/jobs hỗ trợ phân trang chuẩn (page, limit, total, total_pages) và tìm kiếm q", async () => {
+    // Khởi tạo admin profile trước
+    await request(app).get("/api/v1/portal/me").set("Authorization", "Bearer jwt-admin");
+
+    for (let i = 1; i <= 5; i++) {
+      await jobStore.create({
+        job_id: `doc_job_page_0${i}`,
+        repo_url: i % 2 === 0 ? "https://github.com/example/alpha-repo" : "https://github.com/example/beta-repo",
+        branch: i === 5 ? "develop" : "main",
+        commit_sha: null,
+        changed_files: [],
+        status: i <= 3 ? "done" : "failed",
+        result_path: null,
+        code_map: null,
+        documents: null,
+        metadata: { owner_user_id: "u-admin" },
+        error: i > 3 ? { code: "COMMIT_NOT_FOUND", message: "missing" } : null,
+      });
+    }
+
+    // Trang 1 (limit=2) -> 2 bản ghi, total=5, total_pages=3
+    const p1 = await request(app)
+      .get("/api/v1/portal/jobs?scope=all&page=1&limit=2")
+      .set("Authorization", "Bearer jwt-admin");
+    expect(p1.status).toBe(200);
+    expect(p1.body.jobs).toHaveLength(2);
+    expect(p1.body.pagination).toEqual({
+      page: 1,
+      limit: 2,
+      total: 5,
+      total_pages: 3,
+      has_prev: false,
+      has_next: true,
+    });
+
+    // Trang 3 (cuối) -> 1 bản ghi, has_prev=true, has_next=false
+    const p3 = await request(app)
+      .get("/api/v1/portal/jobs?scope=all&page=3&limit=2")
+      .set("Authorization", "Bearer jwt-admin");
+    expect(p3.status).toBe(200);
+    expect(p3.body.jobs).toHaveLength(1);
+    expect(p3.body.pagination).toMatchObject({
+      page: 3,
+      total: 5,
+      total_pages: 3,
+      has_prev: true,
+      has_next: false,
+    });
+
+    // Tìm kiếm q=alpha-repo -> chỉ còn 2 bản ghi
+    const searchRes = await request(app)
+      .get("/api/v1/portal/jobs?scope=all&q=alpha-repo&page=1&limit=10")
+      .set("Authorization", "Bearer jwt-admin");
+    expect(searchRes.status).toBe(200);
+    expect(searchRes.body.jobs).toHaveLength(2);
+    expect(searchRes.body.pagination.total).toBe(2);
+  });
+
+  it("GET /api/v1/portal/jobs/:job_id/logs/stream hỗ trợ Proof-of-Key Ownership cho Playground và vẫn chặn key sai", async () => {
+    // Khởi tạo Admin + Dev A + nâng Dev A lên developer
+    await request(app).get("/api/v1/portal/me").set("Authorization", "Bearer jwt-admin");
+    await request(app).get("/api/v1/portal/me").set("Authorization", "Bearer jwt-dev-a");
+    await request(app)
+      .patch("/api/v1/portal/admin/users/u-dev-a")
+      .set("Authorization", "Bearer jwt-admin")
+      .send({ role: "developer" });
+
+    // Admin tạo Service Key, Dev A tạo Sandbox Key riêng
+    const adminKeyRes = await request(app)
+      .post("/api/v1/portal/keys")
+      .set("Authorization", "Bearer jwt-admin")
+      .send({ name: "Admin Service Key", key_type: "service" });
+    expect(adminKeyRes.status).toBe(201);
+    const adminRawKey = adminKeyRes.body.raw_key as string;
+    const adminKeyId = adminKeyRes.body.key.id as string;
+
+    const devKeyRes = await request(app)
+      .post("/api/v1/portal/keys")
+      .set("Authorization", "Bearer jwt-dev-a")
+      .send({ name: "Dev A Sandbox", key_type: "sandbox" });
+    expect(devKeyRes.status).toBe(201);
+    const devRawKey = devKeyRes.body.raw_key as string;
+
+    // Tạo 1 job thuộc Admin Key và 1 job thuộc static .env API_KEY
+    await jobStore.create({
+      job_id: "doc_job_admin_key_stream",
+      repo_url: "https://github.com/example/admin-repo",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+      status: "done",
+      result_path: null,
+      code_map: null,
+      documents: null,
+      metadata: { owner_user_id: "u-admin", api_key_id: adminKeyId },
+      error: null,
+    });
+    await jobStore.create({
+      job_id: "doc_job_env_key_stream",
+      repo_url: "https://github.com/example/env-repo",
+      branch: "main",
+      commit_sha: null,
+      changed_files: [],
+      status: "done",
+      result_path: null,
+      code_map: null,
+      documents: null,
+      metadata: {},
+      error: null,
+    });
+
+    // 1. Dev A KHÔNG gửi X-API-Key -> vẫn bị chặn 404 (giữ chặt RBAC)
+    const noKeyRes = await request(app)
+      .get("/api/v1/portal/jobs/doc_job_admin_key_stream/logs/stream")
+      .set("Authorization", "Bearer jwt-dev-a");
+    expect(noKeyRes.status).toBe(404);
+
+    // 2. Dev A gửi key CỦA CHÍNH MÌNH (không khớp api_key_id của job Admin) -> vẫn bị chặn 404
+    const wrongKeyRes = await request(app)
+      .get("/api/v1/portal/jobs/doc_job_admin_key_stream/logs/stream")
+      .set("Authorization", "Bearer jwt-dev-a")
+      .set("X-API-Key", devRawKey);
+    expect(wrongKeyRes.status).toBe(404);
+
+    // 3. Dev A gửi đúng Admin Key đã tạo job trên Playground -> mở khóa stream thành công (200 SSE)
+    const validAdminKeyRes = await request(app)
+      .get("/api/v1/portal/jobs/doc_job_admin_key_stream/logs/stream")
+      .set("Authorization", "Bearer jwt-dev-a")
+      .set("X-API-Key", adminRawKey);
+    expect(validAdminKeyRes.status).toBe(200);
+    expect(validAdminKeyRes.headers["content-type"]).toContain("text/event-stream");
+    expect(validAdminKeyRes.text).toContain("event: end");
+
+    // 4. Dev A gửi đúng static .env API_KEY cho job tạo từ .env -> mở khóa thành công; gửi key khác -> 404
+    const envWrongRes = await request(app)
+      .get("/api/v1/portal/jobs/doc_job_env_key_stream/logs/stream")
+      .set("Authorization", "Bearer jwt-dev-a")
+      .set("X-API-Key", devRawKey);
+    expect(envWrongRes.status).toBe(404);
+
+    const envValidRes = await request(app)
+      .get("/api/v1/portal/jobs/doc_job_env_key_stream/logs/stream")
+      .set("Authorization", "Bearer jwt-dev-a")
+      .set("X-API-Key", "env-legacy-team22-secret");
+    expect(envValidRes.status).toBe(200);
+    expect(envValidRes.headers["content-type"]).toContain("text/event-stream");
+    expect(envValidRes.text).toContain(": connected");
+
+    // 5. Endpoint snapshot JSON GET /logs cũng áp dụng đúng RBAC + Proof-of-Key Ownership
+    const snapshotBlocked = await request(app)
+      .get("/api/v1/portal/jobs/doc_job_admin_key_stream/logs")
+      .set("Authorization", "Bearer jwt-dev-a");
+    expect(snapshotBlocked.status).toBe(404);
+
+    const snapshotAllowed = await request(app)
+      .get("/api/v1/portal/jobs/doc_job_admin_key_stream/logs?after_seq=0")
+      .set("Authorization", "Bearer jwt-dev-a")
+      .set("X-API-Key", adminRawKey);
+    expect(snapshotAllowed.status).toBe(200);
+    expect(snapshotAllowed.body).toMatchObject({
+      job_id: "doc_job_admin_key_stream",
+      status: "done",
+      logs: [],
+      last_seq: 0,
+    });
+  });
 });

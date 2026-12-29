@@ -513,6 +513,72 @@ describe("Developer Web Portal, Multi-Tenant API Keys (SHA-256) & RBAC", () => {
     expect(adminOverview.body.overview.done_jobs).toBe(1);
   });
 
+  it("Playground chạy job bằng phiên đăng nhập, dùng lại một key sandbox và vẫn chịu hạn mức", async () => {
+    const run = (jwt: string) =>
+      request(app)
+        .post("/api/v1/portal/playground/analyze")
+        .set("Authorization", `Bearer ${jwt}`)
+        .send({ repo_url: "https://github.com/org/demo", branch: "main", changed_files: [] });
+
+    // User đầu tiên của hệ thống tự thành admin, nên tạo admin trước
+    await request(app).get("/api/v1/portal/me").set("Authorization", "Bearer jwt-admin");
+
+    // Không có phiên đăng nhập, hoặc chỉ là viewer thì không chạy được
+    expect((await request(app).post("/api/v1/portal/playground/analyze").send({})).status).toBe(401);
+    expect((await run("jwt-viewer")).status).toBe(403);
+
+    await request(app).get("/api/v1/portal/me").set("Authorization", "Bearer jwt-dev-a");
+    await request(app)
+      .patch("/api/v1/portal/admin/users/u-dev-a")
+      .set("Authorization", "Bearer jwt-admin")
+      .send({ role: "developer" });
+
+    // Hai request đồng thời không tạo ra hai key
+    const [first, second] = await Promise.all([run("jwt-dev-a"), run("jwt-dev-a")]);
+    expect([first.status, second.status]).toEqual([202, 202]);
+    expect(first.body.raw_key).toBeUndefined();
+
+    const keys = await apiKeyStore.listKeys({ ownerUserId: "u-dev-a" });
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).toMatchObject({ name: "Default", key_type: "sandbox" });
+    const job = await jobStore.get(first.body.job_id);
+    expect(job?.metadata).toMatchObject({ owner_user_id: "u-dev-a", api_key_id: keys[0]!.id });
+
+    // Hết hạn mức ngày của key thì bị chặn như gọi API thường
+    await apiKeyStore.updateKey(keys[0]!.id, { daily_job_quota: 2 });
+    const overQuota = await run("jwt-dev-a");
+    expect(overQuota.status).toBe(429);
+    expect(overQuota.body.error.code).toBe("DAILY_QUOTA_EXCEEDED");
+
+    await apiKeyStore.updateKey(keys[0]!.id, { is_active: false });
+    const paused = await run("jwt-dev-a");
+    expect(paused.status).toBe(403);
+    expect(paused.body.error.code).toBe("DEFAULT_KEY_DISABLED");
+
+    // Key Default bị khóa thao tác, kể cả với admin; admin chỉ chỉnh được hạn mức
+    const keyUrl = `/api/v1/portal/keys/${keys[0]!.id}`;
+    const asUser = (jwt: string) => ({ Authorization: `Bearer ${jwt}` });
+    for (const jwt of ["jwt-dev-a", "jwt-admin"]) {
+      const blocked = [
+        await request(app).patch(keyUrl).set(asUser(jwt)).send({ is_active: false }),
+        await request(app).patch(keyUrl).set(asUser(jwt)).send({ name: "Khác" }),
+        await request(app).post(`${keyUrl}/rotate`).set(asUser(jwt)),
+        await request(app).delete(keyUrl).set(asUser(jwt)),
+      ];
+      expect(blocked.map((r) => r.status)).toEqual([403, 403, 403, 403]);
+    }
+    const limits = await request(app).patch(keyUrl).set(asUser("jwt-admin")).send({ daily_job_quota: 20 });
+    expect(limits.status).toBe(200);
+
+    // Không ai tự tạo được key trùng tên
+    const reserved = await request(app)
+      .post("/api/v1/portal/keys")
+      .set(asUser("jwt-dev-a"))
+      .send({ name: "default" });
+    expect(reserved.status).toBe(400);
+    expect(reserved.body.error.code).toBe("KEY_NAME_RESERVED");
+  });
+
   it("SupabaseApiKeyStore: xử lý khóa hết hạn, cache hit, tự phong admin user đầu tiên, lọc jobs & thống kê failed/processing", async () => {
     delete process.env.PORTAL_ADMIN_EMAILS;
 
@@ -661,6 +727,41 @@ describe("Developer Web Portal, Multi-Tenant API Keys (SHA-256) & RBAC", () => {
     expect(searchRes.body.pagination.total).toBe(2);
   });
 
+  it("GET /api/v1/portal/keys?scope=all trả email chủ key cho admin, người khác không thấy key của ai", async () => {
+    const as = (jwt: string) => `Bearer ${jwt}`;
+    await request(app).get("/api/v1/portal/me").set("Authorization", as("jwt-admin"));
+    await request(app).get("/api/v1/portal/me").set("Authorization", as("jwt-dev-a"));
+    await request(app)
+      .patch("/api/v1/portal/admin/users/u-dev-a")
+      .set("Authorization", as("jwt-admin"))
+      .send({ role: "developer" });
+    for (const [jwt, name] of [
+      ["jwt-admin", "Admin key"],
+      ["jwt-dev-a", "Dev key"],
+    ] as const) {
+      const created = await request(app)
+        .post("/api/v1/portal/keys")
+        .set("Authorization", as(jwt))
+        .send({ name, key_type: "sandbox" });
+      expect(created.status).toBe(201);
+    }
+
+    type Listed = { name: string; owner_email?: string | null };
+    const list = async (jwt: string) => {
+      const res = await request(app)
+        .get("/api/v1/portal/keys?scope=all")
+        .set("Authorization", as(jwt));
+      expect(res.status).toBe(200);
+      return (res.body.keys as Listed[]).map((k) => [k.name, k.owner_email]);
+    };
+
+    expect((await list("jwt-admin")).sort()).toEqual([
+      ["Admin key", "admin@fpt.edu.vn"],
+      ["Dev key", "deva@team22.dev"],
+    ]);
+    expect(await list("jwt-dev-a")).toEqual([["Dev key", undefined]]);
+  });
+
   it("GET /api/v1/portal/jobs/:job_id/logs/stream hỗ trợ Proof-of-Key Ownership cho Playground và vẫn chặn key sai", async () => {
     // Khởi tạo Admin + Dev A + nâng Dev A lên developer
     await request(app).get("/api/v1/portal/me").set("Authorization", "Bearer jwt-admin");
@@ -768,5 +869,64 @@ describe("Developer Web Portal, Multi-Tenant API Keys (SHA-256) & RBAC", () => {
       logs: [],
       last_seq: 0,
     });
+  });
+
+  it("Playground dùng API key người dùng nhập; để trống thì dùng key Default", async () => {
+    const asUser = (jwt: string) => ({ Authorization: `Bearer ${jwt}` });
+    const run = (repo: string, apiKey?: string) => {
+      const req = request(app).post("/api/v1/portal/playground/analyze").set(asUser("jwt-dev-a"));
+      if (apiKey !== undefined) req.set("X-API-Key", apiKey);
+      return req.send({ repo_url: `https://github.com/org/${repo}`, branch: "main", changed_files: [] });
+    };
+    const createKey = async (jwt: string, name: string, key_type: string) =>
+      (await request(app).post("/api/v1/portal/keys").set(asUser(jwt)).send({ name, key_type })).body as {
+        raw_key: string;
+        key: { id: string };
+      };
+
+    await request(app).get("/api/v1/portal/me").set(asUser("jwt-admin"));
+    await request(app).get("/api/v1/portal/me").set(asUser("jwt-dev-a"));
+    await request(app)
+      .patch("/api/v1/portal/admin/users/u-dev-a")
+      .set(asUser("jwt-admin"))
+      .send({ role: "developer" });
+    const own = await createKey("jwt-dev-a", "Key riêng", "sandbox");
+    const readonly = await createKey("jwt-dev-a", "Chỉ đọc", "readonly");
+    const shared = await createKey("jwt-admin", "Key dùng chung", "service");
+
+    // Có nhập key: job tính cho đúng key đó và không tạo key Default
+    const withOwn = await run("own", ` ${own.raw_key} `);
+    expect(withOwn.status).toBe(202);
+    expect((await jobStore.get(withOwn.body.job_id))?.metadata).toMatchObject({ api_key_id: own.key.id });
+    const names = async () =>
+      (await apiKeyStore.listKeys({ ownerUserId: "u-dev-a" })).map((key) => key.name);
+    expect(await names()).not.toContain("Default");
+
+    // Key sai hoặc thiếu quyền: báo lỗi, không âm thầm chuyển sang key Default
+    const invalid = await run("invalid", "docai_live_khong-ton-tai");
+    expect([invalid.status, invalid.body.error.code]).toEqual([401, "INVALID_API_KEY"]);
+    const noScope = await run("readonly", readonly.raw_key);
+    expect([noScope.status, noScope.body.error.code]).toEqual([403, "INSUFFICIENT_SCOPE"]);
+    expect(await names()).not.toContain("Default");
+
+    // Để trống: dùng key Default
+    const blank = await run("blank", "  ");
+    expect(blank.status).toBe(202);
+    const defaultKey = (await apiKeyStore.listKeys({ ownerUserId: "u-dev-a" })).find(
+      (key) => key.name === "Default"
+    );
+    expect((await jobStore.get(blank.body.job_id))?.metadata).toMatchObject({ api_key_id: defaultKey!.id });
+
+    // Key của người khác: chỉ xem được job khi gửi kèm đúng key đã tạo ra nó
+    const withShared = await run("shared", shared.raw_key);
+    expect(withShared.status).toBe(202);
+    const detail = (apiKey?: string) => {
+      const req = request(app).get(`/api/v1/portal/jobs/${withShared.body.job_id}`).set(asUser("jwt-dev-a"));
+      if (apiKey) req.set("X-API-Key", apiKey);
+      return req;
+    };
+    expect((await detail()).status).toBe(404);
+    expect((await detail(own.raw_key)).status).toBe(404);
+    expect((await detail(shared.raw_key)).status).toBe(200);
   });
 });

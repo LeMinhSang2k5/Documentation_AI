@@ -77,9 +77,9 @@ export function buildOpenApiSpec(serverUrl: string = "/"): Record<string, unknow
             commit_sha: {
               type: "string",
               nullable: true,
-              pattern: "^[0-9a-fA-F]{6,40}$",
+              pattern: "^[0-9a-fA-F]{6,64}$",
               description:
-                "Mã commit SHA (6–40 ký tự hex; khuyên dùng đủ 40 ký tự cho commit lịch sử). Bỏ trống hoặc `null` để tự lấy commit HEAD mới nhất của nhánh. Chính sách Strict: commit không tồn tại/không fetch được sẽ đánh dấu job `failed` với mã `COMMIT_NOT_FOUND`.",
+                "Mã commit SHA (6–64 ký tự hex; khuyên dùng SHA đầy đủ cho commit lịch sử: 40 ký tự với repo SHA-1, 64 với repo SHA-256). Bỏ trống hoặc `null` để tự lấy commit HEAD mới nhất của nhánh. Chính sách Strict: commit không tồn tại/không fetch được sẽ đánh dấu job `failed` với mã `COMMIT_NOT_FOUND`.",
               example: null,
             },
             changed_files: {

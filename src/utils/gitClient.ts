@@ -79,6 +79,11 @@ export interface ParsedGithubRepo {
   normalizedUrl: string;
 }
 
+/** Mã commit đầy đủ: 40 ký tự hex (repo SHA-1) hoặc 64 ký tự hex (repo SHA-256). */
+export const FULL_COMMIT_SHA_RE = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
+/** Mã commit client gửi lên, có thể rút gọn. */
+export const COMMIT_SHA_RE = /^[0-9a-fA-F]{6,64}$/;
+
 export interface ClonedRepositoryInfo {
   repoDir: string;
   branch: string;
@@ -121,7 +126,7 @@ export class GitCommitNotFoundError extends Error {
     public readonly repoUrl: string
   ) {
     super(
-      `Commit '${commitSha}' could not be fetched from remote repository ${repoUrl} (verify commit exists or pass full 40-char SHA)`
+      `Commit '${commitSha}' could not be fetched from remote repository ${repoUrl} (verify commit exists or pass the full SHA)`
     );
     this.name = "GitCommitNotFoundError";
   }
@@ -183,7 +188,7 @@ function isRemoteBranchNotFoundError(err: unknown): boolean {
 }
 
 /**
- * Tra cứu nhanh mã commit SHA (40 ký tự hex) mới nhất của một nhánh GitHub bằng `git ls-remote`
+ * Tra cứu nhanh mã commit SHA đầy đủ mới nhất của một nhánh GitHub bằng `git ls-remote`
  * mà KHÔNG cần clone mã nguồn (tốn ~0.3–0.5s, dùng cho kiểm tra cache thông minh khi `commit_sha = null`).
  * - Chính sách Strict (Zero-Trust): nếu `requestedBranch` được chỉ định thì CHỈ khớp đúng `refs/heads/<branch>`;
  *   nếu nhánh không tồn tại trên remote thì trả về `null` (tuyệt đối không fallback sang `HEAD` nhánh khác để tránh hit cache sai).
@@ -233,7 +238,7 @@ export async function resolveGithubBranchHeadCommit(
       const parts = line.split(/\s+/);
       const sha = parts[0];
       const ref = parts[1];
-      if (!sha || !ref || !/^[0-9a-fA-F]{40}$/.test(sha)) continue;
+      if (!sha || !ref || !FULL_COMMIT_SHA_RE.test(sha)) continue;
       if (branchRef && ref === branchRef) {
         branchSha = sha.toLowerCase();
       } else if (!branchRef && ref === "HEAD") {
@@ -291,7 +296,7 @@ export async function cloneGithubRepository(
   }
 
   const trimmedCommit = requestedCommitSha?.trim();
-  if (trimmedCommit && !/^[0-9a-fA-F]{6,40}$/.test(trimmedCommit)) {
+  if (trimmedCommit && !COMMIT_SHA_RE.test(trimmedCommit)) {
     throw new GitCommitNotFoundError(trimmedCommit, safeRepo.normalizedUrl);
   }
 
@@ -302,6 +307,7 @@ export async function cloneGithubRepository(
   // - Nếu `commit_sha` khác HEAD (hoặc không truyền branch): `init + fetch --depth 1 origin <commit_sha>` trực tiếp
   //   thay vì tốn 5–15s clone toàn bộ nhánh HEAD rồi mới phát hiện `COMMIT_NOT_FOUND`.
   let useDirectCommitFetch = false;
+  let branchHeadSha: string | null = null;
   if (trimmedCommit) {
     if (hasValidBranch && trimmedBranch) {
       const branchRef = `refs/heads/${trimmedBranch}`;
@@ -310,12 +316,11 @@ export async function cloneGithubRepository(
         [...SAFE_GIT_CONFIG_ARGS, "ls-remote", "--", cloneUrl, branchRef],
         { env: gitEnv, timeout: 15_000 }
       );
-      let branchHeadSha: string | null = null;
       for (const rawLine of lsOut.split(/\r?\n/)) {
         const line = rawLine.trim();
         if (!line) continue;
         const [sha, ref] = line.split(/\s+/);
-        if (sha && ref === branchRef && /^[0-9a-fA-F]{40}$/.test(sha)) {
+        if (sha && ref === branchRef && FULL_COMMIT_SHA_RE.test(sha)) {
           branchHeadSha = sha.toLowerCase();
           break;
         }
@@ -331,10 +336,12 @@ export async function cloneGithubRepository(
 
   if (useDirectCommitFetch && trimmedCommit) {
     await fs.mkdir(resolvedTarget, { recursive: true });
+    // `git init` mặc định tạo repo SHA-1, không fetch được từ repo SHA-256
+    const objectFormat = (branchHeadSha ?? trimmedCommit).length === 64 ? "sha256" : "sha1";
     try {
       await execFileAsync(
         "git",
-        [...SAFE_GIT_CONFIG_ARGS, "-C", resolvedTarget, "init"],
+        [...SAFE_GIT_CONFIG_ARGS, "-C", resolvedTarget, "init", `--object-format=${objectFormat}`],
         { env: gitEnv, timeout: 10_000 }
       );
       await execFileAsync(
@@ -471,7 +478,7 @@ export async function isCommitAncestor(
 ): Promise<boolean> {
   const baseSha = ancestorSha.trim();
   const targetSha = descendantSha.trim();
-  if (!/^[0-9a-fA-F]{7,40}$/.test(baseSha) || !/^[0-9a-fA-F]{7,40}$/.test(targetSha)) {
+  if (!/^[0-9a-fA-F]{7,64}$/.test(baseSha) || !/^[0-9a-fA-F]{7,64}$/.test(targetSha)) {
     return false;
   }
   if (baseSha.toLowerCase() === targetSha.toLowerCase()) {
@@ -546,7 +553,7 @@ export async function isCommitAncestor(
  * Lấy danh sách các đường dẫn tệp tương đối (POSIX `/`) đã thay đổi giữa `baseCommitSha` (từ job `done` cũ)
  * và `targetCommitSha` (commit hiện tại của repo vừa clone) để phục vụ **Auto-Incremental Doc Reuse**.
  * - Dùng `buildSafeGitEnv()` (SEC-08) và `SAFE_GIT_CONFIG_ARGS` (SEC-04).
- * - Nếu không thể fetch commit nền (VD: repo vừa force-push/rebase hoặc không đủ 40-char SHA),
+ * - Nếu không thể fetch commit nền (VD: repo vừa force-push/rebase hoặc thiếu SHA đầy đủ),
  *   trả về `null` an toàn để pipeline tự fallback về phân tích toàn phần.
  */
 export async function diffChangedFilesBetweenCommits(
@@ -557,7 +564,7 @@ export async function diffChangedFilesBetweenCommits(
 ): Promise<string[] | null> {
   const baseSha = baseCommitSha.trim();
   const targetSha = targetCommitSha.trim();
-  if (!/^[0-9a-fA-F]{40}$/.test(baseSha) || !/^[0-9a-fA-F]{7,40}$/.test(targetSha)) {
+  if (!FULL_COMMIT_SHA_RE.test(baseSha) || !/^[0-9a-fA-F]{7,64}$/.test(targetSha)) {
     return null;
   }
   if (targetSha.toLowerCase().startsWith(baseSha.toLowerCase())) {

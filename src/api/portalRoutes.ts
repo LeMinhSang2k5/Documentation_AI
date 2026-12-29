@@ -1,12 +1,21 @@
 import crypto from "node:crypto";
-import { Router, type RequestHandler } from "express";
+import { Router, type RequestHandler, type Response } from "express";
 import { z } from "zod";
 import { hashApiKey, KEY_TYPE_DEFAULTS, type ApiKeyStore } from "../storage/apiKeyStore.js";
 import type { JobStore } from "../storage/jobStore.js";
-import type { ApiKeyScope, ApiKeyType, PortalUserRole } from "../types/index.js";
+import type {
+  ApiKeyScope,
+  ApiKeyType,
+  PortalProfile,
+  PortalUserRole,
+  PublicApiKeyRecord,
+} from "../types/index.js";
+import { subscribeJobEvents } from "../utils/jobEventBus.js";
 import { getJobLogHistory, subscribeJobLogs } from "../utils/jobLogBus.js";
-import type { AuthenticatedRequest } from "./auth.js";
+import { requireApiScope, resolveApiKey, type AuthenticatedRequest } from "./auth.js";
+import { createDocsController, type DocsControllerOptions } from "./controller.js";
 import type { JobQueue } from "./jobQueue.js";
+import { createApiKeyRateLimiter } from "./rateLimit.js";
 
 export interface VerifiedJwtUser {
   id: string;
@@ -21,7 +30,11 @@ export interface PortalRouterOptions {
   jobStore: JobStore;
   jobQueue: JobQueue;
   verifyJwt: PortalJwtVerifier;
+  docsOptions?: DocsControllerOptions;
 }
+
+/** Kết nối sự kiện tự đóng sau thời gian này để client mở lại, nhờ đó JWT và quyền luôn được kiểm tra lại. */
+const EVENT_STREAM_MAX_AGE_MS = 10 * 60_000;
 
 const createKeySchema = z.object({
   name: z.string().trim().min(2, "Key name must be at least 2 characters").max(80),
@@ -155,8 +168,8 @@ function timingSafeCompareApiKey(a: string, b: string): boolean {
 }
 
 /**
- * Xác thực Proof-of-Key Ownership cho Playground Live Log:
- * Chỉ mở khóa stream log của đúng job do chính `X-API-Key` gửi kèm tạo ra,
+ * Xác thực Proof-of-Key Ownership cho job chạy từ Playground:
+ * Chỉ mở khóa chi tiết và log của đúng job do chính `X-API-Key` gửi kèm tạo ra,
  * tuyệt đối không nới lỏng RBAC sang job của key khác.
  */
 async function hasProofOfJobApiKey(
@@ -193,6 +206,127 @@ async function hasProofOfJobApiKey(
   return false;
 }
 
+export const DEFAULT_KEY_NAME = "Default";
+
+/** Key do server tạo cho Playground: không ai đổi tên, tạm dừng, xoay hay thu hồi được. */
+function isDefaultKey(key: Pick<PublicApiKeyRecord, "name" | "key_type">): boolean {
+  return key.name === DEFAULT_KEY_NAME && key.key_type === "sandbox";
+}
+
+/** Giữ riêng tên "Default" để key người dùng tự tạo không bị nhầm với key của server. */
+function isReservedKeyName(name: string): boolean {
+  return name.trim().toLowerCase() === DEFAULT_KEY_NAME.toLowerCase();
+}
+
+function rejectLockedKey(res: Response): void {
+  res.status(403).json({
+    error: {
+      code: "DEFAULT_KEY_LOCKED",
+      message: "The Default key is managed by the system and cannot be changed",
+    },
+  });
+}
+
+function rejectReservedName(res: Response): void {
+  res.status(400).json({
+    error: {
+      code: "KEY_NAME_RESERVED",
+      message: "The name 'Default' is reserved. Choose another name",
+    },
+  });
+}
+
+/**
+ * Chọn API key cho job chạy từ Playground: dùng key gửi kèm trong `X-API-Key`,
+ * để trống thì dùng key Default của người đang đăng nhập.
+ * Mỗi người dùng có đúng một key sandbox tên "Default" do server tự tạo (không ai thấy raw key),
+ * nhờ vậy job vẫn đi qua cùng hạn mức ngày, rate limit và thống kê như key thường.
+ */
+function createPlaygroundKeyMiddleware(apiKeyStore: ApiKeyStore): RequestHandler {
+  // Gộp các request đồng thời của cùng một người để không tạo hai key
+  const pending = new Map<string, Promise<PublicApiKeyRecord>>();
+
+  async function findOrCreateKey(user: PortalProfile): Promise<PublicApiKeyRecord> {
+    const keys = await apiKeyStore.listKeys({ ownerUserId: user.user_id });
+    const existing = keys.find(
+      (key) =>
+        isDefaultKey(key) &&
+        !key.revoked_at &&
+        (!key.expires_at || new Date(key.expires_at).getTime() > Date.now())
+    );
+    if (existing) return existing;
+
+    const { record } = await apiKeyStore.createKey({
+      ownerUserId: user.user_id,
+      name: DEFAULT_KEY_NAME,
+      keyType: "sandbox",
+    });
+    await apiKeyStore.recordAuditLog({
+      actorUserId: user.user_id,
+      actorEmail: user.email,
+      action: "key.created",
+      targetType: "api_key",
+      targetId: record.id,
+      details: { name: record.name, key_type: record.key_type, source: "playground" },
+    });
+    return record;
+  }
+
+  return async (req, res, next) => {
+    try {
+      const typedKey = req.header("x-api-key")?.trim();
+      if (typedKey) {
+        const auth = await resolveApiKey(typedKey, apiKeyStore);
+        if (!auth) {
+          res.status(401).json({
+            error: {
+              code: "INVALID_API_KEY",
+              message: "This API key is invalid, disabled, expired or revoked",
+            },
+          });
+          return;
+        }
+        (req as AuthenticatedRequest).apiAuth = auth;
+        next();
+        return;
+      }
+
+      const user = (req as AuthenticatedRequest).portalUser!;
+      let lookup = pending.get(user.user_id);
+      if (!lookup) {
+        lookup = findOrCreateKey(user).finally(() => pending.delete(user.user_id));
+        pending.set(user.user_id, lookup);
+      }
+      const key = await lookup;
+
+      if (!key.is_active || !key.scopes.includes("docs:analyze")) {
+        res.status(403).json({
+          error: {
+            code: "DEFAULT_KEY_DISABLED",
+            message: "The Default key is disabled. Contact an administrator.",
+          },
+        });
+        return;
+      }
+
+      (req as AuthenticatedRequest).apiAuth = {
+        source: "db",
+        keyId: key.id,
+        ownerUserId: user.user_id,
+        name: key.name,
+        keyType: key.key_type,
+        scopes: key.scopes,
+        rateLimitPerMin: key.rate_limit_per_min,
+        dailyJobQuota: key.daily_job_quota,
+      };
+      apiKeyStore.touchLastUsed(key.id);
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
 export function createPortalRouter(options: PortalRouterOptions): Router {
   const { apiKeyStore, jobStore, jobQueue, verifyJwt } = options;
   const router = Router();
@@ -222,8 +356,17 @@ export function createPortalRouter(options: PortalRouterOptions): Router {
     try {
       const user = (req as AuthenticatedRequest).portalUser!;
       const wantsAll = req.query.scope === "all" && user.role === "admin";
-      const keys = await apiKeyStore.listKeys(wantsAll ? {} : { ownerUserId: user.user_id });
-      res.status(200).json({ keys });
+      if (!wantsAll) {
+        const keys = await apiKeyStore.listKeys({ ownerUserId: user.user_id });
+        res.status(200).json({ keys });
+        return;
+      }
+      // Danh sách của mọi người kèm email chủ key để admin biết key thuộc về ai
+      const [keys, users] = await Promise.all([apiKeyStore.listKeys({}), apiKeyStore.listProfiles()]);
+      const emails = new Map(users.map((u) => [u.user_id, u.email]));
+      res.status(200).json({
+        keys: keys.map((key) => ({ ...key, owner_email: emails.get(key.owner_user_id) ?? null })),
+      });
     } catch (err) {
       next(err);
     }
@@ -245,6 +388,10 @@ export function createPortalRouter(options: PortalRouterOptions): Router {
       }
 
       const data = parsed.data;
+      if (isReservedKeyName(data.name)) {
+        rejectReservedName(res);
+        return;
+      }
       const requestedType: ApiKeyType = data.key_type;
       if (user.role !== "admin" && requestedType === "service") {
         res.status(403).json({
@@ -315,6 +462,18 @@ export function createPortalRouter(options: PortalRouterOptions): Router {
       }
 
       const patch = parsed.data;
+      if (isDefaultKey(existing)) {
+        // Admin vẫn chỉnh được hạn mức; mọi thay đổi khác bị khóa
+        const changesOnlyLimits =
+          patch.name === undefined && patch.is_active === undefined && patch.expires_at === undefined;
+        if (user.role !== "admin" || !changesOnlyLimits) {
+          rejectLockedKey(res);
+          return;
+        }
+      } else if (patch.name !== undefined && isReservedKeyName(patch.name)) {
+        rejectReservedName(res);
+        return;
+      }
       const safePatch =
         user.role === "admin"
           ? patch
@@ -353,6 +512,10 @@ export function createPortalRouter(options: PortalRouterOptions): Router {
           res.status(404).json({ error: { code: "KEY_NOT_FOUND", message: "API key not found" } });
           return;
         }
+        if (isDefaultKey(existing)) {
+          rejectLockedKey(res);
+          return;
+        }
 
         const rotated = await apiKeyStore.rotateKey(keyId);
         if (!rotated) {
@@ -389,6 +552,10 @@ export function createPortalRouter(options: PortalRouterOptions): Router {
         res.status(404).json({ error: { code: "KEY_NOT_FOUND", message: "API key not found" } });
         return;
       }
+      if (isDefaultKey(existing)) {
+        rejectLockedKey(res);
+        return;
+      }
 
       const revoked = await apiKeyStore.revokeKey(keyId);
       await apiKeyStore.recordAuditLog({
@@ -405,6 +572,20 @@ export function createPortalRouter(options: PortalRouterOptions): Router {
       next(err);
     }
   });
+
+  // POST /api/v1/portal/playground/analyze -> Tạo job từ Playground bằng phiên đăng nhập (X-API-Key tùy chọn, bỏ trống thì dùng key Default)
+  router.post(
+    "/playground/analyze",
+    requirePortalRoles("admin", "developer"),
+    createPlaygroundKeyMiddleware(apiKeyStore),
+    requireApiScope("docs:analyze"),
+    createApiKeyRateLimiter({
+      scope: "analyze",
+      maxRequestsEnvVar: "ANALYZE_RATE_LIMIT_MAX",
+      defaultMaxRequests: 15,
+    }),
+    createDocsController(jobStore, jobQueue, { ...options.docsOptions, apiKeyStore }).analyzeRepo
+  );
 
   // GET /api/v1/portal/jobs -> Lịch sử các job phân tích có phân trang & tìm kiếm (chỉ admin xem ?scope=all)
   router.get("/jobs", async (req, res, next) => {
@@ -460,33 +641,43 @@ export function createPortalRouter(options: PortalRouterOptions): Router {
     }
   });
 
-  // GET /api/v1/portal/jobs/:job_id -> Xem chi tiết job (kèm kiểm tra quyền sở hữu / admin / viewer)
-  router.get("/jobs/:job_id", async (req, res, next) => {
-    try {
-      const user = (req as AuthenticatedRequest).portalUser!;
-      const jobId = String(req.params.job_id ?? "");
-      const job = await jobStore.get(jobId);
-      if (!job) {
-        res.status(404).json({ error: { code: "JOB_NOT_FOUND", message: "Job not found" } });
-        return;
-      }
+  // GET /api/v1/portal/events -> SSE báo ngay khi job được tạo, đổi tiến độ hoặc kết thúc.
+  // Admin nhận sự kiện của mọi job, người khác chỉ nhận job của mình.
+  router.get("/events", (req, res) => {
+    const user = (req as AuthenticatedRequest).portalUser!;
+    const seesAll = user.role === "admin";
 
-      const owner = job.owner_user_id ?? (job.metadata?.owner_user_id as string | undefined) ?? null;
-      if (user.role !== "admin" && owner !== user.user_id) {
-        res.status(404).json({ error: { code: "JOB_NOT_FOUND", message: "Job not found" } });
-        return;
-      }
+    res.status(200);
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
 
-      res.status(200).json({
-        job,
-        progress: job.status === "processing" ? (jobQueue.getProgress?.(job.job_id) ?? null) : null,
-      });
-    } catch (err) {
-      next(err);
-    }
+    const cleanup = () => {
+      clearInterval(heartbeat);
+      clearTimeout(maxAge);
+      unsubscribe();
+      if (!res.writableEnded) res.end();
+    };
+    const unsubscribe = subscribeJobEvents({
+      onJob: ({ event, ownerUserId }) => {
+        if (!seesAll && ownerUserId !== user.user_id) return;
+        res.write(`event: job\ndata: ${JSON.stringify(event)}\n\n`);
+      },
+      onClose: () => cleanup(),
+    });
+    const heartbeat = setInterval(() => res.write(": heartbeat\n\n"), 15_000);
+    heartbeat.unref?.();
+    const maxAge = setTimeout(cleanup, EVENT_STREAM_MAX_AGE_MS);
+    maxAge.unref?.();
+    res.on("close", cleanup);
+
+    // Gửi sau khi đã đăng ký nghe: client thấy dòng này thì không bỏ lỡ sự kiện nào nữa
+    res.write(": connected\n\n");
   });
 
-  const authorizeJobLogAccess = async (
+  const authorizeJobAccess = async (
     req: Parameters<RequestHandler>[0],
     res: Parameters<RequestHandler>[1]
   ) => {
@@ -510,10 +701,26 @@ export function createPortalRouter(options: PortalRouterOptions): Router {
     return { jobId, job };
   };
 
+  // GET /api/v1/portal/jobs/:job_id -> Xem chi tiết job (kèm kiểm tra quyền sở hữu / admin / viewer)
+  router.get("/jobs/:job_id", async (req, res, next) => {
+    try {
+      const authorized = await authorizeJobAccess(req, res);
+      if (!authorized) return;
+      const { job } = authorized;
+
+      res.status(200).json({
+        job,
+        progress: job.status === "processing" ? (jobQueue.getProgress?.(job.job_id) ?? null) : null,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // GET /api/v1/portal/jobs/:job_id/logs -> Lấy snapshot log JSON theo ?after_seq= (dùng cho nạp tức thì & dự phòng khi proxy/AV giữ buffer SSE)
   router.get("/jobs/:job_id/logs", async (req, res, next) => {
     try {
-      const authorized = await authorizeJobLogAccess(req, res);
+      const authorized = await authorizeJobAccess(req, res);
       if (!authorized) return;
 
       const afterSeq = Math.max(0, Math.floor(Number(req.query.after_seq) || 0));
@@ -535,7 +742,7 @@ export function createPortalRouter(options: PortalRouterOptions): Router {
   // GET /api/v1/portal/jobs/:job_id/logs/stream -> SSE live stream logs + replay lịch sử log theo job
   router.get("/jobs/:job_id/logs/stream", async (req, res, next) => {
     try {
-      const authorized = await authorizeJobLogAccess(req, res);
+      const authorized = await authorizeJobAccess(req, res);
       if (!authorized) return;
       const { jobId, job } = authorized;
 

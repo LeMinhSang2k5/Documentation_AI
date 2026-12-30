@@ -6,8 +6,10 @@
 export {
   LLMClient,
   normalizeSafeProviderBaseUrl,
+  parseOpenAISseStream,
   type LLMClientConfig,
   type LLMFallbackProviderConfig,
+  type ParsedOpenAICompletion,
 } from "./llmClient.js";
 export { MetricsTracker, type RunSummaryMetrics } from "./metrics.js";
 export {

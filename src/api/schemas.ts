@@ -83,13 +83,6 @@ export const analyzeRequestSchema = z.object({
       error: "granularity must be either 'module' or 'node'",
     })
     .optional(),
-
-  // Bỏ qua cache job `done` và AST hash reuse để ép quét sạch toàn bộ từ đầu (mặc định false)
-  force_refresh: z
-    .boolean({
-      error: "force_refresh must be a boolean",
-    })
-    .optional(),
 });
 
 /** Kiểu TypeScript suy diễn tự động từ `analyzeRequestSchema` sau khi đã validate & gán mặc định. */

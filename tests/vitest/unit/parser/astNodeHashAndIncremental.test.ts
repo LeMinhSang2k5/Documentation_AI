@@ -105,7 +105,7 @@ async function waitForJobTerminal(store: InMemoryJobStore, jobId: string): Promi
   throw new Error(`Timed out waiting for job ${jobId}`);
 }
 
-describe("Phần 4.C Bước 5: AST Function-Body Hash (file_header_hash + body_hash), 1-hop Blast Radius & force_refresh", () => {
+describe("Phần 4.C Bước 5: AST Function-Body Hash (lưu cục bộ node_hashes.json), 1-hop Blast Radius & DISABLE_JOB_CACHE", () => {
   let tmpRoot: string;
 
   beforeEach(async () => {
@@ -309,7 +309,7 @@ describe("Phần 4.C Bước 5: AST Function-Body Hash (file_header_hash + body_
     expect(formatOnly.reusedDocs).toHaveLength(6);
   });
 
-  it("End-to-End TreeSitterJobQueue + Controller force_refresh: lưu node_hashes, chỉ tái sinh đúng hàm đổi + 1-hop và cho phép force_refresh quét sạch", async () => {
+  it("End-to-End TreeSitterJobQueue + LocalFileStorage node_hashes.json: lưu tách khỏi Supabase metadata (0 Egress bloat), tái sinh đúng hàm đổi + 1-hop, 0-token khi chỉ format, và quét sạch qua DISABLE_JOB_CACHE=true", async () => {
     const prevDisable = process.env.DISABLE_JOB_CACHE;
     const prevReuse = process.env.ENABLE_AUTO_INCREMENTAL_REUSE;
     delete process.env.DISABLE_JOB_CACHE;
@@ -380,10 +380,16 @@ describe("Phần 4.C Bước 5: AST Function-Body Hash (file_header_hash + body_
       const done1 = await waitForJobTerminal(store, job1);
       expect(done1.status).toBe("done");
 
-      // Đã lưu metadata.node_hashes đủ 4 hàm, còn metrics.json chỉ ghi node_hashes_count (không phình dung lượng)
-      const savedHashes = extractNodeHashesFromMetadata(done1.metadata);
-      expect(savedHashes).not.toBeNull();
-      expect(Object.keys(savedHashes!)).toHaveLength(4);
+      // Đã lưu bảng hash ra file cục bộ `data/jobs/<job1>/node_hashes.json` (KHÔNG nhồi vào cột `metadata` trên Supabase để chống phình Egress!)
+      expect(done1.metadata.node_hashes).toBeUndefined();
+      expect(done1.metadata.node_hashes_count).toBe(4);
+      const savedLocalHashes = await fileStorage.readJobNodeHashes(job1);
+      expect(savedLocalHashes).not.toBeNull();
+      expect(Object.keys(savedLocalHashes!)).toHaveLength(4);
+      // Kiểm tra phòng thủ Path Traversal và job không tồn tại trên LocalFileStorage.readJobNodeHashes
+      expect(await fileStorage.readJobNodeHashes("../escape")).toBeNull();
+      expect(await fileStorage.readJobNodeHashes("doc_job_not_exists")).toBeNull();
+
       const metricsRaw = await fs.readFile(
         path.join(tmpRoot, "data", "jobs", job1, "metrics.json"),
         "utf-8"
@@ -472,7 +478,8 @@ describe("Phần 4.C Bước 5: AST Function-Body Hash (file_header_hash + body_
       expect(done2b.documents).toHaveLength(5);
       llmSpy.mockRestore();
 
-      // Job 3 (force_refresh: true) -> bỏ qua Auto-Incremental AST Hash, quét sạch 100%
+      // Job 3 (DISABLE_JOB_CACHE=true phía server) -> bỏ qua Auto-Incremental AST Hash, quét sạch 100%
+      process.env.DISABLE_JOB_CACHE = "true";
       mockCloneGithubRepository.mockImplementationOnce(async (_url: string, destDir: string) => {
         await fs.mkdir(path.join(destDir, "src"), { recursive: true });
         await fs.writeFile(path.join(destDir, "src", "math.ts"), mathV2, "utf-8");
@@ -480,7 +487,7 @@ describe("Phần 4.C Bước 5: AST Function-Body Hash (file_header_hash + body_
         return { repoDir: destDir, branch: "main", commitSha: sha3 };
       });
 
-      const job3 = "doc_job_step5_v3_force";
+      const job3 = "doc_job_step5_v3_disable_cache";
       await store.create({
         job_id: job3,
         repo_url: "https://github.com/example/step5-repo",
@@ -500,27 +507,28 @@ describe("Phần 4.C Bước 5: AST Function-Body Hash (file_header_hash + body_
         commit_sha: null,
         changed_files: [],
         granularity: "node",
-        force_refresh: true,
       });
       const done3 = await waitForJobTerminal(store, job3);
       expect(done3.status).toBe("done");
-      expect(done3.metadata.force_refresh).toBe(true);
+      expect(done3.metadata.node_hashes).toBeUndefined();
+      expect(done3.metadata.node_hashes_count).toBe(4);
       expect(done3.metadata.incremental_reuse_base_commit).toBeUndefined();
       expect(done3.metadata.reused_docs_count).toBeUndefined();
 
-      // Kiểm chứng Controller & Zod schema cho `force_refresh` (Zero-Trust: mặc định bỏ qua, chỉ áp dụng khi ALLOW_CLIENT_FORCE_REFRESH=true)
-      expect(
-        analyzeRequestSchema.safeParse({
-          repo_url: "https://github.com/example/step5-repo",
-          force_refresh: "yes",
-        }).success
-      ).toBe(false);
+      // Kiểm chứng Zero-Trust Public API: Zod tự loại bỏ `force_refresh` lạ từ client,
+      // và chỉ `DISABLE_JOB_CACHE=true` phía server mới cho phép bỏ qua cache `done`!
+      const parsedWithForeignForce = analyzeRequestSchema.safeParse({
+        repo_url: "https://github.com/example/step5-repo",
+        force_refresh: true,
+      });
+      expect(parsedWithForeignForce.success).toBe(true);
+      expect("force_refresh" in (parsedWithForeignForce.data as Record<string, unknown>)).toBe(false);
 
-      const enqueuedPayloads: Array<{ jobId: string; force_refresh?: boolean }> = [];
+      const enqueuedPayloads: Array<{ jobId: string }> = [];
       const controller = createDocsController(
         store,
         {
-          enqueue: (id, p) => enqueuedPayloads.push({ jobId: id, force_refresh: p.force_refresh }),
+          enqueue: (id) => enqueuedPayloads.push({ jobId: id }),
           getDefaultGranularity: () => "node",
         },
         { resolveRemoteHeadCommit: vi.fn().mockResolvedValue(sha3) }
@@ -545,50 +553,43 @@ describe("Phần 4.C Bước 5: AST Function-Body Hash (file_header_hash + body_
         return { res, getStatus: () => code, getBody: () => payload };
       };
 
-      // 1. Mặc định (ALLOW_CLIENT_FORCE_REFRESH chưa bật): bỏ qua force_refresh -> hit cache done!
-      const prevAllowForce = process.env.ALLOW_CLIENT_FORCE_REFRESH;
-      delete process.env.ALLOW_CLIENT_FORCE_REFRESH;
-      try {
-        const rDefault = makeMockRes();
-        await controller.analyzeRepo(
-          {
-            body: {
-              repo_url: "https://github.com/example/step5-repo",
-              branch: "main",
-              granularity: "node",
-              force_refresh: true,
-            },
-          } as Request,
-          rDefault.res,
-          vi.fn() as unknown as NextFunction
-        );
-        expect(rDefault.getStatus()).toBe(202);
-        expect(rDefault.getBody().deduplicated).toBe(true);
-        expect(enqueuedPayloads).toHaveLength(0);
+      // 1. Khi DISABLE_JOB_CACHE=false: dù client cố truyền force_refresh: true vẫn bị bỏ qua -> hit cache done!
+      delete process.env.DISABLE_JOB_CACHE;
+      const rCached = makeMockRes();
+      await controller.analyzeRepo(
+        {
+          body: {
+            repo_url: "https://github.com/example/step5-repo",
+            branch: "main",
+            granularity: "node",
+            force_refresh: true,
+          },
+        } as Request,
+        rCached.res,
+        vi.fn() as unknown as NextFunction
+      );
+      expect(rCached.getStatus()).toBe(202);
+      expect(rCached.getBody().deduplicated).toBe(true);
+      expect(enqueuedPayloads).toHaveLength(0);
 
-        // 2. Khi bật ALLOW_CLIENT_FORCE_REFRESH=true: bỏ qua cache done & truyền force_refresh: true xuống worker!
-        process.env.ALLOW_CLIENT_FORCE_REFRESH = "true";
-        const rAllowed = makeMockRes();
-        await controller.analyzeRepo(
-          {
-            body: {
-              repo_url: "https://github.com/example/step5-repo",
-              branch: "main",
-              granularity: "node",
-              force_refresh: true,
-            },
-          } as Request,
-          rAllowed.res,
-          vi.fn() as unknown as NextFunction
-        );
-        expect(rAllowed.getStatus()).toBe(202);
-        expect(rAllowed.getBody().deduplicated).toBeUndefined();
-        expect(store.findReusableJobCalls[1]?.skip_done_cache).toBe(true);
-        expect(enqueuedPayloads[0]?.force_refresh).toBe(true);
-      } finally {
-        if (prevAllowForce === undefined) delete process.env.ALLOW_CLIENT_FORCE_REFRESH;
-        else process.env.ALLOW_CLIENT_FORCE_REFRESH = prevAllowForce;
-      }
+      // 2. Khi bật DISABLE_JOB_CACHE=true phía server: bỏ qua cache done & tạo job mới!
+      process.env.DISABLE_JOB_CACHE = "true";
+      const rBypass = makeMockRes();
+      await controller.analyzeRepo(
+        {
+          body: {
+            repo_url: "https://github.com/example/step5-repo",
+            branch: "main",
+            granularity: "node",
+          },
+        } as Request,
+        rBypass.res,
+        vi.fn() as unknown as NextFunction
+      );
+      expect(rBypass.getStatus()).toBe(202);
+      expect(rBypass.getBody().deduplicated).toBeUndefined();
+      expect(store.findReusableJobCalls[1]?.skip_done_cache).toBe(true);
+      expect(enqueuedPayloads).toHaveLength(1);
     } finally {
       if (prevDisable === undefined) delete process.env.DISABLE_JOB_CACHE;
       else process.env.DISABLE_JOB_CACHE = prevDisable;

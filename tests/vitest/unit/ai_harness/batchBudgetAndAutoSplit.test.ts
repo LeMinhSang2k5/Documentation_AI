@@ -21,6 +21,7 @@ import {
   NODE_PROMPT_OVERHEAD_TOKENS,
   orderNodesForUCurve,
   packNodesByTripleCapBudget,
+  parseOpenAISseStream,
   planTopologicalNodeBatches,
   resolveNodeBatchBudgetConfig,
   SHORT_NODE_OUTPUT_TOKENS,
@@ -337,6 +338,35 @@ describe("Phần 4.C Bước 4: Triple-Cap Token Budget, U-Curve, Bookend Checkl
         parseErrorMessage: "Unterminated string in JSON at position 420",
       }).shouldSplit
     ).toBe(true);
+    // Chuỗi JSON mở `{` nhưng thiếu ngoặc đóng `}` -> cắt cụt thật -> split
+    expect(
+      detectBatchOverflowOrTruncation({
+        parseErrorMessage: "Syntax error",
+        rawText: '{"items":[{"node_id":"fn_1"}]',
+      }).shouldSplit
+    ).toBe(true);
+    // Lỗi cú pháp JSON thông thường trên chuỗi JSON hoàn chỉnh (có đủ `{...}` và finishReason=stop) -> KHÔNG chẻ batch oan!
+    expect(
+      detectBatchOverflowOrTruncation({
+        parseErrorMessage: "Expected double-quoted property name in JSON at position 15",
+        rawText: '{"items":[{node_id:"fn_1"}]}',
+        finishReason: "stop",
+      }).shouldSplit
+    ).toBe(false);
+    expect(
+      detectBatchOverflowOrTruncation({
+        parseErrorMessage: "Expected ',' or '}' after property value in JSON at position 32",
+        rawText: '{"items":[{"node_id":"fn_1" "title":"x"}]}',
+        finishReason: "stop",
+      }).shouldSplit
+    ).toBe(false);
+    expect(
+      detectBatchOverflowOrTruncation({
+        parseErrorMessage: "Expected ',' or ']' after array element in JSON at position 40",
+        rawText: '{"items":[{"node_id":"fn_1"} {"node_id":"fn_2"}]}',
+        finishReason: "stop",
+      }).shouldSplit
+    ).toBe(false);
     expect(
       detectBatchOverflowOrTruncation({
         parseErrorMessage: "Unexpected token N",
@@ -580,6 +610,7 @@ describe("Phần 4.C Bước 4: Triple-Cap Token Budget, U-Curve, Bookend Checkl
       apiKey: "sk-test-valid-key-1234567890",
       model: "gpt-4o-mini",
       baseUrl: "https://api.openai.com/v1",
+      enableStreaming: false,
     });
 
     const resp = await client.generate({
@@ -591,5 +622,100 @@ describe("Phần 4.C Bước 4: Triple-Cap Token Budget, U-Curve, Bookend Checkl
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(resp.finishReason).toBe("length");
     expect(resp.rawText).toContain("fn_1");
+  });
+
+  it("Bonus (stream: true): parseOpenAISseStream & LLMClient ghép chuẩn SSE chunks (UTF-8 đa byte, keep-alive, tool_calls, usage) và tự fallback khi provider không hỗ trợ stream_options/stream", async () => {
+    const encoder = new TextEncoder();
+    // Tạo luồng SSE thật chia cắt giữa ký tự tiếng Việt đa byte + comment keep-alive + tool_calls + usage + [DONE]
+    const ssePayload = [
+      ": OPENROUTER PROCESSING\n\n",
+      `data: ${JSON.stringify({ choices: [{ delta: { content: '{"title":"Tài ' } }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { content: 'liệu Tiếng Việt"}' }, finish_reason: "stop" }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 210, completion_tokens: 85 } })}\n\n`,
+      "data: [DONE]\n\n",
+    ].join("");
+    const fullBytes = encoder.encode(ssePayload);
+    // Cắt đôi ngay giữa buffer để kiểm tra giải mã UTF-8 an toàn qua ranh giới chunk TCP
+    const mid = Math.floor(fullBytes.length / 2);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(fullBytes.slice(0, mid));
+        controller.enqueue(fullBytes.slice(mid));
+        controller.close();
+      },
+    });
+
+    const parsedSse = await parseOpenAISseStream(stream);
+    expect(parsedSse.content).toBe('{"title":"Tài liệu Tiếng Việt"}');
+    expect(parsedSse.finishReason).toBe("stop");
+    expect(parsedSse.usage).toEqual({ prompt_tokens: 210, completion_tokens: 85 });
+
+    // Kiểm tra ghép delta.tool_calls qua nhiều chunk SSE
+    const toolSse = [
+      `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "doc_ma_", arguments: '{"node_id":' } }] } }] })}\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { name: "nguon_ham", arguments: '"fn_1"}' } }] }, finish_reason: "tool_calls" }] })}\n`,
+      "data: [DONE]\n",
+    ].join("");
+    const toolStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(toolSse));
+        controller.close();
+      },
+    });
+    const parsedTools = await parseOpenAISseStream(toolStream);
+    expect(parsedTools.toolCalls).toEqual([
+      { id: "call_1", type: "function", function: { name: "doc_ma_nguon_ham", arguments: '{"node_id":"fn_1"}' } },
+    ]);
+    expect(parsedTools.finishReason).toBe("tool_calls");
+
+    // Kiểm tra LLMClient gửi stream: true + tự gỡ stream_options khi provider trả HTTP 400
+    const seenBodies: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      seenBodies.push(body);
+      if ("stream_options" in body) {
+        return new Response(
+          JSON.stringify({ error: { message: "stream_options include_usage is not supported" } }),
+          { status: 400, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      const chunkStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ choices: [{ delta: { content: '{"items":[' } }] })}\n` +
+                `data: ${JSON.stringify({ choices: [{ delta: { content: ']}' }, finish_reason: "length" }] })}\n` +
+                "data: [DONE]\n"
+            )
+          );
+          controller.close();
+        },
+      });
+      return new Response(chunkStream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+      });
+    });
+
+    const streamClient = new LLMClient({
+      provider: "openai",
+      apiKey: "sk-stream-test-key",
+      model: "deepseek-chat",
+      baseUrl: "https://api.openai.com/v1",
+      enableStreaming: true,
+    });
+    const streamRes = await streamClient.generate({
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      expectJsonSchema: true,
+    });
+
+    expect(seenBodies).toHaveLength(2);
+    expect(seenBodies[0]?.stream).toBe(true);
+    expect(seenBodies[0]?.stream_options).toEqual({ include_usage: true });
+    expect(seenBodies[1]?.stream).toBe(true);
+    expect(seenBodies[1]?.stream_options).toBeUndefined();
+    expect(streamRes.rawText).toBe('{"items":[]}');
+    expect(streamRes.finishReason).toBe("length");
   });
 });

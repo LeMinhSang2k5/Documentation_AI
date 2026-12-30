@@ -1613,20 +1613,19 @@ export class TreeSitterJobQueue implements JobQueue {
       if (effectiveGranularity === "node" && codeMap.length > 0) {
         // === CHẶNG 3-4 (CHẾ ĐỘ DOC_GRANULARITY=node): Sinh 1 node_id = 1 DocItem theo lô Tô-pô + Graph-Lookup ===
         const enableNodeTools = (process.env.NODE_ENABLE_TOOLS ?? "").trim().toLowerCase() === "true";
-        const disableJobCache =
-          isEnvTruthyFlag(process.env.DISABLE_JOB_CACHE, false) || Boolean(payload.force_refresh);
+        const disableJobCache = isEnvTruthyFlag(process.env.DISABLE_JOB_CACHE, false);
         const enableAutoIncrementalReuse =
           !disableJobCache &&
           isEnvTruthyFlag(process.env.ENABLE_AUTO_INCREMENTAL_REUSE, true);
 
-        // Bước 5: Tính AST Function-Body Hash (`file_header_hash + body_hash`, 12 hex/node) để so khớp cấp từng hàm và lưu vào metadata
+        // Bước 5: Tính AST Function-Body Hash (`file_header_hash + body_hash`, 12 hex/node) để so khớp cấp từng hàm và lưu ra file local (không nhồi vào metadata DB)
         currentNodeHashes = await computeRepoNodeHashes(cloned.repoDir, codeMap);
 
         let targetCodeMapForNodes = codeMap;
         let reusedDocs: DocItem[] = [];
         let initialSummaryCache: Map<string, string> | undefined;
 
-        // Auto-Incremental Doc Reuse: chỉ kích hoạt khi DISABLE_JOB_CACHE=false, force_refresh!=true, changed_files=[] và có job `done` trước đó trên cùng nhánh
+        // Auto-Incremental Doc Reuse: chỉ kích hoạt khi DISABLE_JOB_CACHE=false, changed_files=[] và có job `done` trước đó trên cùng nhánh
         if (
           enableAutoIncrementalReuse &&
           payload.changed_files.length === 0 &&
@@ -1651,7 +1650,11 @@ export class TreeSitterJobQueue implements JobQueue {
               resolvedCommitSha
             );
             if (diffFiles !== null) {
-              const prevNodeHashes = extractNodeHashesFromMetadata(prevJob.metadata);
+              // Ưu tiên đọc bảng AST hash từ file cục bộ `data/jobs/<prev_job_id>/node_hashes.json` (0 Supabase Egress);
+              // chỉ fallback đọc từ metadata legacy nếu file cục bộ không tồn tại.
+              const prevNodeHashes =
+                (await this.fileStorage.readJobNodeHashes(prevJob.job_id)) ??
+                extractNodeHashesFromMetadata(prevJob.metadata);
               const reusePlan = planIncrementalNodeReuse(
                 codeMap,
                 prevJob.code_map,
@@ -2212,7 +2215,7 @@ export class TreeSitterJobQueue implements JobQueue {
       const metricsSummary = metrics.summarize();
       const providerInfo = llm.getProviderInfo();
 
-      // Thống kê thực nghiệm lưu vào cột `metadata` (jsonb) trên Supabase
+      // Thống kê thực nghiệm lưu vào cột `metadata` (jsonb) trên Supabase (giữ nhẹ tuyệt đối, KHÔNG lưu bảng `node_hashes` vào DB)
       const nodeHashesCount = Object.keys(currentNodeHashes).length;
       const metadata: Record<string, unknown> = {
         pipeline_mode: "tree_sitter_ai_harness_v3",
@@ -2231,7 +2234,6 @@ export class TreeSitterJobQueue implements JobQueue {
         duration_ms: Date.now() - startedAt,
         changed_files_count: payload.changed_files.length,
         ...(payload.changed_files.length > 0 ? { skipped_changed_files: skippedChangedFiles } : {}),
-        ...(payload.force_refresh ? { force_refresh: true } : {}),
         overview_mode: overviewMode,
         ...(overviewBaseCommit ? { overview_base_commit: overviewBaseCommit } : {}),
         overview_module_edges_count: overviewModuleEdgesCount,
@@ -2249,19 +2251,16 @@ export class TreeSitterJobQueue implements JobQueue {
             }
           : {}),
         ...(effectiveGranularity === "node" && nodeHashesCount > 0
-          ? { node_hashes: currentNodeHashes }
+          ? { node_hashes_count: nodeHashesCount }
           : {}),
         primary_language: projectInfo.primary_language,
         languages: projectInfo.languages,
         frameworks: projectInfo.frameworks,
       };
 
-      // 6b. Ghi thêm file metrics.json (cạnh result.json) để CLI `npm run preview` hiển thị bảng chỉ số
-      // Bỏ bảng `node_hashes` khỏi `metrics.json` để giữ file chỉ số gọn nhẹ (chỉ ghi `node_hashes_count`).
-      const { node_hashes: _omitNodeHashes, ...metricsMetadata } = metadata;
+      // 6b. Ghi thêm file cục bộ `metrics.json` (cho CLI preview) & `node_hashes.json` (cho Auto-Incremental AST Hash, 0 Supabase Egress)
       const jobMetrics = {
-        ...metricsMetadata,
-        ...(nodeHashesCount > 0 ? { node_hashes_count: nodeHashesCount } : {}),
+        ...metadata,
         repo_url: payload.repo_url, // CLI preview lấy tên dự án GitHub làm tiêu đề
         mermaid_valid_before_percent: metricsSummary.mermaidSuccessBeforePercent,
         llm_calls_count: metricsSummary.totalCalls,
@@ -2275,6 +2274,17 @@ export class TreeSitterJobQueue implements JobQueue {
           job_id: jobId,
           reason: err instanceof Error ? err.message : String(err),
         });
+      }
+
+      if (effectiveGranularity === "node" && nodeHashesCount > 0) {
+        try {
+          await this.fileStorage.saveJobNodeHashes(jobId, currentNodeHashes);
+        } catch (err) {
+          logger.warn("Could not write node_hashes.json", {
+            job_id: jobId,
+            reason: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
 
       // Nếu job đã bị cưỡng chế hủy do Graceful Shutdown timeout thì tuyệt đối không ghi đè về "done"

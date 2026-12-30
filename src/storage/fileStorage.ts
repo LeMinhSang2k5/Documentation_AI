@@ -82,6 +82,60 @@ export class LocalFileStorage {
   }
 
   /**
+   * Ghi bảng AST node hashes (`node_id -> 12-hex SHA-256`) ra file cục bộ `data/jobs/<job_id>/node_hashes.json`
+   * (cạnh `result.json`) thay vì nhồi vào cột `metadata` của Supabase để bảo vệ băng thông Egress
+   * cho các truy vấn nhẹ (`LIGHTWEIGHT_JOB_COLUMNS`, `listPortalJobsPaginated`, `getUsageOverview`).
+   */
+  async saveJobNodeHashes(jobId: string, nodeHashes: Record<string, string>): Promise<string> {
+    assertSafeJobId(jobId);
+
+    const targetPath = path.resolve(this.jobsBaseDir, jobId, "node_hashes.json");
+    if (!targetPath.startsWith(`${this.jobsBaseDir}${path.sep}`)) {
+      throw new Error("Path traversal detected while resolving job node hashes path");
+    }
+
+    await writeJsonFile(targetPath, nodeHashes);
+    return `data/jobs/${jobId}/node_hashes.json`;
+  }
+
+  /**
+   * Đọc bảng AST node hashes cục bộ từ `data/jobs/<job_id>/node_hashes.json`.
+   * Trả về `null` nếu job_id không hợp lệ, file đã bị dọn bởi retention hoặc nội dung hỏng.
+   */
+  async readJobNodeHashes(jobId: string): Promise<Record<string, string> | null> {
+    if (!isValidJobId(jobId)) {
+      return null;
+    }
+
+    const absPath = path.resolve(this.jobsBaseDir, jobId, "node_hashes.json");
+    if (!absPath.startsWith(`${this.jobsBaseDir}${path.sep}`)) {
+      return null;
+    }
+
+    if (!(await fileExists(absPath))) {
+      return null;
+    }
+
+    try {
+      const raw = await readJsonFile<unknown>(absPath);
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        return null;
+      }
+      const validated: Record<string, string> = {};
+      let count = 0;
+      for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof value === "string" && /^[0-9a-f]{8,64}$/i.test(value)) {
+          validated[key] = value.toLowerCase();
+          count += 1;
+        }
+      }
+      return count > 0 ? validated : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Đọc kết quả JSON từ đường dẫn tương đối result_path (trả về null nếu file không tồn tại).
    */
   async readJobResult(resultPath: string): Promise<LocalJobResult | null> {

@@ -386,18 +386,16 @@ export function detectBatchOverflowOrTruncation(params: {
 
   const parseErr = params.parseErrorMessage?.trim() ?? "";
   if (parseErr) {
-    if (
-      /unexpected end of json input|unterminated string in json|expected ',' or '\]'|expected ',' or '\}'|expected double-quoted property name/i.test(
-        parseErr
-      )
-    ) {
+    // Chỉ trigger Auto-Split với tín hiệu cắt cụt thật (KHÔNG bắt lỗi cú pháp JSON thông thường
+    // như thiếu dấu phẩy/nháy kép giữa JSON hoàn chỉnh — các lỗi đó để Partial Retry tự sửa 1 lượt)
+    if (/unexpected end of json input|unterminated string in json/i.test(parseErr)) {
       return {
         shouldSplit: true,
         reason: `truncated JSON output (${parseErr.slice(0, 120)})`,
       };
     }
 
-    // Trường hợp chuỗi trông như JSON dở dang (mở `{` nhưng không đóng `}`)
+    // Trường hợp chuỗi trông như JSON bị cắt ngang giữa chừng (mở `{` nhưng không đóng `}`)
     const trimmedRaw = (params.rawText ?? "")
       .trim()
       .replace(/^```(?:json)?\s*\r?\n?/i, "")

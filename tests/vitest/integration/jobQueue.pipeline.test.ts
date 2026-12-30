@@ -92,7 +92,7 @@ describe("TreeSitterJobQueue & MockJobQueue End-to-End Pipeline (TC-AI-08, TC-SE
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    await fs.rm(tmpRoot, { recursive: true, force: true });
+    await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   describe("Kiểm tra đầu ra trước khi lưu job", () => {
@@ -716,9 +716,14 @@ export function loginUser(email: string, pass: string) {
       // Sau khi job hoàn tất, progress trong RAM phải được dọn sạch để GET trả về kết quả `done`
       expect(queue.getProgress(job1)).toBeNull();
 
-      // Chạy lần 2 (commit B mới hơn, diff chỉ sửa src/edit.ts) -> tái sử dụng keepStable, chỉ sinh lại editedFn!
+      // Chạy lần 2 (commit B mới hơn, diff chỉ sửa src/edit.ts với nội dung hàm editedFn thay đổi thật) -> tái sử dụng keepStable, chỉ sinh lại editedFn!
       mockCloneGithubRepository.mockImplementationOnce(async (_url: string, destDir: string) => {
         await writeDemoRepo(destDir);
+        await fs.writeFile(
+          path.join(destDir, "src", "edit.ts"),
+          "export function editedFn(y: number) { return y + 2; }\n",
+          "utf-8"
+        );
         return { repoDir: destDir, branch: "main", commitSha: newSha };
       });
 

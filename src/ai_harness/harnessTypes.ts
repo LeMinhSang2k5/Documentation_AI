@@ -41,6 +41,8 @@ export interface LLMGenerateResponse {
   latencyMs: number;
   provider: LLMProviderName;
   model: string;
+  /** Lý do dừng sinh văn bản từ provider (VD: "stop", "length", "MAX_TOKENS") để phát hiện tràn output */
+  finishReason?: string;
   toolCallsCount?: number;
   toolCallsLog?: ToolCallLogEntry[];
 }

@@ -50,6 +50,14 @@ export { getAdapterForFile, getAdapterForGrammar } from "./languages/registry.js
 export { extractDomainStem, groupFilesByBusinessFeature } from "./featureGrouper.js";
 export { detectProjectInfo } from "./projectDetector.js";
 export {
+  DEFAULT_NODE_HASH_HEX_LENGTH,
+  normalizeCodeLinesForHash,
+  computeFileNodeHashes,
+  computeRepoNodeHashes,
+  extractNodeHashesFromMetadata,
+  type FileNodeHashesResult,
+} from "./nodeHash.js";
+export {
   DEFAULT_MAX_REPO_FILES,
   resolveMaxRepoFiles,
   scanRepositoryFiles,

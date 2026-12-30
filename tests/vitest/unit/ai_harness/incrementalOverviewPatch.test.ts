@@ -145,7 +145,7 @@ describe("Đầu việc #5b: Incremental Overview Patch + git merge-base --is-an
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    await fs.rm(tmpRoot, { recursive: true, force: true });
+    await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   it("phân loại chuẩn addedFiles, modifiedFiles, deletedFiles và skippedChangedFiles", () => {

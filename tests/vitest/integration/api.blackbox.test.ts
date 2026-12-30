@@ -239,7 +239,7 @@ describe("HTTP API Blackbox, Security & Dual Storage (TC-API-01..08, TC-SEC-01..
     if (prevAllowClientGranularity === undefined) delete process.env.ALLOW_CLIENT_GRANULARITY;
     else process.env.ALLOW_CLIENT_GRANULARITY = prevAllowClientGranularity;
     vi.restoreAllMocks();
-    await fs.rm(tmpRoot, { recursive: true, force: true });
+    await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   it("TC-API-01 & TC-API-02: từ chối 401 khi thiếu hoặc sai X-API-Key (kể cả khác độ dài)", async () => {

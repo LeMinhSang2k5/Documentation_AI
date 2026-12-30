@@ -182,7 +182,7 @@ describe("Zero-Trust Input Contract (Part 3.B): Strict Git Refs, Strict Branch C
     if (prevDisableCache === undefined) delete process.env.DISABLE_JOB_CACHE;
     else process.env.DISABLE_JOB_CACHE = prevDisableCache;
     vi.restoreAllMocks();
-    await fs.rm(tmpRoot, { recursive: true, force: true });
+    await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   it("tái sử dụng done cache khi đúng branch và không hit nhầm cache khi client gửi branch khác (Strict branch cache)", async () => {

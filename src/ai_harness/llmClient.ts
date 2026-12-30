@@ -47,6 +47,8 @@ export interface LLMClientConfig {
   fallbackCooldownMs?: number;
   /** Nhiệt độ sinh văn bản của LLM (mặc định 0 để output ổn định nhất quán giữa các lần chạy) */
   temperature?: number;
+  /** Bật HTTP Streaming nội bộ (`stream: true` đọc SSE chunk chống proxy cắt idle 45–60s; mặc định đọc LLM_ENABLE_STREAMING hoặc true) */
+  enableStreaming?: boolean;
   metrics?: MetricsTracker;
 }
 
@@ -269,6 +271,176 @@ function isResponseFormatUnsupportedError(errText: string): boolean {
   );
 }
 
+function isStreamOptionsUnsupportedError(errText: string): boolean {
+  return (
+    /HTTP\s+400/i.test(errText) &&
+    /stream_options|include_usage/i.test(errText)
+  );
+}
+
+function isStreamingUnsupportedError(errText: string): boolean {
+  return (
+    /HTTP\s+400/i.test(errText) &&
+    /\bstream\b.*(unsupported|not supported|invalid|must be false)/i.test(errText)
+  );
+}
+
+export interface ParsedOpenAICompletion {
+  content: string;
+  finishReason?: string;
+  toolCalls: Array<{
+    id: string;
+    type: "function";
+    function: { name: string; arguments: string };
+  }>;
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
+}
+
+/**
+ * Đọc luồng HTTP SSE (`Content-Type: text/event-stream`) từ các nhà cung cấp chuẩn OpenAI Chat Completions
+ * (`openai`, `openrouter`, `groq`, DeepSeek, Ollama/vLLM...) theo từng chunk để tránh proxy trung gian
+ * (Cloudflare / Render / ckey) cắt kết nối idle 45–60s, ghép nguyên vẹn JSON + `tool_calls` + `finish_reason` + `usage`.
+ */
+export async function parseOpenAISseStream(
+  body: ReadableStream<Uint8Array>
+): Promise<ParsedOpenAICompletion> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  const contentParts: string[] = [];
+  const toolCallsByIndex = new Map<
+    number,
+    { id: string; type: "function"; name: string; arguments: string }
+  >();
+  let finishReason: string | undefined;
+  let usage: { prompt_tokens?: number; completion_tokens?: number } | undefined;
+  let buffer = "";
+  let reachedDone = false;
+
+  const processLine = (rawLine: string) => {
+    const line = rawLine.replace(/\r$/, "");
+    if (!line || line.startsWith(":")) return;
+    if (!line.startsWith("data:")) return;
+    const dataStr = line.slice(5).trim();
+    if (!dataStr) return;
+    if (dataStr === "[DONE]") {
+      reachedDone = true;
+      return;
+    }
+
+    let chunk: {
+      choices?: Array<{
+        finish_reason?: string | null;
+        delta?: {
+          content?: string | null;
+          tool_calls?: Array<{
+            index?: number;
+            id?: string;
+            type?: string;
+            function?: { name?: string; arguments?: string };
+          }>;
+        };
+      }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number } | null;
+    };
+    try {
+      chunk = JSON.parse(dataStr) as typeof chunk;
+    } catch {
+      // Bỏ qua chunk heartbeat / sự kiện không phải JSON chuẩn
+      return;
+    }
+
+    if (chunk.usage && typeof chunk.usage === "object") {
+      usage = {
+        ...(typeof chunk.usage.prompt_tokens === "number"
+          ? { prompt_tokens: chunk.usage.prompt_tokens }
+          : {}),
+        ...(typeof chunk.usage.completion_tokens === "number"
+          ? { completion_tokens: chunk.usage.completion_tokens }
+          : {}),
+      };
+    }
+
+    const choice = chunk.choices?.[0];
+    if (!choice) return;
+    if (choice.finish_reason) {
+      finishReason = choice.finish_reason;
+    }
+    if (typeof choice.delta?.content === "string" && choice.delta.content.length > 0) {
+      contentParts.push(choice.delta.content);
+    }
+    if (Array.isArray(choice.delta?.tool_calls)) {
+      for (const tc of choice.delta.tool_calls) {
+        const idx = typeof tc.index === "number" ? tc.index : toolCallsByIndex.size;
+        const existing = toolCallsByIndex.get(idx) ?? {
+          id: tc.id ?? `call_${idx}`,
+          type: "function" as const,
+          name: "",
+          arguments: "",
+        };
+        if (tc.id) existing.id = tc.id;
+        if (tc.function?.name) existing.name += tc.function.name;
+        if (tc.function?.arguments) existing.arguments += tc.function.arguments;
+        toolCallsByIndex.set(idx, existing);
+      }
+    }
+  };
+
+  try {
+    while (!reachedDone) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        buffer += decoder.decode(value, { stream: true });
+        let newlineIdx = buffer.indexOf("\n");
+        while (newlineIdx !== -1) {
+          const line = buffer.slice(0, newlineIdx);
+          buffer = buffer.slice(newlineIdx + 1);
+          processLine(line);
+          if (reachedDone) break;
+          newlineIdx = buffer.indexOf("\n");
+        }
+      }
+    }
+    // Xả phần đệm UTF-8 & dòng cuối còn sót nếu luồng đóng không kèm `\n`
+    buffer += decoder.decode();
+    if (!reachedDone && buffer.trim().length > 0) {
+      for (const tailLine of buffer.split("\n")) {
+        processLine(tailLine);
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Bỏ qua nếu reader đã tự giải phóng
+    }
+  }
+
+  const toolCalls = [...toolCallsByIndex.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, tc]) => ({
+      id: tc.id,
+      type: tc.type,
+      function: { name: tc.name, arguments: tc.arguments },
+    }));
+
+  return {
+    content: contentParts.join(""),
+    ...(finishReason ? { finishReason } : {}),
+    toolCalls,
+    ...(usage ? { usage } : {}),
+  };
+}
+
+function resolveEnableStreaming(explicit?: boolean, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (typeof explicit === "boolean") return explicit;
+  const raw = env.LLM_ENABLE_STREAMING?.trim().toLowerCase();
+  if (!raw) return true;
+  if (["false", "0", "no", "off"].includes(raw)) return false;
+  if (["true", "1", "yes", "on"].includes(raw)) return true;
+  return true;
+}
+
 function isProviderFailoverEligibleError(errText: string): boolean {
   return (
     /"code":\s*(401|403|404|429|500|502|503|504)\b/i.test(errText) ||
@@ -312,11 +484,16 @@ export class LLMClient {
   private readonly fallbackProviders: LLMFallbackProviderConfig[];
   private readonly fallbackCooldownMs: number;
   private readonly temperature: number;
+  private readonly enableStreaming: boolean;
   private readonly metrics?: MetricsTracker;
   /** Danh sách model đã trả 404 NOT_FOUND trong phiên hiện tại (tránh gọi lại vô ích) */
   private readonly unavailableModels = new Set<string>();
   /** Danh sách model OpenAI-compatible không hỗ trợ `response_format: { type: "json_object" }` */
   private readonly modelsWithoutJsonObjectMode = new Set<string>();
+  /** Danh sách model OpenAI-compatible không hỗ trợ `stream_options: { include_usage: true }` */
+  private readonly modelsWithoutStreamOptions = new Set<string>();
+  /** Danh sách model OpenAI-compatible không hỗ trợ `stream: true` */
+  private readonly modelsWithoutStreaming = new Set<string>();
   /** Thời điểm (epoch ms) hết hạn cooldown của từng fallback provider vừa bị lỗi 429/503/401/403 */
   private readonly providerCooldownUntil = new Map<string, number>();
 
@@ -331,6 +508,7 @@ export class LLMClient {
       config.fallbackProviders ?? parseFallbackProvidersFromEnv(this.provider);
     this.fallbackCooldownMs = config.fallbackCooldownMs ?? DEFAULT_FALLBACK_COOLDOWN_MS;
     this.temperature = resolveTemperature(config.temperature);
+    this.enableStreaming = resolveEnableStreaming(config.enableStreaming);
     this.metrics = config.metrics;
 
     this.activeModel = config.model ?? resolveProviderModelFromEnv(this.provider, true);
@@ -570,9 +748,9 @@ export class LLMClient {
     const activeJsonSchema = request.responseJsonSchema ?? AI_DOCUMENT_JSON_SCHEMA;
     const isNodeBatchSchema = Boolean(request.responseJsonSchema);
 
-    // Nếu không bật toolContext, gọi thẳng 1 lượt với Structured Output như cũ
+    // Nếu không bật toolContext, ưu tiên gọi HTTP Streaming nội bộ (`generateContentStream`) để chống proxy cắt idle
     if (!toolCtx) {
-      const res = await ai.models.generateContent({
+      const requestParams = {
         model: targetModel,
         contents: request.userPrompt,
         config: {
@@ -586,24 +764,55 @@ export class LLMClient {
               }
             : {}),
         },
-      });
+      };
 
-      const rawText = res.text ?? "";
-      const promptTokens =
-        res.usageMetadata?.promptTokenCount ?? estimateTokens(request.userPrompt);
-      const completionTokens =
-        res.usageMetadata?.candidatesTokenCount ?? estimateTokens(rawText);
+      let rawText = "";
+      let finishReason: string | undefined;
+      let promptTokens: number | undefined;
+      let completionTokens: number | undefined;
+
+      if (this.enableStreaming && typeof ai.models.generateContentStream === "function") {
+        const stream = await ai.models.generateContentStream(requestParams);
+        const parts: string[] = [];
+        for await (const chunk of stream) {
+          if (typeof chunk.text === "string" && chunk.text.length > 0) {
+            parts.push(chunk.text);
+          }
+          if (chunk.candidates?.[0]?.finishReason) {
+            finishReason = String(chunk.candidates[0].finishReason);
+          }
+          if (chunk.usageMetadata?.promptTokenCount !== undefined) {
+            promptTokens = chunk.usageMetadata.promptTokenCount;
+          }
+          if (chunk.usageMetadata?.candidatesTokenCount !== undefined) {
+            completionTokens = chunk.usageMetadata.candidatesTokenCount;
+          }
+        }
+        rawText = parts.join("");
+      } else {
+        const res = await ai.models.generateContent(requestParams);
+        rawText = res.text ?? "";
+        if (res.candidates?.[0]?.finishReason) {
+          finishReason = String(res.candidates[0].finishReason);
+        }
+        promptTokens = res.usageMetadata?.promptTokenCount;
+        completionTokens = res.usageMetadata?.candidatesTokenCount;
+      }
+
+      const finalPromptTokens = promptTokens ?? estimateTokens(request.userPrompt);
+      const finalCompletionTokens = completionTokens ?? estimateTokens(rawText);
 
       return {
         rawText,
         usage: {
-          promptTokens,
-          completionTokens,
-          totalTokens: promptTokens + completionTokens,
+          promptTokens: finalPromptTokens,
+          completionTokens: finalCompletionTokens,
+          totalTokens: finalPromptTokens + finalCompletionTokens,
         },
         latencyMs: Date.now() - startTime,
         provider: "gemini",
         model: targetModel,
+        ...(finishReason ? { finishReason } : {}),
         toolCallsCount: 0,
         toolCallsLog: [],
       };
@@ -619,6 +828,7 @@ export class LLMClient {
     ];
 
     let latestText = "";
+    let latestFinishReason: string | undefined;
 
     for (let round = 0; round < maxToolRounds; round++) {
       const res = await ai.models.generateContent({
@@ -636,6 +846,9 @@ export class LLMClient {
         res.usageMetadata?.promptTokenCount ?? estimateTokens(request.userPrompt);
       totalCompletionTokens +=
         res.usageMetadata?.candidatesTokenCount ?? estimateTokens(res.text ?? "");
+      if (res.candidates?.[0]?.finishReason) {
+        latestFinishReason = String(res.candidates[0].finishReason);
+      }
 
       const calls = res.functionCalls ?? [];
       if (calls.length === 0) {
@@ -705,6 +918,9 @@ export class LLMClient {
       });
 
       latestText = finalRes.text ?? latestText;
+      if (finalRes.candidates?.[0]?.finishReason) {
+        latestFinishReason = String(finalRes.candidates[0].finishReason);
+      }
       totalPromptTokens +=
         finalRes.usageMetadata?.promptTokenCount ?? estimateTokens(latestText);
       totalCompletionTokens +=
@@ -721,6 +937,7 @@ export class LLMClient {
       latencyMs: Date.now() - startTime,
       provider: "gemini",
       model: targetModel,
+      ...(latestFinishReason ? { finishReason: latestFinishReason } : {}),
       toolCallsCount: toolCallsLog.length,
       toolCallsLog,
     };
@@ -837,50 +1054,102 @@ export class LLMClient {
     const sendChatRequest = async (
       payload: Record<string, unknown>
     ): Promise<Response> => {
-      const wantJsonMode =
-        "response_format" in payload && !this.modelsWithoutJsonObjectMode.has(jsonModeKey);
-      const bodyToSend = wantJsonMode
-        ? payload
-        : (() => {
-            const copy = { ...payload };
-            delete copy.response_format;
-            return copy;
-          })();
+      const buildBody = (): Record<string, unknown> => {
+        const copy = { ...payload };
+        if ("response_format" in copy && this.modelsWithoutJsonObjectMode.has(jsonModeKey)) {
+          delete copy.response_format;
+        }
+        if (this.enableStreaming && !this.modelsWithoutStreaming.has(jsonModeKey)) {
+          copy.stream = true;
+          if (!this.modelsWithoutStreamOptions.has(jsonModeKey)) {
+            copy.stream_options = { include_usage: true };
+          }
+        }
+        return copy;
+      };
 
-      try {
-        return await fetchOpenAIWithRetry(
-          `${endpointBase}/chat/completions`,
-          apiKey,
-          bodyToSend,
-          3,
-          extraHeaders,
-          provider
-        );
-      } catch (err) {
-        const errText = err instanceof Error ? err.message : String(err);
-        if (wantJsonMode && isResponseFormatUnsupportedError(errText)) {
-          this.modelsWithoutJsonObjectMode.add(jsonModeKey);
-          logger.warn("Provider model does not support response_format=json_object; retrying without it", {
-            provider,
-            model: modelName,
-          });
-          const fallbackPayload = { ...payload };
-          delete fallbackPayload.response_format;
-          return fetchOpenAIWithRetry(
+      for (let compatAttempt = 0; compatAttempt < 4; compatAttempt++) {
+        const bodyToSend = buildBody();
+        try {
+          return await fetchOpenAIWithRetry(
             `${endpointBase}/chat/completions`,
             apiKey,
-            fallbackPayload,
-            2,
+            bodyToSend,
+            compatAttempt === 0 ? 3 : 2,
             extraHeaders,
             provider
           );
+        } catch (err) {
+          const errText = err instanceof Error ? err.message : String(err);
+          if ("stream_options" in bodyToSend && isStreamOptionsUnsupportedError(errText)) {
+            this.modelsWithoutStreamOptions.add(jsonModeKey);
+            logger.warn("Provider model does not support stream_options; retrying SSE without it", {
+              provider,
+              model: modelName,
+            });
+            continue;
+          }
+          if (bodyToSend.stream === true && isStreamingUnsupportedError(errText)) {
+            this.modelsWithoutStreaming.add(jsonModeKey);
+            logger.warn("Provider model does not support stream=true; falling back to non-streaming", {
+              provider,
+              model: modelName,
+            });
+            continue;
+          }
+          if ("response_format" in bodyToSend && isResponseFormatUnsupportedError(errText)) {
+            this.modelsWithoutJsonObjectMode.add(jsonModeKey);
+            logger.warn("Provider model does not support response_format=json_object; retrying without it", {
+              provider,
+              model: modelName,
+            });
+            continue;
+          }
+          throw err;
         }
-        throw err;
       }
+
+      return fetchOpenAIWithRetry(
+        `${endpointBase}/chat/completions`,
+        apiKey,
+        buildBody(),
+        2,
+        extraHeaders,
+        provider
+      );
+    };
+
+    const readOpenAIResponse = async (resp: Response): Promise<ParsedOpenAICompletion> => {
+      const contentType = (resp.headers?.get?.("content-type") ?? "").toLowerCase();
+      if (contentType.includes("text/event-stream") && resp.body) {
+        return parseOpenAISseStream(resp.body);
+      }
+      const completion = (await resp.json()) as {
+        choices?: Array<{
+          finish_reason?: string | null;
+          message?: {
+            content?: string | null;
+            tool_calls?: Array<{
+              id: string;
+              type: "function";
+              function: { name: string; arguments: string };
+            }>;
+          };
+        }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
+      };
+      const firstChoice = completion.choices?.[0];
+      return {
+        content: firstChoice?.message?.content ?? "",
+        ...(firstChoice?.finish_reason ? { finishReason: firstChoice.finish_reason } : {}),
+        toolCalls: firstChoice?.message?.tool_calls ?? [],
+        ...(completion.usage ? { usage: completion.usage } : {}),
+      };
     };
 
     const maxRounds = toolCtx ? (toolCtx.maxToolRounds ?? 6) : 1;
     let rawText = "";
+    let latestFinishReason: string | undefined;
 
     for (let round = 0; round < maxRounds; round++) {
       const isLastRound = round === maxRounds - 1;
@@ -896,28 +1165,17 @@ export class LLMClient {
           : {}),
       });
 
-      const completion = (await resp.json()) as {
-        choices?: Array<{
-          message?: {
-            content?: string | null;
-            tool_calls?: Array<{
-              id: string;
-              type: "function";
-              function: { name: string; arguments: string };
-            }>;
-          };
-        }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number };
-      };
-
-      const msg = completion.choices?.[0]?.message;
-      const content = msg?.content ?? "";
+      const parsedCompletion = await readOpenAIResponse(resp);
+      if (parsedCompletion.finishReason) {
+        latestFinishReason = parsedCompletion.finishReason;
+      }
+      const content = parsedCompletion.content;
       totalPromptTokens +=
-        completion.usage?.prompt_tokens ?? estimateTokens(request.userPrompt);
+        parsedCompletion.usage?.prompt_tokens ?? estimateTokens(request.userPrompt);
       totalCompletionTokens +=
-        completion.usage?.completion_tokens ?? estimateTokens(content);
+        parsedCompletion.usage?.completion_tokens ?? estimateTokens(content);
 
-      const toolCalls = msg?.tool_calls ?? [];
+      const toolCalls = parsedCompletion.toolCalls;
       if (!toolCtx || toolCalls.length === 0) {
         rawText = content;
         break;
@@ -925,7 +1183,7 @@ export class LLMClient {
 
       messages.push({
         role: "assistant",
-        content: msg?.content ?? null,
+        content: content || null,
         tool_calls: toolCalls,
       });
 
@@ -974,13 +1232,13 @@ export class LLMClient {
         messages,
         response_format: { type: "json_object" },
       });
-      const finalJson = (await finalResp.json()) as {
-        choices?: Array<{ message?: { content?: string | null } }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number };
-      };
-      rawText = finalJson.choices?.[0]?.message?.content ?? rawText;
-      totalPromptTokens += finalJson.usage?.prompt_tokens ?? 0;
-      totalCompletionTokens += finalJson.usage?.completion_tokens ?? 0;
+      const finalCompletion = await readOpenAIResponse(finalResp);
+      rawText = finalCompletion.content || rawText;
+      if (finalCompletion.finishReason) {
+        latestFinishReason = finalCompletion.finishReason;
+      }
+      totalPromptTokens += finalCompletion.usage?.prompt_tokens ?? 0;
+      totalCompletionTokens += finalCompletion.usage?.completion_tokens ?? 0;
     }
 
     return {
@@ -993,6 +1251,7 @@ export class LLMClient {
       latencyMs: Date.now() - startTime,
       provider,
       model: modelName,
+      ...(latestFinishReason ? { finishReason: latestFinishReason } : {}),
       toolCallsCount: toolCallsLog.length,
       toolCallsLog,
     };

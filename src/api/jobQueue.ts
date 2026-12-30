@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildFeatureRollupDocs,
+  buildUniqueNodeDocPaths,
   computeIncrementalOverviewDiffSummary,
   DEFAULT_STRUCTURED_JSON_PROMPT,
   generateDocumentWithSelfCheck,
@@ -20,6 +21,8 @@ import {
 import {
   analyzeRepositoryToCodeMap,
   computeCallGraphPageRank,
+  computeRepoNodeHashes,
+  extractNodeHashesFromMetadata,
   groupFilesByBusinessFeature,
 } from "../parser/index.js";
 import type { LocalFileStorage } from "../storage/fileStorage.js";
@@ -62,29 +65,49 @@ function extractReusableSummary(doc: DocItem): string {
   return (firstLine ?? doc.title).slice(0, 260);
 }
 
+export interface IncrementalNodeReuseOptions {
+  /** Bảng `node_id -> 12-hex AST hash` (`file_header_hash + body_hash`) từ `metadata.node_hashes` của job `done` trước */
+  prevNodeHashes?: Record<string, string> | null;
+  /** Bảng `node_id -> 12-hex AST hash` vừa tính cho commit hiện tại */
+  currNodeHashes?: Record<string, string> | null;
+}
+
 export interface IncrementalNodeReusePlan {
   nodesToRegenerate: CodeMapNode[];
   reusedDocs: DocItem[];
   reusedSummaryCache: Map<string, string>;
+  /** Số hàm nằm trong `changedFiles` nhưng được bỏ qua tái sinh nhờ khớp AST hash cấp hàm */
+  hashSkippedNodesCount: number;
+  /** Số hàm bị đánh dấu bẩn trực tiếp ở Bước 1 (trước khi mở rộng 1-hop) */
+  directlyDirtyCount: number;
+  /** Số hàm cha gọi trực tiếp bị kéo vào tái sinh do 1-hop Blast Radius (Bước 2) */
+  blastRadiusCount: number;
 }
 
 /**
  * Lập kế hoạch **Auto-Incremental Doc Reuse** ở chế độ `node` (1 node_id = 1 DocItem):
- * - Đánh dấu bẩn (dirty) mọi node nằm trong `changedFiles`, node mới xuất hiện chưa có doc,
- *   hoặc node có danh sách `calls` thay đổi so với `prevCodeMap`.
- * - Mở rộng **bán kính ảnh hưởng 1-hop (Blast Radius)**: mọi hàm cha gọi trực tiếp tới hàm bẩn
- *   cũng được đưa vào `nodesToRegenerate` để cập nhật ngữ cảnh mới.
- * - Các hàm hoàn toàn không đổi được tái sử dụng nguyên vẹn `DocItem` từ commit trước và nạp summary vào `reusedSummaryCache`.
+ * - **Bước 1 (`directlyDirty`):**
+ *   - Đánh dấu bẩn mọi node mới chưa có doc hoặc có danh sách `calls` thay đổi so với `prevCodeMap`.
+ *   - Với node nằm trong `changedFiles`: nếu có cả `prevNodeHashes` và `currNodeHashes` (Bước 5 — AST Hash
+ *     `file_header_hash + body_hash`), CHỈ đánh dấu bẩn khi `node_hash` thực sự thay đổi; nếu job cũ chưa có
+ *     `node_hashes` hoặc không đọc được file thì fallback an toàn sang đánh dấu bẩn ở mức file.
+ * - **Bước 2 (1-hop Blast Radius):** Mọi hàm cha gọi trực tiếp tới hàm bẩn ở Bước 1 cũng được đưa vào
+ *   `nodesToRegenerate` để cập nhật ngữ cảnh mới.
+ * - Các hàm không đổi được tái sử dụng nguyên vẹn `DocItem` (đồng bộ `path` nếu hàm overloaded dịch dòng)
+ *   và nạp tóm tắt vào `reusedSummaryCache`.
  */
 export function planIncrementalNodeReuse(
   fullCodeMap: CodeMapNode[],
   prevCodeMap: CodeMapNode[],
   prevDocuments: DocItem[],
-  changedFiles: string[]
+  changedFiles: string[],
+  options: IncrementalNodeReuseOptions = {}
 ): IncrementalNodeReusePlan {
   const changedFileSet = new Set(
     changedFiles.map((f) => f.trim().replace(/\\/g, "/").replace(/^\/+/, ""))
   );
+  const prevNodeHashes = options.prevNodeHashes ?? null;
+  const currNodeHashes = options.currNodeHashes ?? null;
 
   const prevDocByNodeId = new Map<string, DocItem>();
   for (const doc of prevDocuments) {
@@ -100,29 +123,42 @@ export function planIncrementalNodeReuse(
   }
 
   const directlyDirty = new Set<string>();
+  let hashSkippedNodesCount = 0;
+
   for (const node of fullCodeMap) {
     const normalizedPath = node.file_path.replace(/\\/g, "/").replace(/^\/+/, "");
     const currCallsSig = [...node.calls].sort().join("|");
     const prevCallsSig = prevCallsSigByNodeId.get(node.node_id);
 
-    if (
-      changedFileSet.has(normalizedPath) ||
-      !prevDocByNodeId.has(node.node_id) ||
-      prevCallsSig !== currCallsSig
-    ) {
+    if (!prevDocByNodeId.has(node.node_id) || prevCallsSig !== currCallsSig) {
       directlyDirty.add(node.node_id);
+      continue;
+    }
+
+    if (changedFileSet.has(normalizedPath)) {
+      const prevHash = prevNodeHashes?.[node.node_id];
+      const currHash = currNodeHashes?.[node.node_id];
+      if (prevHash && currHash && prevHash === currHash) {
+        // Bước 5: Thân hàm & header file không hề thay đổi dù file có hàm khác bị sửa -> cứu tái sử dụng!
+        hashSkippedNodesCount += 1;
+      } else {
+        directlyDirty.add(node.node_id);
+      }
     }
   }
 
   // Mở rộng 1-hop callers (hàm cha gọi trực tiếp tới hàm thay đổi)
   const dirtyNodeIds = new Set<string>(directlyDirty);
+  let blastRadiusCount = 0;
   for (const node of fullCodeMap) {
     if (dirtyNodeIds.has(node.node_id)) continue;
     if (node.calls.some((calleeId) => directlyDirty.has(calleeId))) {
       dirtyNodeIds.add(node.node_id);
+      blastRadiusCount += 1;
     }
   }
 
+  const uniquePathsByNodeId = buildUniqueNodeDocPaths(fullCodeMap);
   const nodesToRegenerate: CodeMapNode[] = [];
   const reusedDocs: DocItem[] = [];
   const reusedSummaryCache = new Map<string, string>();
@@ -133,15 +169,27 @@ export function planIncrementalNodeReuse(
     } else {
       const prevDoc = prevDocByNodeId.get(node.node_id);
       if (prevDoc) {
-        reusedDocs.push(prevDoc);
-        reusedSummaryCache.set(node.node_id, extractReusableSummary(prevDoc));
+        const expectedPath = uniquePathsByNodeId.get(node.node_id);
+        const syncedDoc =
+          expectedPath && prevDoc.path !== expectedPath
+            ? { ...prevDoc, path: expectedPath }
+            : prevDoc;
+        reusedDocs.push(syncedDoc);
+        reusedSummaryCache.set(node.node_id, extractReusableSummary(syncedDoc));
       } else {
         nodesToRegenerate.push(node);
       }
     }
   }
 
-  return { nodesToRegenerate, reusedDocs, reusedSummaryCache };
+  return {
+    nodesToRegenerate,
+    reusedDocs,
+    reusedSummaryCache,
+    hashSkippedNodesCount,
+    directlyDirtyCount: directlyDirty.size,
+    blastRadiusCount,
+  };
 }
 
 function isEnvTruthyFlag(val: string | undefined, defaultValue: boolean): boolean {
@@ -1314,7 +1362,9 @@ export class TreeSitterJobQueue implements JobQueue {
 
         if (!this.keepClonedRepo) {
           const cloneDir = path.join(this.reposBaseDir, jobId);
-          await fs.rm(cloneDir, { recursive: true, force: true }).catch(() => undefined);
+          await fs
+            .rm(cloneDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+            .catch(() => undefined);
         }
       } else {
         completedActiveJobIds.push(jobId);
@@ -1546,9 +1596,14 @@ export class TreeSitterJobQueue implements JobQueue {
       let fallbackDocsCount = 0;
       let droppedMermaidCount = 0;
       let truncatedNodesCount = 0;
+      let autoSplitCount = 0;
       let incrementalReuseBaseCommit: string | null = null;
       let reusedDocsCount = 0;
       let regeneratedNodesCount = 0;
+      let hashSkippedNodesCount = 0;
+      let currentNodeHashes: Record<string, string> = {};
+      let incrementalFullReuseOverviewDoc: DocItem | null = null;
+      let incrementalFullReuseOverviewEdgesCount = 0;
       /** Danh sách tài liệu chính đưa vào result.json (theo module hoặc theo từng node_id) */
       let contentDocs: DocItem[] = [];
       /** Danh sách tài liệu cấp module dùng để tổng hợp overview.md (tránh nhồi 200+ hàm vào overview) */
@@ -1562,6 +1617,9 @@ export class TreeSitterJobQueue implements JobQueue {
         const enableAutoIncrementalReuse =
           !disableJobCache &&
           isEnvTruthyFlag(process.env.ENABLE_AUTO_INCREMENTAL_REUSE, true);
+
+        // Bước 5: Tính AST Function-Body Hash (`file_header_hash + body_hash`, 12 hex/node) để so khớp cấp từng hàm và lưu ra file local (không nhồi vào metadata DB)
+        currentNodeHashes = await computeRepoNodeHashes(cloned.repoDir, codeMap);
 
         let targetCodeMapForNodes = codeMap;
         let reusedDocs: DocItem[] = [];
@@ -1592,11 +1650,20 @@ export class TreeSitterJobQueue implements JobQueue {
               resolvedCommitSha
             );
             if (diffFiles !== null) {
+              // Ưu tiên đọc bảng AST hash từ file cục bộ `data/jobs/<prev_job_id>/node_hashes.json` (0 Supabase Egress);
+              // chỉ fallback đọc từ metadata legacy nếu file cục bộ không tồn tại.
+              const prevNodeHashes =
+                (await this.fileStorage.readJobNodeHashes(prevJob.job_id)) ??
+                extractNodeHashesFromMetadata(prevJob.metadata);
               const reusePlan = planIncrementalNodeReuse(
                 codeMap,
                 prevJob.code_map,
                 prevJob.documents,
-                diffFiles
+                diffFiles,
+                {
+                  prevNodeHashes,
+                  currNodeHashes: currentNodeHashes,
+                }
               );
               if (reusePlan.reusedDocs.length > 0 && reusePlan.nodesToRegenerate.length < codeMap.length) {
                 targetCodeMapForNodes = reusePlan.nodesToRegenerate;
@@ -1605,11 +1672,36 @@ export class TreeSitterJobQueue implements JobQueue {
                 incrementalReuseBaseCommit = prevJob.commit_sha;
                 reusedDocsCount = reusedDocs.length;
                 regeneratedNodesCount = targetCodeMapForNodes.length;
+                hashSkippedNodesCount = reusePlan.hashSkippedNodesCount;
+                // Nếu 100% node được tái sử dụng (VD: commit chỉ format khoảng trắng / đổi CRLF -> 0 node đổi),
+                // giữ lại overview.md của prevJob để tái sử dụng 0-token ở Chặng 5 (chống lãng phí LLM vô ích).
+                if (targetCodeMapForNodes.length === 0 && reusedDocs.length === codeMap.length) {
+                  const prevOverview = prevJob.documents.find(
+                    (d) => d.doc_id === "doc_overview" || d.path === "overview.md"
+                  );
+                  if (prevOverview) {
+                    const currentIdSet = new Set(codeMap.map((n) => n.node_id));
+                    const allIdsValid = prevOverview.source_node_ids.every((id) =>
+                      currentIdSet.has(id)
+                    );
+                    if (allIdsValid) {
+                      incrementalFullReuseOverviewDoc = prevOverview;
+                      incrementalFullReuseOverviewEdgesCount =
+                        typeof prevJob.metadata?.overview_module_edges_count === "number"
+                          ? prevJob.metadata.overview_module_edges_count
+                          : 0;
+                    }
+                  }
+                }
                 logger.info("Auto-Incremental Doc Reuse activated for node job", {
                   job_id: jobId,
                   base_commit_sha: prevJob.commit_sha.slice(0, 12),
                   target_commit_sha: resolvedCommitSha.slice(0, 12),
                   diff_files_count: diffFiles.length,
+                  ast_hash_enabled: Boolean(prevNodeHashes),
+                  hash_skipped_nodes_count: hashSkippedNodesCount,
+                  directly_dirty_count: reusePlan.directlyDirtyCount,
+                  blast_radius_count: reusePlan.blastRadiusCount,
                   reused_docs_count: reusedDocsCount,
                   regenerated_nodes_count: regeneratedNodesCount,
                 });
@@ -1667,6 +1759,7 @@ export class TreeSitterJobQueue implements JobQueue {
                 fallbackDocsCount: 0,
                 droppedMermaidCount: 0,
                 truncatedNodesCount: 0,
+                autoSplitCount: 0,
                 checks: [],
               };
 
@@ -1682,6 +1775,7 @@ export class TreeSitterJobQueue implements JobQueue {
         fallbackDocsCount += nodeRes.fallbackDocsCount;
         droppedMermaidCount += nodeRes.droppedMermaidCount;
         truncatedNodesCount += nodeRes.truncatedNodesCount;
+        autoSplitCount += nodeRes.autoSplitCount;
         hadGenerationCalls = nodeRes.batchesProcessed > 0;
 
         if (reusedDocs.length > 0) {
@@ -1885,8 +1979,27 @@ export class TreeSitterJobQueue implements JobQueue {
         let overviewDoc: DocItem | null = null;
         let overviewUsedFallback = false;
 
+        // Nếu Auto-Incremental AST Hash đã tái sử dụng 100% hàm (0 hàm thay đổi, VD commit chỉ format khoảng trắng/CRLF)
+        // -> tái sử dụng thẳng overview.md cũ với 0 lượt gọi LLM / 0 token!
+        if (incrementalFullReuseOverviewDoc && incrementalReuseBaseCommit) {
+          overviewDoc = incrementalFullReuseOverviewDoc;
+          overviewBaseCommit = incrementalReuseBaseCommit;
+          overviewModuleEdgesCount = incrementalFullReuseOverviewEdgesCount;
+          overviewMode = "reused_previous_overview";
+          logger.info(
+            "Reused previous overview.md with 0 LLM tokens because 100% of nodes matched AST hash",
+            {
+              job_id: jobId,
+              base_commit_sha: incrementalReuseBaseCommit.slice(0, 12),
+              target_commit_sha: resolvedCommitSha.slice(0, 12),
+              reused_docs_count: reusedDocsCount,
+            }
+          );
+        }
+
         // Thử Incremental Overview Patch khi chạy delta (`changed_files.length > 0`) và có mốc commit nền là tổ tiên thật
         if (
+          !overviewDoc &&
           payload.changed_files.length > 0 &&
           typeof this.jobStore.findLatestDoneJob === "function"
         ) {
@@ -2102,8 +2215,9 @@ export class TreeSitterJobQueue implements JobQueue {
       const metricsSummary = metrics.summarize();
       const providerInfo = llm.getProviderInfo();
 
-      // Thống kê thực nghiệm lưu vào cột `metadata` (jsonb) trên Supabase
-      const metadata = {
+      // Thống kê thực nghiệm lưu vào cột `metadata` (jsonb) trên Supabase (giữ nhẹ tuyệt đối, KHÔNG lưu bảng `node_hashes` vào DB)
+      const nodeHashesCount = Object.keys(currentNodeHashes).length;
+      const metadata: Record<string, unknown> = {
         pipeline_mode: "tree_sitter_ai_harness_v3",
         llm_provider: providerInfo.provider,
         llm_model: providerInfo.model,
@@ -2127,19 +2241,24 @@ export class TreeSitterJobQueue implements JobQueue {
         fallback_docs_count: fallbackDocsCount,
         dropped_mermaid_count: droppedMermaidCount,
         truncated_nodes_count: truncatedNodesCount,
+        ...(autoSplitCount > 0 ? { auto_split_batches_count: autoSplitCount } : {}),
         ...(incrementalReuseBaseCommit
           ? {
               incremental_reuse_base_commit: incrementalReuseBaseCommit,
               reused_docs_count: reusedDocsCount,
               regenerated_nodes_count: regeneratedNodesCount,
+              hash_skipped_nodes_count: hashSkippedNodesCount,
             }
+          : {}),
+        ...(effectiveGranularity === "node" && nodeHashesCount > 0
+          ? { node_hashes_count: nodeHashesCount }
           : {}),
         primary_language: projectInfo.primary_language,
         languages: projectInfo.languages,
         frameworks: projectInfo.frameworks,
       };
 
-      // 6b. Ghi thêm file metrics.json (cạnh result.json) để CLI `npm run preview` hiển thị bảng chỉ số
+      // 6b. Ghi thêm file cục bộ `metrics.json` (cho CLI preview) & `node_hashes.json` (cho Auto-Incremental AST Hash, 0 Supabase Egress)
       const jobMetrics = {
         ...metadata,
         repo_url: payload.repo_url, // CLI preview lấy tên dự án GitHub làm tiêu đề
@@ -2155,6 +2274,17 @@ export class TreeSitterJobQueue implements JobQueue {
           job_id: jobId,
           reason: err instanceof Error ? err.message : String(err),
         });
+      }
+
+      if (effectiveGranularity === "node" && nodeHashesCount > 0) {
+        try {
+          await this.fileStorage.saveJobNodeHashes(jobId, currentNodeHashes);
+        } catch (err) {
+          logger.warn("Could not write node_hashes.json", {
+            job_id: jobId,
+            reason: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
 
       // Nếu job đã bị cưỡng chế hủy do Graceful Shutdown timeout thì tuyệt đối không ghi đè về "done"
@@ -2235,7 +2365,9 @@ export class TreeSitterJobQueue implements JobQueue {
     } finally {
       // === CHẶNG 7b: Luôn dọn sạch thư mục repo đã clone (trừ khi bật keepClonedRepo = true) ===
       if (!this.keepClonedRepo) {
-        await fs.rm(cloneDir, { recursive: true, force: true }).catch(() => undefined);
+        await fs
+          .rm(cloneDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+          .catch(() => undefined);
       }
     }
   }

@@ -269,7 +269,7 @@ describe("P1 & P2 Optimizations — Gzip, Local Retention, MAX_REPO_FILES, Batch
   });
 
   it(
-    "P2-2: TreeSitterJobQueue tự hủy job vượt JOB_TIMEOUT_MS (JOB_EXECUTION_TIMEOUT) và nhả slot cho job kế tiếp",
+    "P2-2: TreeSitterJobQueue tự hủy job vượt JOB_TIMEOUT_MS (JOB_TIMEOUT) và nhả slot cho job kế tiếp",
     async () => {
     expect(DEFAULT_JOB_TIMEOUT_MS).toBe(15 * 60 * 1000);
 
@@ -380,7 +380,7 @@ describe("P1 & P2 Optimizations — Gzip, Local Retention, MAX_REPO_FILES, Batch
     await vi.waitFor(
       () => {
         expect(records.get("doc_job_hung")?.status).toBe("failed");
-        expect(records.get("doc_job_hung")?.error?.code).toBe("JOB_EXECUTION_TIMEOUT");
+        expect(records.get("doc_job_hung")?.error?.code).toBe("JOB_TIMEOUT");
         expect(records.get("doc_job_fast")?.status).toBe("done");
       },
       { timeout: 15000 }
@@ -390,7 +390,7 @@ describe("P1 & P2 Optimizations — Gzip, Local Retention, MAX_REPO_FILES, Batch
     releaseHungClone.fn();
     await new Promise((r) => setTimeout(r, 40));
     expect(records.get("doc_job_hung")?.status).toBe("failed");
-    expect(records.get("doc_job_hung")?.error?.code).toBe("JOB_EXECUTION_TIMEOUT");
+    expect(records.get("doc_job_hung")?.error?.code).toBe("JOB_TIMEOUT");
     },
     22000
   );

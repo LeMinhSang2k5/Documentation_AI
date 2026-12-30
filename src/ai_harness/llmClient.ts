@@ -13,7 +13,7 @@ import type {
   LLMProviderName,
   ToolCallLogEntry,
 } from "./harnessTypes.js";
-import type { MetricsTracker } from "./metrics.js";
+import { JobBudgetExceededError, type MetricsTracker } from "./metrics.js";
 import {
   AI_DOCUMENT_JSON_SCHEMA,
   AIDocumentOutputSchema,
@@ -21,8 +21,8 @@ import {
 } from "./schema.js";
 import {
   executeHarnessTool,
-  HARNESS_GEMINI_TOOL_DECLARATIONS,
-  HARNESS_OPENAI_TOOLS,
+  getHarnessGeminiTools,
+  getHarnessOpenAITools,
 } from "./tools/toolRegistry.js";
 
 export interface LLMFallbackProviderConfig {
@@ -32,6 +32,13 @@ export interface LLMFallbackProviderConfig {
   baseUrl?: string;
   /** Danh sách model phụ để tự trượt trong cùng provider khi model chính dính 429/404/503 */
   fallbackModels?: string[];
+}
+
+export interface LLMRateLimitEvent {
+  provider: LLMProviderName;
+  model: string;
+  status?: number;
+  reason: string;
 }
 
 export interface LLMClientConfig {
@@ -47,6 +54,12 @@ export interface LLMClientConfig {
   fallbackCooldownMs?: number;
   /** Nhiệt độ sinh văn bản của LLM (mặc định 0 để output ổn định nhất quán giữa các lần chạy) */
   temperature?: number;
+  /** Mốc thời gian hết hạn của job (epoch ms); vượt quá sẽ Fail-Fast bằng JOB_TIMEOUT */
+  jobDeadlineAt?: number;
+  /** Ngân sách tổng token tối đa cho job (prompt + completion); vượt quá sẽ Fail-Fast bằng JOB_TOKEN_BUDGET_EXCEEDED */
+  maxTotalTokens?: number;
+  /** Callback thông báo ngay khi phát hiện HTTP 429/rate-limit để Worker Pool kích hoạt AIMD tức thời. */
+  onRateLimit?: (event: LLMRateLimitEvent) => void;
   metrics?: MetricsTracker;
 }
 
@@ -312,7 +325,10 @@ export class LLMClient {
   private readonly fallbackProviders: LLMFallbackProviderConfig[];
   private readonly fallbackCooldownMs: number;
   private readonly temperature: number;
+  private readonly jobDeadlineAt?: number;
+  private readonly maxTotalTokens?: number;
   private readonly metrics?: MetricsTracker;
+  private onRateLimit?: (event: LLMRateLimitEvent) => void;
   /** Danh sách model đã trả 404 NOT_FOUND trong phiên hiện tại (tránh gọi lại vô ích) */
   private readonly unavailableModels = new Set<string>();
   /** Danh sách model OpenAI-compatible không hỗ trợ `response_format: { type: "json_object" }` */
@@ -331,9 +347,17 @@ export class LLMClient {
       config.fallbackProviders ?? parseFallbackProvidersFromEnv(this.provider);
     this.fallbackCooldownMs = config.fallbackCooldownMs ?? DEFAULT_FALLBACK_COOLDOWN_MS;
     this.temperature = resolveTemperature(config.temperature);
+    this.jobDeadlineAt = config.jobDeadlineAt;
+    this.maxTotalTokens = config.maxTotalTokens;
+    this.onRateLimit = config.onRateLimit;
     this.metrics = config.metrics;
 
     this.activeModel = config.model ?? resolveProviderModelFromEnv(this.provider, true);
+  }
+
+  /** Đăng ký hoặc gỡ callback nhận sự kiện HTTP 429 tức thời cho bộ điều khiển AIMD. */
+  setOnRateLimit(handler?: (event: LLMRateLimitEvent) => void): void {
+    this.onRateLimit = handler;
   }
 
   hasValidApiKey(): boolean {
@@ -345,7 +369,28 @@ export class LLMClient {
     return { provider: this.provider, model: this.activeModel };
   }
 
+  private assertWithinBudget(): void {
+    if (this.jobDeadlineAt !== undefined && Date.now() >= this.jobDeadlineAt) {
+      throw new JobBudgetExceededError(
+        "JOB_TIMEOUT",
+        "Analysis job exceeded its maximum allowed execution time (JOB_TIMEOUT_MS)."
+      );
+    }
+    if (
+      this.maxTotalTokens !== undefined &&
+      this.maxTotalTokens > 0 &&
+      this.metrics &&
+      this.metrics.getTotalTokens() >= this.maxTotalTokens
+    ) {
+      throw new JobBudgetExceededError(
+        "JOB_TOKEN_BUDGET_EXCEEDED",
+        `Analysis job exceeded its token budget (${this.metrics.getTotalTokens()}/${this.maxTotalTokens} tokens).`
+      );
+    }
+  }
+
   async generate(request: LLMGenerateRequest): Promise<LLMGenerateResponse> {
+    this.assertWithinBudget();
     const startTime = Date.now();
     let response: LLMGenerateResponse;
 
@@ -371,6 +416,9 @@ export class LLMClient {
       this.metrics?.recordLLMUsage(response.usage);
       return response;
     } catch (primaryErr) {
+      if (primaryErr instanceof JobBudgetExceededError) {
+        throw primaryErr;
+      }
       const primaryErrText =
         primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
 
@@ -510,10 +558,21 @@ export class LLMClient {
         } catch (err) {
           lastError = err;
           const errText = err instanceof Error ? err.message : String(err);
-          const isOverloadedOrRateLimited =
-            /"code":\s*(503|429)|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|abort|timed?\s*out|deadline/i.test(
+          const isRateLimited =
+            /"code":\s*429|\b429\b|RESOURCE_EXHAUSTED|rate[_\s-]?limit|too many requests/i.test(
               errText
             );
+          if (isRateLimited) {
+            this.onRateLimit?.({
+              provider: "gemini",
+              model: targetModel,
+              status: 429,
+              reason: errText,
+            });
+          }
+          const isOverloadedOrRateLimited =
+            isRateLimited ||
+            /"code":\s*503|UNAVAILABLE|high demand|abort|timed?\s*out|deadline/i.test(errText);
           const isModelNotFound =
             /"code":\s*404|NOT_FOUND|no longer available/i.test(errText);
 
@@ -609,8 +668,9 @@ export class LLMClient {
       };
     }
 
-    // Có bật Tool Calling (3 công cụ: doc_ma_nguon_ham, xem_ham_lien_quan, kiem_tra_cu_phap_so_do)
+    // Có bật Tool Calling (lọc theo allowedTools nếu chỉ định, mặc định đủ 3 công cụ)
     const maxToolRounds = toolCtx.maxToolRounds ?? 10;
+    const geminiTools = getHarnessGeminiTools(toolCtx.allowedTools);
     const contents: Content[] = [
       {
         role: "user",
@@ -628,7 +688,7 @@ export class LLMClient {
           systemInstruction: request.systemPrompt,
           temperature: this.temperature,
           httpOptions: { timeout: resolveLlmTimeoutMs(60_000) },
-          tools: [{ functionDeclarations: HARNESS_GEMINI_TOOL_DECLARATIONS }],
+          tools: [{ functionDeclarations: geminiTools }],
         },
       });
 
@@ -847,6 +907,14 @@ export class LLMClient {
             return copy;
           })();
 
+      const emitRateLimit = (reason: string) =>
+        this.onRateLimit?.({
+          provider,
+          model: modelName,
+          status: 429,
+          reason,
+        });
+
       try {
         return await fetchOpenAIWithRetry(
           `${endpointBase}/chat/completions`,
@@ -854,7 +922,8 @@ export class LLMClient {
           bodyToSend,
           3,
           extraHeaders,
-          provider
+          provider,
+          emitRateLimit
         );
       } catch (err) {
         const errText = err instanceof Error ? err.message : String(err);
@@ -872,25 +941,27 @@ export class LLMClient {
             fallbackPayload,
             2,
             extraHeaders,
-            provider
+            provider,
+            emitRateLimit
           );
         }
         throw err;
       }
     };
 
-    const maxRounds = toolCtx ? (toolCtx.maxToolRounds ?? 6) : 1;
+    const maxRounds = toolCtx ? Math.max(2, (toolCtx.maxToolRounds ?? 5) + 1) : 1;
+    const openAITools = toolCtx ? getHarnessOpenAITools(toolCtx.allowedTools) : [];
     let rawText = "";
 
     for (let round = 0; round < maxRounds; round++) {
       const isLastRound = round === maxRounds - 1;
-      const includeTools = Boolean(toolCtx) && !isLastRound;
+      const includeTools = Boolean(toolCtx) && openAITools.length > 0 && !isLastRound;
 
       const resp = await sendChatRequest({
         model: modelName,
         temperature: this.temperature,
         messages,
-        ...(includeTools ? { tools: HARNESS_OPENAI_TOOLS } : {}),
+        ...(includeTools ? { tools: openAITools } : {}),
         ...(!includeTools && request.expectJsonSchema
           ? { response_format: { type: "json_object" } }
           : {}),
@@ -1095,19 +1166,39 @@ export class LLMClient {
       const retryAttempt = ctx?.retryAttempt ?? 0;
       const nodeIds = activeNodes.map((n) => n.node_id);
 
-      // Thực thi thật 3 công cụ tra cứu khi có toolContext để kiểm chứng toàn trình
+      // Thực thi thật các công cụ tra cứu được phép trong toolContext để kiểm chứng toàn trình
       if (request.toolContext && firstNode) {
-        const relArgs = { node_id: firstNode.node_id };
-        toolCallsLog.push({ name: "xem_ham_lien_quan", args: relArgs });
-        const relOut = await executeHarnessTool("xem_ham_lien_quan", relArgs, request.toolContext);
+        const allowList = request.toolContext.allowedTools;
+        const canUseTool = (name: string) =>
+          !allowList || allowList.length === 0 || allowList.includes(name);
+        const prepackedIds = request.toolContext.prepackedNodeIds;
 
-        const crossTarget = (
-          (relOut.callsTo as CodeMapNode[] | undefined) ?? []
-        ).find((target) => target.file_path !== filePath);
-        const targetToRead = crossTarget?.node_id ?? firstNode.node_id;
-        const readArgs = { node_id: targetToRead };
-        toolCallsLog.push({ name: "doc_ma_nguon_ham", args: readArgs });
-        await executeHarnessTool("doc_ma_nguon_ham", readArgs, request.toolContext);
+        let targetToRead: string | undefined;
+        if (canUseTool("xem_ham_lien_quan")) {
+          const relArgs = { node_id: firstNode.node_id };
+          toolCallsLog.push({ name: "xem_ham_lien_quan", args: relArgs });
+          const relOut = await executeHarnessTool("xem_ham_lien_quan", relArgs, request.toolContext);
+          const crossTarget = (
+            (relOut.callsTo as CodeMapNode[] | undefined) ?? []
+          ).find((target) => target.file_path !== filePath);
+          targetToRead = crossTarget?.node_id ?? firstNode.node_id;
+        } else if (prepackedIds && prepackedIds.size > 0) {
+          // Chế độ Hybrid: chỉ đọc tối đa 1 hàm NGOÀI module (chưa có trong prepackedNodeIds)
+          const externalId = activeNodes
+            .flatMap((n) => n.calls)
+            .find((cid) => !prepackedIds.has(cid));
+          targetToRead = externalId;
+        } else {
+          targetToRead = firstNode.node_id;
+        }
+
+        if (canUseTool("doc_ma_nguon_ham") && targetToRead) {
+          const readArgs = prepackedIds
+            ? { node_ids: [targetToRead] }
+            : { node_id: targetToRead };
+          toolCallsLog.push({ name: "doc_ma_nguon_ham", args: readArgs });
+          await executeHarnessTool("doc_ma_nguon_ham", readArgs, request.toolContext);
+        }
       }
 
       const mermaidDiagram =
@@ -1115,7 +1206,11 @@ export class LLMClient {
           ? `flowchart TD\n  Start[Tiếp nhận yêu cầu (${firstNodeName})] --> Done["Hoàn tất"]`
           : buildCleanMockMermaid(activeNodes);
 
-      if (request.toolContext && retryAttempt > 0) {
+      const canCheckMermaid =
+        !request.toolContext?.allowedTools ||
+        request.toolContext.allowedTools.length === 0 ||
+        request.toolContext.allowedTools.includes("kiem_tra_cu_phap_so_do");
+      if (request.toolContext && retryAttempt > 0 && canCheckMermaid) {
         const checkArgs = { mermaid_code: mermaidDiagram };
         toolCallsLog.push({ name: "kiem_tra_cu_phap_so_do", args: checkArgs });
         await executeHarnessTool("kiem_tra_cu_phap_so_do", checkArgs, request.toolContext);
@@ -1210,14 +1305,27 @@ function isValidStructuredDocumentJson(raw: string, isNodeBatch = false): boolea
     .replace(/^```(?:json)?\s*\r?\n?/i, "")
     .replace(/\r?\n?```\s*$/i, "")
     .trim();
-  try {
-    const parsed: unknown = JSON.parse(unwrapped);
-    return isNodeBatch
-      ? AINodeBatchOutputSchema.safeParse(parsed).success
-      : AIDocumentOutputSchema.safeParse(parsed).success;
-  } catch {
-    return false;
+
+  const tryParse = (candidate: string): boolean => {
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      return isNodeBatch
+        ? AINodeBatchOutputSchema.safeParse(parsed).success
+        : AIDocumentOutputSchema.safeParse(parsed).success;
+    } catch {
+      return false;
+    }
+  };
+
+  if (tryParse(unwrapped)) return true;
+
+  // Hỗ trợ trường hợp Gemini/OpenAI chèn 1 câu dẫn ngắn quanh đối tượng JSON hợp lệ (tránh tốn thêm lượt 2 thừa)
+  const firstBrace = unwrapped.indexOf("{");
+  const lastBrace = unwrapped.lastIndexOf("}");
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return tryParse(unwrapped.slice(firstBrace, lastBrace + 1));
   }
+  return false;
 }
 
 function buildCleanMockMermaid(nodes: CodeMapNode[]): string {
@@ -1271,7 +1379,8 @@ async function fetchOpenAIWithRetry(
   bodyPayload: Record<string, unknown>,
   maxAttempts = 3,
   extraHeaders: Record<string, string> = {},
-  providerLabel = "openai"
+  providerLabel = "openai",
+  onRateLimit?: (reason: string) => void
 ): Promise<Response> {
   const retryableStatuses = new Set([429, 502, 503, 504]);
   const timeoutMs = resolveLlmTimeoutMs(120_000);
@@ -1295,6 +1404,9 @@ async function fetchOpenAIWithRetry(
       }
 
       const errBody = await resp.text();
+      if (resp.status === 429) {
+        onRateLimit?.(`${providerLabel.toUpperCase()} HTTP 429: ${errBody.slice(0, 200)}`);
+      }
       if (retryableStatuses.has(resp.status) && attempt < maxAttempts) {
         const retryAfterHeader = resp.headers.get("retry-after")?.trim();
         const parsedSeconds =

@@ -6,6 +6,7 @@ import { groupFilesByBusinessFeature } from "../parser/featureGrouper.js";
 import type { CodeMapNode, DocItem, ParsedFile } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import type { LLMClient } from "./llmClient.js";
+import { JobBudgetExceededError } from "./metrics.js";
 import {
   detectOutputPromptLeakage,
   sanitizeDocItemOutput,
@@ -1108,6 +1109,9 @@ export async function generateNodeDocsInBatches(
         batchToolCalls += res.toolCallsCount ?? 0;
         batchHitQuotaError = false;
       } catch (err) {
+        if (err instanceof JobBudgetExceededError) {
+          throw err;
+        }
         const reason = err instanceof Error ? err.message : String(err);
 
         // Fail-Fast: lỗi xác thực / khóa project / hết quyền (401/403) chắc chắn không thể tự khỏi khi retry

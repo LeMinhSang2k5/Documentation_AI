@@ -3,7 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import express, { type ErrorRequestHandler, type Express } from "express";
 import { LLMClient } from "./ai_harness/index.js";
-import { createGzipCompressionMiddleware } from "./api/compression.js";
+import { createResponseCompressionMiddleware } from "./api/compression.js";
 import type { DocsControllerOptions } from "./api/controller.js";
 import {
   isAllowMockFallbackEnabled,
@@ -45,7 +45,7 @@ export function createApp(
     next();
   });
   app.use(createPortalCorsMiddleware());
-  app.use(createGzipCompressionMiddleware());
+  app.use(createResponseCompressionMiddleware());
   app.use(express.json({ limit: "1mb" }));
 
   // Endpoint kiểm tra sức khỏe dịch vụ cho Docker HEALTHCHECK / Render / Railway / VPS (không cần X-API-Key)
@@ -324,9 +324,9 @@ function startServer(): void {
     });
   });
 
-  // Tự động dọn các thư mục kết quả cũ trong data/jobs/ để chống đầy ổ cứng (job cũ vẫn tự fallback từ Supabase)
-  void fileStorage.pruneOldJobDirs().catch((err) => {
-    logger.warn("Local job directory retention prune skipped", {
+  // Tự động dọn các thư mục kết quả cũ trên ổ đĩa local theo TTL/maxJobs (bản backup vẫn nằm trên Supabase)
+  void fileStorage.cleanupOldJobs().catch((err) => {
+    logger.warn("Startup local disk cleanup skipped", {
       reason: err instanceof Error ? err.message : String(err),
     });
   });

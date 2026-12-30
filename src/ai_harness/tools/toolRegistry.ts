@@ -78,27 +78,83 @@ export const HARNESS_OPENAI_TOOLS = HARNESS_TOOL_SCHEMAS.map((tool) => ({
   },
 }));
 
+/** Lọc danh sách FunctionDeclaration cho Gemini theo `allowedTools` (mặc định trả toàn bộ 3 tool). */
+export function getHarnessGeminiTools(allowedTools?: readonly string[]): FunctionDeclaration[] {
+  if (!allowedTools || allowedTools.length === 0) {
+    return HARNESS_GEMINI_TOOL_DECLARATIONS;
+  }
+  const allowSet = new Set(allowedTools);
+  return HARNESS_GEMINI_TOOL_DECLARATIONS.filter((decl) => decl.name && allowSet.has(decl.name));
+}
+
+/** Lọc danh sách tool OpenAI-compatible theo `allowedTools` (mặc định trả toàn bộ 3 tool). */
+export function getHarnessOpenAITools(allowedTools?: readonly string[]) {
+  if (!allowedTools || allowedTools.length === 0) {
+    return HARNESS_OPENAI_TOOLS;
+  }
+  const allowSet = new Set(allowedTools);
+  return HARNESS_OPENAI_TOOLS.filter((tool) => allowSet.has(tool.function.name));
+}
+
 export async function executeHarnessTool(
   toolName: string,
   args: Record<string, unknown>,
   ctx: ToolExecutionContext
 ): Promise<Record<string, unknown>> {
+  if (ctx.allowedTools && ctx.allowedTools.length > 0 && !ctx.allowedTools.includes(toolName)) {
+    return {
+      error: `Công cụ "${toolName}" không được bật trong chế độ hiện tại. Chỉ được phép gọi: ${ctx.allowedTools.join(", ")}.`,
+    };
+  }
+
   switch (toolName) {
     case "doc_ma_nguon_ham": {
+      const maxNodesLimit =
+        ctx.maxExternalNodesPerCall !== undefined &&
+        Number.isInteger(ctx.maxExternalNodesPerCall) &&
+        ctx.maxExternalNodesPerCall > 0
+          ? Math.min(25, ctx.maxExternalNodesPerCall)
+          : 25;
+
       // Hỗ trợ đọc gộp nhiều node_id trong 1 lượt gọi để tiết kiệm token multi-turn
       if (Array.isArray(args.node_ids) && args.node_ids.length > 0) {
-        const rawIds = args.node_ids
-          .filter((item): item is string => typeof item === "string")
-          .map((item) => item.trim())
-          .filter((item) => item.length > 0);
+        const rawIds = Array.from(
+          new Set(
+            args.node_ids
+              .filter((item): item is string => typeof item === "string")
+              .map((item) => item.trim())
+              .filter((item) => item.length > 0)
+          )
+        );
         if (rawIds.length === 0) {
           return { found: false, error: "Mảng node_ids không chứa chuỗi hợp lệ." };
         }
+
+        // Internal-Node Tool Guard: chặn gửi lặp mã nguồn các node đã được bơm sẵn trong prompt
+        const prepackedSkipped = ctx.prepackedNodeIds
+          ? rawIds.filter((id) => ctx.prepackedNodeIds!.has(id))
+          : [];
+        const externalCandidates = ctx.prepackedNodeIds
+          ? rawIds.filter((id) => !ctx.prepackedNodeIds!.has(id))
+          : rawIds;
+
+        if (externalCandidates.length === 0 && prepackedSkipped.length > 0) {
+          return {
+            found: true,
+            found_count: 0,
+            prepacked_skipped: prepackedSkipped,
+            content: `Mã nguồn của ${prepackedSkipped.join(", ")} đã có sẵn trong mục MÃ NGUỒN NỘI BỘ ở trên; không cần đọc lại. Hãy xuất JSON tài liệu ngay.`,
+          };
+        }
+
+        const effectiveIds = externalCandidates.slice(0, maxNodesLimit);
+        const cappedCount = Math.max(0, externalCandidates.length - effectiveIds.length);
+
         if (!ctx.repoDir) {
           const blocks: string[] = [];
           const missingIds: string[] = [];
           let foundCount = 0;
-          for (const id of Array.from(new Set(rawIds)).slice(0, 25)) {
+          for (const id of effectiveIds) {
             const node = ctx.codeMap.find((item) => item.node_id === id);
             if (node) {
               foundCount++;
@@ -109,22 +165,54 @@ export async function executeHarnessTool(
               missingIds.push(id);
             }
           }
+          const guardNote =
+            prepackedSkipped.length > 0
+              ? `\n// [Tool Guard] Đã bỏ qua node nội bộ đã có sẵn: ${prepackedSkipped.join(", ")}`
+              : "";
+          const capNote =
+            cappedCount > 0
+              ? `\n// [Tool Guard] Đã giới hạn tối đa ${maxNodesLimit} hàm ngoài/lượt (bỏ qua ${cappedCount} hàm dư).`
+              : "";
           return {
             found: foundCount > 0,
             found_count: foundCount,
             missing_node_ids: missingIds,
+            ...(prepackedSkipped.length > 0 ? { prepacked_skipped: prepackedSkipped } : {}),
+            ...(cappedCount > 0 ? { capped_count: cappedCount } : {}),
             content:
               blocks.length > 0
-                ? blocks.join("\n\n---\n\n")
+                ? `${blocks.join("\n\n---\n\n")}${guardNote}${capNote}`
                 : "Không tìm thấy node_id nào trong code_map.",
           };
         }
-        return doc_nhieu_ma_nguon_ham(rawIds, ctx.codeMap, ctx.repoDir);
+        const readRes = await doc_nhieu_ma_nguon_ham(effectiveIds, ctx.codeMap, ctx.repoDir);
+        const notes: string[] = [];
+        if (prepackedSkipped.length > 0) {
+          notes.push(`// [Tool Guard] Đã bỏ qua node nội bộ đã có sẵn: ${prepackedSkipped.join(", ")}`);
+        }
+        if (cappedCount > 0) {
+          notes.push(`// [Tool Guard] Đã giới hạn tối đa ${maxNodesLimit} hàm ngoài/lượt (bỏ qua ${cappedCount} hàm dư).`);
+        }
+        return {
+          ...readRes,
+          ...(prepackedSkipped.length > 0 ? { prepacked_skipped: prepackedSkipped } : {}),
+          ...(cappedCount > 0 ? { capped_count: cappedCount } : {}),
+          ...(notes.length > 0
+            ? { content: `${readRes.content}\n${notes.join("\n")}` }
+            : {}),
+        };
       }
 
       const nodeId = typeof args.node_id === "string" ? args.node_id.trim() : "";
       if (!nodeId) {
         return { found: false, error: "Thiếu tham số node_id hoặc node_ids." };
+      }
+      if (ctx.prepackedNodeIds?.has(nodeId)) {
+        return {
+          found: true,
+          prepacked_skipped: [nodeId],
+          content: `Mã nguồn của ${nodeId} đã có sẵn trong mục MÃ NGUỒN NỘI BỘ ở trên; không cần đọc lại. Hãy xuất JSON tài liệu ngay.`,
+        };
       }
       if (!ctx.repoDir) {
         const node = ctx.codeMap.find((item) => item.node_id === nodeId);

@@ -4,9 +4,12 @@ import type { LocalJobResult } from "../types/index.js";
 import { fileExists, readJsonFile, writeJsonFile } from "../utils/fileIO.js";
 import { logger } from "../utils/logger.js";
 
+const SAFE_JOB_ID_RE = /^[a-zA-Z0-9_-]+$/;
+const DAY_MS = 86_400_000;
+
 /** Số ngày lưu tối đa các thư mục kết quả cục bộ `data/jobs/<job_id>` (mặc định 7 ngày; 0 để tắt theo tuổi). */
 export const DEFAULT_LOCAL_JOB_RETENTION_DAYS = 7;
-/** Số lượng thư mục job cục bộ giữ lại tối đa trên đĩa (mặc định 100; 0 để tắt theo số lượng). */
+/** Số lượng thư mục job cục bộ giữ lại tối đa trên đĩa cho `pruneOldJobDirs` (mặc định 100; 0 để tắt theo số lượng). */
 export const DEFAULT_MAX_LOCAL_JOB_DIRS = 100;
 
 export interface PruneLocalJobsOptions {
@@ -14,6 +17,8 @@ export interface PruneLocalJobsOptions {
   maxAgeDays?: number;
   /** Số thư mục job mới nhất tối đa giữ lại trên đĩa (mặc định: env MAX_LOCAL_JOB_DIRS hoặc 100; 0 = không giới hạn). */
   maxDirs?: number;
+  /** Tập `job_id` đang hoạt động cần bảo vệ (không bao giờ xóa dù quá tuổi hoặc vượt `maxDirs`). */
+  excludeJobIds?: Iterable<string>;
   /** Mốc thời gian hiện tại tính bằng ms (dùng để kiểm thử deterministic). */
   nowMs?: number;
 }
@@ -29,8 +34,6 @@ function parseNonNegativeIntEnv(raw: string | undefined, fallback: number): numb
   const parsed = Number(raw.trim());
   return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback;
 }
-
-const SAFE_JOB_ID_RE = /^[a-zA-Z0-9_-]+$/;
 
 export function isValidJobId(jobId: string): boolean {
   return SAFE_JOB_ID_RE.test(jobId);
@@ -181,7 +184,7 @@ export class LocalFileStorage {
       return { scanned: 0, deletedJobIds: [], kept: 0 };
     }
 
-    let entries;
+    let entries: import("node:fs").Dirent[];
     try {
       entries = await fs.readdir(this.jobsBaseDir, { withFileTypes: true });
     } catch {
@@ -207,23 +210,26 @@ export class LocalFileStorage {
       }
     }
 
-    // Sắp xếp mới nhất trước để dễ cắt theo `maxDirs`
-    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || a.jobId.localeCompare(b.jobId));
 
     const nowMs = options.nowMs ?? Date.now();
-    const cutoffMs = maxAgeDays > 0 ? nowMs - maxAgeDays * 24 * 60 * 60 * 1000 : -Infinity;
+    const cutoffMs = maxAgeDays > 0 ? nowMs - maxAgeDays * DAY_MS : -Infinity;
+    const excludeSet = new Set<string>(options.excludeJobIds ?? []);
 
     const toDelete: typeof candidates = [];
-    let keptCount = 0;
+    let unprotectedKept = 0;
 
     for (const item of candidates) {
+      if (excludeSet.has(item.jobId)) {
+        continue;
+      }
       const expiredByAge = maxAgeDays > 0 && item.mtimeMs < cutoffMs;
-      const exceedsMaxDirs = maxDirs > 0 && keptCount >= maxDirs;
+      const exceedsMaxDirs = maxDirs > 0 && unprotectedKept >= maxDirs;
 
       if (expiredByAge || exceedsMaxDirs) {
         toDelete.push(item);
       } else {
-        keptCount += 1;
+        unprotectedKept += 1;
       }
     }
 
@@ -240,6 +246,7 @@ export class LocalFileStorage {
       }
     }
 
+    const keptCount = candidates.length - deletedJobIds.length;
     if (deletedJobIds.length > 0) {
       logger.info("Pruned old local job directories", {
         deleted_count: deletedJobIds.length,

@@ -9,6 +9,7 @@ import type {
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import type { LLMClient } from "./llmClient.js";
+import { JobBudgetExceededError } from "./metrics.js";
 import {
   sanitizeDocItemOutput,
   wrapUntrustedSourceCode,
@@ -611,6 +612,9 @@ export async function generateOverviewDocumentWithSelfCheck(
       totalTokens += res.usage.totalTokens;
       rawText = res.rawText;
     } catch (err) {
+      if (err instanceof JobBudgetExceededError) {
+        throw err;
+      }
       const reason = err instanceof Error ? err.message : String(err);
       logger.warn("Overview AI generation failed, falling back to static overview template", {
         reason,

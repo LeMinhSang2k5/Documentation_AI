@@ -1371,7 +1371,8 @@ export class LLMClient {
 
       const mermaidDiagram =
         retryAttempt === 0 && filePath.toLowerCase().includes("auth")
-          ? `flowchart TD\n  Start[Tiếp nhận yêu cầu (${firstNodeName})] --> Done["Hoàn tất"]`
+          // Lỗi cạnh cần retry thật, dấu ngoặc trong nhãn đã tự sửa được từ lượt đầu.
+          ? `flowchart TD\n  Start["Tiếp nhận yêu cầu (${firstNodeName})"] -> Done["Hoàn tất"]`
           : buildCleanMockMermaid(activeNodes);
 
       if (request.toolContext && retryAttempt > 0) {

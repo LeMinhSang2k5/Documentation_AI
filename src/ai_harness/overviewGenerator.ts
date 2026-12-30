@@ -105,6 +105,22 @@ function isOverviewDoc(doc: Pick<DocItem, "doc_id" | "path">): boolean {
   return doc.doc_id === "doc_overview" || doc.path === "overview.md";
 }
 
+// Chỉ lấy thuộc tính từ các module đã qua kiểm tra, không lấy từ bản nháp Overview.
+// Verifier giữ backtick cho tên nội bộ và đổi thuộc tính có thật trong mã nguồn sang chữ đậm.
+function overviewProperties(docs: DocItem[], nodes: CodeMapNode[]): Set<string> {
+  const ids = new Set(nodes.map(n => n.node_id));
+  const properties = new Set<string>();
+  for (const doc of docs) {
+    if (!doc.source_node_ids.length || !doc.source_node_ids.every(id => ids.has(id))) continue;
+    const text = [doc.markdown, ...(doc.specs ?? []).map(s => s.value)].join("\n").replace(/```[\s\S]*?```/g, "");
+    for (const match of text.matchAll(/(`|\*\*)([a-z_$][\w$]*(?:\.[\w$]+)+)\1/g)) {
+      if (!match[2]!.startsWith("fn_")) properties.add(match[2]!);
+    }
+    properties.add(path.posix.basename(doc.path, ".md"));
+  }
+  return properties;
+}
+
 const AUXILIARY_DIR_SEGMENTS = new Set([
   "test",
   "tests",
@@ -508,6 +524,7 @@ export async function generateOverviewDocumentWithSelfCheck(
   }
 
   // Sắp xếp ưu tiên các module mã nguồn lõi (`core_application`) lên trước, tách biệt rõ với kiểm thử/thực nghiệm
+  const verifiedProperties = overviewProperties(nonOverviewDocs, params.fullCodeMap);
   const orderedModuleDocs = [...nonOverviewDocs].sort((a, b) => {
     const scopeA = classifyModuleScope(a, nodeById).scope === "core_application" ? 0 : 1;
     const scopeB = classifyModuleScope(b, nodeById).scope === "core_application" ? 0 : 1;
@@ -639,7 +656,8 @@ export async function generateOverviewDocumentWithSelfCheck(
       params.fullCodeMap,
       undefined,
       undefined,
-      mermaidCheck
+      mermaidCheck,
+      verifiedProperties
     );
 
     if (verification.passed) {
@@ -770,6 +788,7 @@ export async function patchOverviewDocumentWithSelfCheck(
 ): Promise<IncrementalOverviewPatchResult> {
   const nonOverviewChangedDocs = params.changedModuleDocs.filter((doc) => !isOverviewDoc(doc));
   const moduleEdges = buildModuleDependencyEdges(nonOverviewChangedDocs, params.fullRepoCodeMap);
+  const verifiedProperties = overviewProperties(nonOverviewChangedDocs, params.scopedCodeMap);
   const representativeNodes = collectRepresentativeNodes(
     nonOverviewChangedDocs,
     params.scopedCodeMap,
@@ -973,6 +992,7 @@ export async function patchOverviewDocumentWithSelfCheck(
       params.fullRepoCodeMap,
       undefined,
       mermaidCheck
+      , verifiedProperties
     );
 
     if (verification.passed) {

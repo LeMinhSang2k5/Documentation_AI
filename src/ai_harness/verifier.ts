@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createParserForFile } from "../parser/core.js";
 import type { CodeMapNode, DocItem, DocSpecItem } from "../types/index.js";
 import type {
   MermaidCheckResult,
@@ -119,79 +120,157 @@ function escapeRegExp(input: string): string {
   return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// Trong f-string, chỉ biểu thức trong {...} là mã. Chuỗi lồng và {{...}} vẫn là văn bản.
-function pythonExecutableText(text: string): string {
-  type Region = { quote: string; formatted: boolean } | { depth: number };
-  const regions: Region[] = [{ depth: 0 }];
-  const chunks: string[] = [];
-  const tokens = /['"\\#{}()[\]:]/g;
-  let start = 0;
-  let token: RegExpExecArray | null;
-  while ((token = tokens.exec(text))) {
-    const i = token.index;
-    const ch = token[0];
-    const current = regions.at(-1)!;
-    if ("quote" in current) {
-      if (text.startsWith(current.quote, i)) {
-        regions.pop();
-        start = tokens.lastIndex = i + current.quote.length;
-      } else if (ch === "\\" && /['"\\]/.test(text[i + 1] ?? "")) {
-        tokens.lastIndex++;
-      } else if (current.formatted && ch === "{") {
-        if (text[i + 1] === "{") tokens.lastIndex++;
-        else {
-          regions.push({ depth: 0 });
-          start = i + 1;
+// Hai API kiểm chứng là đồng bộ. Khởi tạo WASM một lần, tái sử dụng parser giữa các lần parse.
+const [tsParser, tsxParser, pythonParser] = await Promise.all([
+  createParserForFile("source.ts"),
+  createParserForFile("source.tsx"),
+  createParserForFile("source.py"),
+]);
+
+function normalizeAccess(code: string): string {
+  return code.replace(/\?\.\s*(?=\()/g, "").replace(/\?\./g, ".")
+    .replace(/(?<=[\w$])\s*\.\s*(?=[A-Za-z_$])/g, ".");
+}
+
+function parserForSource(file: string) {
+  if (/\.pyi?$/i.test(file)) return pythonParser;
+  return /\.[jt]sx$/i.test(file) ? tsxParser : tsParser;
+}
+
+function executableText(text: string, parser = tsParser, literals?: Set<string>): string {
+  if (!text) return "";
+  let tree = parser.parse(text);
+  if (!tree) return "";
+  try {
+    // Một đoạn trích có thể thiếu đuôi file. Ưu tiên TS cho ép kiểu <Foo>value, thử TSX khi gặp JSX.
+    if (parser === tsParser && text.includes("<") && tree.rootNode.hasError) {
+      const jsx = tsxParser.parse(text);
+      if (jsx && !jsx.rootNode.hasError) {
+        tree.delete();
+        tree = jsx;
+      } else jsx?.delete();
+    }
+    // Bỏ phần chữ nhưng giữ biểu thức nội suy. Bỏ cả cú pháp kiểu của TS để đối chiếu
+    // ...db!.query<{id: number}>(s) với db.query() mà không làm mất tên đối tượng.
+    const regions = tree.rootNode.descendantsOfType([
+      "comment", "hash_bang_line", "regex", "jsx_text", "string_fragment", "string_content", "escape_sequence", "format_specifier",
+      "type_arguments", "...", "!",
+    ]);
+    const chunks: string[] = [];
+    let start = 0;
+    for (const region of regions) {
+      if (!region || region.startIndex < start) continue;
+      if (region.type === "!" && region.parent?.type !== "non_null_expression") continue;
+      chunks.push(text.slice(start, region.startIndex));
+      if (literals && (region.type === "string_fragment" || region.type === "string_content")) {
+        const value = text.slice(region.startIndex, region.endIndex);
+        for (const name of value.match(/[\w$]+(?:\.[\w$]+)+/g) ?? []) literals.add(name);
+      } else if (region.type === "format_specifier") {
+        // Trong f"{value:{width()}}", chỉ {width()} là biểu thức của phần định dạng.
+        for (const child of region.namedChildren) {
+          if (child?.type === "format_expression") {
+            chunks.push(executableText(text.slice(child.startIndex, child.endIndex), pythonParser, literals));
+          }
         }
       }
-      continue;
+      start = region.endIndex;
     }
-    if (ch === "#") {
-      chunks.push(text.slice(start, i));
-      const newline = text.indexOf("\n", i);
-      start = tokens.lastIndex = newline < 0 ? text.length : newline + 1;
-    } else if (ch === '"' || ch === "'") {
-      const prefix = /\b(?:fr?|rf)$/i.exec(text.slice(Math.max(0, i - 3), i))?.[0] ?? "";
-      chunks.push(text.slice(start, i - prefix.length));
-      const quote = text.startsWith(ch.repeat(3), i) ? ch.repeat(3) : ch;
-      regions.push({ quote, formatted: !!prefix });
-      tokens.lastIndex = i + quote.length;
-    } else if (regions.length > 1) {
-      if (current.depth === 0 && (ch === "}" || ch === ":")) {
-        chunks.push(text.slice(start, i));
-        regions.pop();
-        // Phần định dạng sau dấu : cũng có thể chứa biểu thức, như {value:{width()}}.
-        if (ch === ":") regions.push({ quote: "}", formatted: true });
-      } else if ("([{".includes(ch)) current.depth++;
-      else if (")]}".includes(ch)) current.depth--;
-    }
+    chunks.push(text.slice(start));
+    return normalizeAccess(chunks.join(" "));
+  } finally {
+    tree.delete();
   }
-  if (regions.length === 1) chunks.push(text.slice(start));
-  return chunks.join(" ");
 }
 
-// Chỉ xét mã thực thi. Ví dụ fakePay() trong chuỗi hoặc comment không chứng minh hàm tồn tại.
-function executableText(text: string, python = false): string {
-  if (python) return pythonExecutableText(text);
-  const literals = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
-  return text.replace(literals, literal => {
-    if (!literal.startsWith("`")) return " ";
-    const expressions = literal.matchAll(/(?<!\\)\$\{([^{}]*)\}/g);
-    return " " + Array.from(expressions, m => executableText(m[1]!)).join(" ") + " ";
-  }).replace(/(?:\?\.|!)\s*(?=\()/g, "").replace(/\?\./g, ".");
+interface SourceEvidence {
+  code: string;
+  literals: Set<string>;
+  calls: Set<string>;
 }
 
-function sourceEvidence(text: string, nodes: CodeMapNode[]): string {
-  // Doc từng hàm có tiêu đề "// File: ... (dòng m-n)". Module có thể ghép nhiều file.
-  const parts = text.split(/^\/\/ File: (.+?)(?: \(dòng \d+-\d+\))?\r?$/gm);
-  const raw = parts[0]!;
-  const python = (nodes.length > 0 && nodes.every(n => /\.pyi?$/i.test(n.file_path))) ||
-    /^\s*(?:#\s|(?:async\s+)?def\s+\w+\s*\()/m.test(raw);
-  let result = executableText(raw, python);
-  for (let i = 1; i < parts.length; i += 2) {
-    result += "\n" + executableText(parts[i + 1]!, /\.pyi?$/i.test(parts[i]!));
+// Tài liệu và summary của cùng lô dùng chung code_map. Chỉ giữ lô gần nhất theo vòng đời của map.
+const lastBatch = new WeakMap<CodeMapNode[], { text: string; evidence: SourceEvidence }>();
+
+function sourceBlocks(text: string): { file: string; body: string }[] {
+  if (!text.startsWith("// File: ")) return [];
+
+  // Node Mode đã có thẻ bao do tool tạo. Đọc trọn từng thẻ trước khi tìm file kế tiếp.
+  const wrapped = /^\/\/ File: (.+?)(?: \(dòng \d+-\d+\))?\r?\n(?:\/\/ Symbol:[^\n]*\n)?<untrusted_source_code\b[^>\n]*>\r?\n([\s\S]*?)\r?\n<\/untrusted_source_code>\r?$/gm;
+  const blocks = Array.from(text.matchAll(wrapped));
+  if (blocks[0]?.index === 0) return blocks.map(m => ({ file: m[1]!, body: m[2]! }));
+
+  // Module Mode chỉ có tiêu đề dòng. Loại tiêu đề giả nằm trong chuỗi hoặc comment khối
+  // theo cú pháp file đang đọc, trước khi chuyển ngữ pháp sang file tiếp theo.
+  const headers = [...text.matchAll(/^\/\/ File: (.+?)(?: \(dòng \d+-\d+\))?\r?$/gm)];
+  const trees = new Map<typeof tsParser, ReturnType<typeof tsParser.parse>>();
+  const parts: { file: string; body: string }[] = [];
+  let current = headers[0];
+  if (!current) return [];
+  try {
+    for (const header of headers.slice(1)) {
+      const parser = parserForSource(current[1]!);
+      if (!trees.has(parser)) trees.set(parser, parser.parse(text));
+      const token = trees.get(parser)?.rootNode.descendantForIndex(header.index, header.index + 2);
+      if (token?.startIndex !== header.index || (token.type !== "comment" && token.type !== "//")) continue;
+      parts.push({ file: current[1]!, body: text.slice(current.index + current[0].length, header.index) });
+      current = header;
+    }
+    parts.push({ file: current[1]!, body: text.slice(current.index + current[0].length) });
+    return parts;
+  } finally {
+    for (const tree of trees.values()) tree?.delete();
   }
-  return result;
+}
+
+function sourceEvidence(text: string, nodes: CodeMapNode[], symbolPool: CodeMapNode[]): SourceEvidence {
+  const cached = lastBatch.get(symbolPool);
+  if (cached?.text === text) return cached.evidence;
+  const literals = new Set<string>();
+  const blocks = sourceBlocks(text);
+  let code: string;
+  if (blocks.length) {
+    code = blocks.map(({ file, body }) => executableText(body, parserForSource(file), literals)).join("\n");
+  } else {
+    const file = nodes[0]?.file_path;
+    const parser = file && nodes.every(n => parserForSource(n.file_path) === parserForSource(file))
+      ? parserForSource(file)
+      : /^\s*(?:#\s|(?:async\s+)?def\s+\w+\s*\()/.test(text) ? pythonParser : tsParser;
+    code = executableText(text, parser, literals);
+  }
+  const evidence = { code, literals, calls: new Set(callTargets(code, true)) };
+  // Chỉ cache khi mọi đoạn đều có tiêu đề chỉ rõ file, không phụ thuộc vào phỏng đoán ngôn ngữ.
+  if (blocks.length) lastBatch.set(symbolPool, { text, evidence });
+  return evidence;
+}
+
+// Dùng chung cho summary và tài liệu. Tên file, chuỗi "db.host" hoặc một thuộc tính
+// đã xác minh chỉ chứng minh tên, không đủ để xác nhận lời gọi có dấu ().
+function resolveReferences(
+  text: string,
+  sourceText: string | undefined,
+  nodes: CodeMapNode[],
+  symbolPool = nodes,
+  verified?: ReadonlySet<string>
+) {
+  const source = sourceText ? sourceEvidence(sourceText, nodes, symbolPool) : undefined;
+  const references = nonCallableReferences(symbolPool);
+  for (const name of source?.literals ?? []) {
+    if (!name.startsWith("fn_")) references.add(name);
+  }
+  for (const name of verified ?? []) references.add(name);
+
+  const unsupportedCalls = new Set<string>();
+  for (const [, raw] of inlineCode(text)) {
+    if (!raw?.includes("(")) continue;
+    for (const name of callTargets(inlineExpression(raw))) {
+      if (verified?.has(name + "()") || (!name.startsWith("fn_") && source?.calls.has(name))) {
+        references.add(name);
+      } else {
+        unsupportedCalls.add(name);
+      }
+    }
+  }
+  return { code: source?.code, references, unsupportedCalls };
 }
 
 function inlineExpression(raw: string): string {
@@ -199,42 +278,32 @@ function inlineExpression(raw: string): string {
   const expression = raw.trim()
     .replace(/^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\/\S*/, "")
     .replace(/^@[\w$]+(?:\.[\w$]+)*/, "");
-  return executableText(expression);
+  // Chỉ phân tích AST khi biểu thức có chuỗi, comment, JSX hoặc cú pháp TypeScript đặc biệt.
+  return /['"`/<!]|\.\.\./.test(expression) ? executableText(expression) : normalizeAccess(expression);
 }
 
-function* callTargets(code: string): Generator<string> {
-  const calls = code.matchAll(/(?<![\w$.])(\.?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*(?:<[^();{}]+>)?\s*\(/g);
+function* callTargets(code: string, fromSource = false): Generator<string> {
+  const calls = code.matchAll(/(?<![\w$.])(\.?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/g);
   for (const match of calls) {
     const name = match[1]!;
-    if (!name.startsWith(".")) {
-      yield name;
-      continue;
-    }
-    // .map() và load().then() là phương thức chuẩn. map() đứng riêng vẫn cần bằng chứng.
-    const method = name.slice(1);
-    if (![Array, Promise, String].some(t =>
+    if (!name.startsWith(".")) yield name;
+    if (!name.includes(".")) continue;
+    const method = name.slice(name.lastIndexOf(".") + 1);
+    const standard = [Array, Promise, String].some(t =>
       typeof Object.getOwnPropertyDescriptor(t.prototype, method)?.value === "function"
-    )) yield method;
-  }
-}
-
-function missingCalls(text: string, source?: string): Set<string> {
-  const calls = new Set<string>();
-  for (const [, raw] of inlineCode(text)) {
-    if (raw?.includes("(")) for (const name of callTargets(inlineExpression(raw))) calls.add(name);
-  }
-  if (calls.size && source) {
-    for (const name of callTargets(source)) {
-      calls.delete(name);
-      if (!calls.size) break;
+    );
+    // Trong tài liệu, .map() là cách viết chuẩn. map() đứng riêng phải có bằng chứng gọi thật.
+    if (name.startsWith(".")) {
+      if (fromSource || !standard) yield method;
+    } else if (fromSource && standard) {
+      yield method;
     }
   }
-  return calls;
 }
 
 function inlineCode(text: string) {
   return text.replace(/```[\s\S]*?```/g, "")
-    .replace(/\*\*([a-z_$][\w$]*(?:\.[\w$]+)+)\*\*/g, "`$1`")
+    .replace(/\*\*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\*\*/g, "`$1`")
     .matchAll(/`([^`\r\n]+)`/g);
 }
 
@@ -349,9 +418,8 @@ export function findHallucinatedSymbolsInText(
     return { hallucinatedSymbols: [], referencedSymbolCount: 0 };
   }
   const validSymbolNames = buildKnownSymbolSet(allowedReferenceCodeMap);
-  if (referenceSourceText) referenceSourceText = sourceEvidence(referenceSourceText, allowedReferenceCodeMap);
-  const unsupportedCalls = missingCalls(text, referenceSourceText);
-  const references = nonCallableReferences(allowedReferenceCodeMap);
+  const { code, references, unsupportedCalls } = resolveReferences(text, referenceSourceText, allowedReferenceCodeMap);
+  referenceSourceText = code;
   const extractedSymbols = extractReferencedCodeSymbols(text, validSymbolNames);
   const hallucinatedSymbols = extractedSymbols.filter(
     (sym) =>
@@ -372,7 +440,7 @@ export function verifyDocument(
   allowedReferenceCodeMap?: CodeMapNode[],
   referenceSourceText?: string,
   precomputedMermaidCheck?: MermaidCheckResult,
-  verifiedProperties?: ReadonlySet<string>
+  verifiedReferences?: ReadonlySet<string>
 ): VerificationResult {
   const validNodeIds = new Set(codeMap.map((n) => n.node_id));
   const symbolPool =
@@ -386,14 +454,15 @@ export function verifyDocument(
   const specsText = (doc.specs ?? []).map((s) => `${s.key}: ${s.value}`).join("\n");
   const combinedText = specsText ? `${doc.markdown}\n${specsText}` : doc.markdown;
 
-  if (referenceSourceText) referenceSourceText = sourceEvidence(referenceSourceText, codeMap);
-  const unsupportedCalls = missingCalls(combinedText, referenceSourceText);
-  const references = nonCallableReferences(symbolPool);
+  const { code, references, unsupportedCalls } = resolveReferences(
+    combinedText, referenceSourceText, codeMap, symbolPool, verifiedReferences
+  );
+  referenceSourceText = code;
   const extractedSymbols = extractReferencedCodeSymbols(combinedText, validSymbolNames);
   const hallucinatedSymbols = extractedSymbols.filter(
     (sym) =>
       !isKnownSymbol(sym, validSymbolNames) &&
-      (unsupportedCalls.has(sym) || (!references.has(sym) && !verifiedProperties?.has(sym) &&
+      (unsupportedCalls.has(sym) || (!references.has(sym) &&
       !(referenceSourceText && appearsInSourceCode(sym, referenceSourceText))
       ))
   );
@@ -716,8 +785,13 @@ export function extractReferencedCodeSymbols(
   markdown: string,
   knownSymbols?: Set<string>
 ): string[] {
+  return collectSymbolReferences(markdown, knownSymbols).symbols;
+}
+
+export function collectSymbolReferences(markdown: string, knownSymbols?: Set<string>) {
   const matches = inlineCode(markdown);
   const symbols = new Set<string>();
+  const calls = new Set<string>();
 
   for (const match of matches) {
     const raw = (match[1] ?? "").trim();
@@ -725,7 +799,9 @@ export function extractReferencedCodeSymbols(
     if (raw.includes("(")) {
       const code = inlineExpression(raw);
       for (const name of callTargets(code)) {
-        if (!COMMON_CALLS.has(name) && !isStandardMember(name, true)) symbols.add(name);
+        if (COMMON_CALLS.has(name) || isStandardMember(name, true)) continue;
+        calls.add(name);
+        symbols.add(name);
       }
       // load(Audit.record) truyền tham chiếu, không gọi record(). Giữ các ngoại lệ cho enum và API chuẩn.
       for (const [, ref] of code.matchAll(/[(,]\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\s*(?=[,)])/g)) {
@@ -768,7 +844,7 @@ export function extractReferencedCodeSymbols(
     const looksLikeCallableOrQualified =
       matchesKnown ||
       raw.endsWith(")") ||
-      /^[A-Za-z_]\w*\.[A-Za-z_]\w*$/.test(cleaned) ||
+      /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(cleaned) ||
       /^fn_\w+$/.test(cleaned);
 
     if (looksLikeCallableOrQualified) {
@@ -776,7 +852,7 @@ export function extractReferencedCodeSymbols(
     }
   }
 
-  return [...symbols];
+  return { symbols: [...symbols], calls };
 }
 
 function isKnownSymbol(symbol: string, validSet: Set<string>): boolean {

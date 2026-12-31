@@ -15,7 +15,7 @@ import {
 } from "./promptGuard.js";
 import { AIDocumentOutputSchema, type AIDocumentOutput } from "./schema.js";
 import { autoFixMermaidSyntax, kiem_tra_cu_phap_so_do_chuan } from "./tools/checkMermaid.js";
-import { verifyDocument } from "./verifier.js";
+import { collectSymbolReferences, verifyDocument } from "./verifier.js";
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_OVERVIEW_PROMPT_PATH = path.join(CURRENT_DIR, "prompts", "overview_prompt.txt");
@@ -105,20 +105,24 @@ function isOverviewDoc(doc: Pick<DocItem, "doc_id" | "path">): boolean {
   return doc.doc_id === "doc_overview" || doc.path === "overview.md";
 }
 
-// Chỉ lấy thuộc tính từ các module đã qua kiểm tra, không lấy từ bản nháp Overview.
-// Verifier giữ backtick cho tên nội bộ và đổi thuộc tính có thật trong mã nguồn sang chữ đậm.
+// Chỉ lấy bằng chứng từ module đã kiểm chứng trong phạm vi hiện tại, không từ bản nháp Overview.
 function overviewProperties(docs: DocItem[], nodes: CodeMapNode[]): Set<string> {
   const ids = new Set(nodes.map(n => n.node_id));
-  const properties = new Set<string>();
+  const references = new Set<string>();
   for (const doc of docs) {
     if (!doc.source_node_ids.length || !doc.source_node_ids.every(id => ids.has(id))) continue;
-    const text = [doc.markdown, ...(doc.specs ?? []).map(s => s.value)].join("\n").replace(/```[\s\S]*?```/g, "");
-    for (const match of text.matchAll(/(`|\*\*)([a-z_$][\w$]*(?:\.[\w$]+)+)\1/g)) {
-      if (!match[2]!.startsWith("fn_")) properties.add(match[2]!);
+    const text = [doc.markdown, ...(doc.specs ?? []).map(s => s.key + ": " + s.value)].join("\n");
+    const { symbols, calls } = collectSymbolReferences(text);
+    for (const name of symbols) {
+      if (name.startsWith("fn_")) continue;
+      references.add(name);
+      // AppConfig.baseUrl chứng minh thuộc tính, chỉ lời gọi đã xác minh mới được thêm ().
+      if (calls.has(name)) references.add(name + "()");
     }
-    properties.add(path.posix.basename(doc.path, ".md"));
+    const moduleName = path.posix.basename(doc.path, ".md");
+    if (!moduleName.endsWith("()") && !moduleName.startsWith("fn_")) references.add(moduleName);
   }
-  return properties;
+  return references;
 }
 
 const AUXILIARY_DIR_SEGMENTS = new Set([
@@ -524,7 +528,7 @@ export async function generateOverviewDocumentWithSelfCheck(
   }
 
   // Sắp xếp ưu tiên các module mã nguồn lõi (`core_application`) lên trước, tách biệt rõ với kiểm thử/thực nghiệm
-  const verifiedProperties = overviewProperties(nonOverviewDocs, params.fullCodeMap);
+  const verifiedReferences = overviewProperties(nonOverviewDocs, params.fullCodeMap);
   const orderedModuleDocs = [...nonOverviewDocs].sort((a, b) => {
     const scopeA = classifyModuleScope(a, nodeById).scope === "core_application" ? 0 : 1;
     const scopeB = classifyModuleScope(b, nodeById).scope === "core_application" ? 0 : 1;
@@ -657,7 +661,7 @@ export async function generateOverviewDocumentWithSelfCheck(
       undefined,
       undefined,
       mermaidCheck,
-      verifiedProperties
+      verifiedReferences
     );
 
     if (verification.passed) {
@@ -788,7 +792,7 @@ export async function patchOverviewDocumentWithSelfCheck(
 ): Promise<IncrementalOverviewPatchResult> {
   const nonOverviewChangedDocs = params.changedModuleDocs.filter((doc) => !isOverviewDoc(doc));
   const moduleEdges = buildModuleDependencyEdges(nonOverviewChangedDocs, params.fullRepoCodeMap);
-  const verifiedProperties = overviewProperties(nonOverviewChangedDocs, params.scopedCodeMap);
+  const verifiedReferences = overviewProperties(nonOverviewChangedDocs, params.scopedCodeMap);
   const representativeNodes = collectRepresentativeNodes(
     nonOverviewChangedDocs,
     params.scopedCodeMap,
@@ -992,7 +996,7 @@ export async function patchOverviewDocumentWithSelfCheck(
       params.fullRepoCodeMap,
       undefined,
       mermaidCheck
-      , verifiedProperties
+      , verifiedReferences
     );
 
     if (verification.passed) {

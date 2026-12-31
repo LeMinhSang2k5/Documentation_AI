@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LLMClient } from "../../../../src/ai_harness/llmClient.js";
 import { generateOverviewDocumentWithSelfCheck, patchOverviewDocumentWithSelfCheck } from "../../../../src/ai_harness/overviewGenerator.js";
+import { wrapUntrustedSourceCode } from "../../../../src/ai_harness/promptGuard.js";
 import { findHallucinatedSymbolsInText, generateDocumentWithSelfCheck, verifyDocument } from "../../../../src/ai_harness/verifier.js";
 
 const codeMap = [
@@ -97,6 +98,140 @@ describe("Đối chứng ký hiệu trong Markdown, specs và summary", () => {
     expect(check.hallucinatedSymbols).toEqual(["fakePay", "payload.url"]);
   });
 
+  it.each([
+    ["socket.io", 'import { Server } from "socket.io";'],
+    ["user.created", 'bus.emit("user.created");'],
+    ["db.host", 'config.get("db.host");'],
+  ])("nhận tên %s trong chuỗi ngay lượt đầu, không coi đó là hàm", async (name, source) => {
+    const llm = new LLMClient({ provider: "mock" });
+    const doc = draft(inline(name));
+    doc.specs[0]!.value = inline(name);
+    const generate = vi.spyOn(llm, "generate").mockResolvedValue(reply(doc));
+    const result = await generateDocumentWithSelfCheck({
+      llm, codeMap, sourceContent: source, targetFilePath: codeMap[0]!.file_path,
+      docId: "doc_load", docPath: "load.md", enableTools: false, maxRetries: 2,
+    });
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(result.finalVerification.passed).toBe(true);
+    expect(findHallucinatedSymbolsInText(inline(name), codeMap, source).hallucinatedSymbols).toEqual([]);
+    expect(verifyDocument(draft(inline(name + "()")), codeMap, undefined, source).hallucinatedSymbols).toEqual([name]);
+  });
+
+  it.each([
+    ["file.ts", "x.replace(/`/g, ''); return db.query(s); const later = `text`;", "db.query"],
+    ["file.js", String.raw`u.replace(/https?:\/\//, '') + db.query()`, "db.query"],
+    ["file.tsx", "<p>Don't {api.save()} it's</p>", "api.save"],
+    ["view.jsx", "function View() { return <p>Don't {api.save()} it's</p>", "api.save"],
+    ["file.ts", "const msg = `${t.fmt({a:1})}`;", "t.fmt"],
+    ["file.ts", "const msg = `\n# header\n${t.fmt({a:1})}`;", "t.fmt"],
+  ])("giữ lời gọi thật trong %s — %s", (file, source, name) => {
+    const nodes = [{ ...codeMap[0]!, file_path: file }];
+    const text = inline(name + "()");
+    expect(verifyDocument(draft(text), nodes, undefined, source).hallucinatedSymbols).toEqual([]);
+    expect(findHallucinatedSymbolsInText(text, nodes, source).hallucinatedSymbols).toEqual([]);
+  });
+
+  it("không tin chữ trong regex, JSX, comment hay chuỗi con của template", () => {
+    const nodes = [{ ...codeMap[0]!, file_path: "view.tsx" }];
+    const source = 'const re = /fakeRegex()/; const view = <p>fakeText()</p>;\n' +
+      'const label = `${t.fmt({note:"fakePay()"})}`; // "ghost.name"';
+    const text = "`t.fmt()` `fakeRegex()` `fakeText()` `fakePay()` `ghost.name`";
+    expect(verifyDocument(draft(text), nodes, undefined, source).hallucinatedSymbols)
+      .toEqual(["fakeRegex", "fakeText", "fakePay", "ghost.name"]);
+  });
+
+  it("Node Mode chỉ lấy bằng chứng từ code bên trong thẻ, bỏ qua metadata", () => {
+    const { sanitizedContent } = wrapUntrustedSourceCode('axios.post("/x"); // fakePay()', {
+      filePath: "src/docs.service.ts", symbolName: "ghost.name",
+    });
+    const source = "// File: src/docs.service.ts (dòng 1-2)\n// Symbol: load (fn_load)\n" + sanitizedContent;
+    const text = "`axios.post()` `ghost.name` `fakePay()`";
+    expect(findHallucinatedSymbolsInText(text, codeMap, source).hallucinatedSymbols).toEqual(["ghost.name", "fakePay"]);
+  });
+
+  it("chỉ nhận tên phương thức chuẩn viết tắt khi có lời gọi thật trong mã", () => {
+    const text = "`trim()` `includes()` `map()` `fakePay()`";
+    const source = 'value.trim().includes("map()"); // value.fakePay()';
+    expect(verifyDocument(draft(text), codeMap, undefined, source).hallucinatedSymbols).toEqual(["map", "fakePay"]);
+  });
+
+  it("không dùng nhầm một phần của tên trong chuỗi hoặc lời gọi từ lô trước", () => {
+    const text = "`user.created` `db.query()`";
+    const first = "// File: src/store.ts (dòng 1-2)\ndb.query('user.created');";
+    const next = "// File: src/store.ts (dòng 1-2)\nlog('admin.user.created');";
+    expect(findHallucinatedSymbolsInText(text, codeMap, first).hallucinatedSymbols).toEqual([]);
+    expect(findHallucinatedSymbolsInText(text, codeMap, next).hallucinatedSymbols).toEqual(["user.created", "db.query"]);
+  });
+
+  it("đọc được tiêu đề module cũ không ghi số dòng khi ghép nhiều ngôn ngữ", () => {
+    const source = "// File: prices.py\ncost = n // sdk.cost() # fakePay()\n" +
+      "// File: src/store.ts\nsdk.save(); // fakeSave()";
+    const text = "`sdk.cost()` `sdk.save()` `fakePay()` `fakeSave()`";
+    expect(findHallucinatedSymbolsInText(text, codeMap, source).hallucinatedSymbols).toEqual(["fakePay", "fakeSave"]);
+  });
+
+  it.each([
+    ["fakePay<{id:number}>()", "fakePay"],
+    ["payments.charge<{ amount: number }>(data)", "payments.charge"],
+    ["fakePay<() => Promise<{id:string}>>()", "fakePay"],
+    ["load<{ok: boolean}>(fakePay<{id: number}>())", "fakePay"],
+    ["[...fakeStore.entries()]", "fakeStore.entries"],
+    ["other!.includes('x')", "other.includes"],
+    ["pkg.Ghost.fakeMethod", "pkg.Ghost.fakeMethod"],
+    ["pkg.$client.ghost.token", "pkg.$client.ghost.token"],
+  ])("bắt và đếm ký hiệu bịa %s trong markdown, specs và summary", (expression, missing) => {
+    const text = inline(expression);
+    const source = 'const x = [...store.entries()]; branch!.includes("x"); // pkg.Ghost.fakeMethod';
+    for (const doc of [draft(text), { ...draft("Đọc"), specs: [{ key: "API", value: text }] }]) {
+      expect(verifyDocument(doc, codeMap, undefined, source).hallucinatedSymbols).toEqual([missing]);
+    }
+    const summary = findHallucinatedSymbolsInText(text, codeMap, source);
+    expect(summary.hallucinatedSymbols).toEqual([missing]);
+    expect(summary.referencedSymbolCount).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["db.query()", "return db.query<{id:number}>(s);"],
+    ["db.query<{ id: string }>()", "db.query(s);"],
+    ["db.query()", "db!.query<{rows: Array<{id: number}>; onDone: () => void}>(s);"],
+    ["toolCallsByIndex.entries()", "const calls = [...toolCallsByIndex.entries()];"],
+    ["fullCodeMap.filter()", "return [...fullCodeMap.filter(Boolean)];"],
+    ["trimmedBranch.includes()", 'return !trimmedBranch!.includes("..");'],
+    ["trimmedBranch!.startsWith()", 'return !trimmedBranch.startsWith("-");'],
+    ["pkg.AppConfig.api.baseUrl", "return pkg.AppConfig.api.baseUrl;"],
+  ])("xác minh đúng một ký hiệu thật %s từ %s", (expression, source) => {
+    const text = inline(expression);
+    expect(verifyDocument(draft(text), codeMap, undefined, source)).toMatchObject({ passed: true, referencedSymbolCount: 1 });
+    expect(findHallucinatedSymbolsInText(text, codeMap, source)).toEqual({ hallucinatedSymbols: [], referencedSymbolCount: 1 });
+  });
+
+  it.each(["module", "node", "comment", "python"])("không tách tiêu đề // File: giả trong lô %s", mode => {
+    const marker = "\n// File: dummy.ts (dòng 1-2)\nfakePay()\n";
+    const file = mode === "python" ? "service.py" : "service.ts";
+    let body = "const msg = `" + marker + "${db.query()}`;";
+    if (mode === "comment") body = "/*" + marker + "*/ db.query();";
+    if (mode === "python") body = 'msg = f"""' + marker + '{db.query()}"""';
+    const block = (name: string, code: string) => mode === "node"
+      ? "// File: " + name + " (dòng 1-5)\n// Symbol: load (fn_load)\n" + wrapUntrustedSourceCode(code, { filePath: name }).sanitizedContent
+      : "// File: " + name + "\n" + code;
+    const source = block(file, body) + (mode === "node" ? "\n\n---\n\n" : "\n") + block("store.ts", "sdk.save();");
+    const text = "`db.query()` `fakePay()` `sdk.save()`";
+    expect(verifyDocument(draft(text), codeMap, undefined, source).hallucinatedSymbols).toEqual(["fakePay"]);
+    expect(findHallucinatedSymbolsInText(text, codeMap, source).hallucinatedSymbols).toEqual(["fakePay"]);
+  });
+
+  it.each([
+    ["load.ts", 'const input = <Foo>value; const msg = "fakePay()"; db.query(input);'],
+    ["load.ts", 'const msg = `text\n// File: example.ts\nfakePay()\n`; db.query(msg);'],
+    ["load.ts", '/*\n// File: other.ts (dòng 1-2)\nfakePay()\n*/ db.query();'],
+    ["load.py", 'def load():\n    return f"{db.query():fakePay()}"'],
+    ["load.ts", 'db /* fakePay() */ .query("x");'],
+  ])("giữ bằng chứng khi gặp cú pháp đặc thù trong %s — %s", (file, source) => {
+    const nodes = [{ ...codeMap[0]!, file_path: file }];
+    const doc = draft("`db.query()` `fakePay()`");
+    expect(verifyDocument(doc, nodes, undefined, source).hallucinatedSymbols).toEqual(["fakePay"]);
+  });
+
   it("giữ biểu thức thực thi trong chuỗi nội suy, bỏ phần văn bản", () => {
     const source = 'throw new Error(`fakePay() ${issue.message} ${path.sep}`);';
     const result = verifyDocument(draft("`issue.message` `path.sep` `fakePay()`"), codeMap, undefined, source);
@@ -174,15 +309,15 @@ describe("Đối chứng ký hiệu trong Markdown, specs và summary", () => {
     expect(findHallucinatedSymbolsInText(text, nodes, source).hallucinatedSymbols).toEqual(["fakePay"]);
   });
 
-  it.each(["full", "delta"])("Overview %s dùng lại thuộc tính đã kiểm chứng, không nới phạm vi ID hay hàm", async (mode) => {
+  it.each(["full", "delta"])("Overview %s phân biệt lời gọi và thuộc tính đã kiểm chứng, giữ phạm vi ID", async (mode) => {
     const llm = new LLMClient({ provider: "mock" });
-    const mod = draft("Đọc `payload.repo_url` ở `env.PORT`.");
-    mod.specs[0]!.value = "`result.documents`";
+    const mod = draft("Đọc `payload.repo_url` ở `env.PORT` rồi gọi `axios.post()`.");
+    mod.specs[0]!.value = "`result.documents`, `AppConfig.baseUrl` và `pkg.config.api.url`";
     const overview = draft("`docs.service` đọc `payload.repo_url`, trả về `result.documents`.");
     const generate = vi.spyOn(llm, "generate").mockResolvedValueOnce(reply(mod)).mockResolvedValue(reply(overview));
     const { document } = await generateDocumentWithSelfCheck({
       llm, codeMap, docId: "doc_load", docPath: "modules/docs.service.md", targetFilePath: "src/docs.service.ts",
-      sourceContent: "listen(env.PORT); read(payload.repo_url); return result.documents;", enableTools: false,
+      sourceContent: "listen(env.PORT); read(payload.repo_url); axios.post('/x'); read(AppConfig.baseUrl, pkg.config.api.url); return result.documents;", enableTools: false,
     });
     const base = { llm, repoUrl: "https://github.com/demo/app", branch: "main", commitSha: "bb", maxRetries: 0 };
     const run = () => mode === "full"
@@ -195,7 +330,16 @@ describe("Đối chứng ký hiệu trong Markdown, specs và summary", () => {
         });
     expect((await run()).usedFallback).toBe(false);
     expect(generate).toHaveBeenCalledTimes(2);
-    for (const bad of ["`payload.repo_url()`", "`result.fake`", "`fn_ghost_node`"]) {
+    generate.mockResolvedValueOnce(reply(draft("Gửi bằng `axios.post()`.")));
+    const withCall = await run();
+    expect(withCall.usedFallback).toBe(false);
+    expect(withCall.document.markdown).toContain("`axios.post()`");
+    generate.mockResolvedValueOnce(reply(draft("Phương thức `axios.post` gửi dữ liệu.")));
+    expect((await run()).usedFallback).toBe(false);
+    generate.mockResolvedValueOnce(reply(draft("Đọc `AppConfig.baseUrl` và `pkg.config.api.url`.")));
+    expect((await run()).usedFallback).toBe(false);
+    for (const bad of ["`payload.repo_url()`", "`axios.delete()`", "`result.fake`", "`fn_ghost_node`",
+      "`AppConfig.baseUrl()`", "`pkg.config.api.url()`", "`pkg.Ghost.fakeMethod`"]) {
       generate.mockResolvedValueOnce(reply(draft(bad)));
       expect((await run()).usedFallback).toBe(true);
     }

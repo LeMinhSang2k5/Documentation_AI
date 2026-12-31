@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildCrossModuleOneHopIndex,
+  doc_nhieu_ma_nguon_ham,
   executeHarnessTool,
   generateDocumentWithSelfCheck,
   getHarnessGeminiTools,
@@ -599,12 +600,16 @@ describe("HLD Bước 2: Hybrid Pre-pack, AST [CORE]/[SIMPLE] Pre-filter, Tool G
     expect(captured[0]!.systemPrompt).not.toContain("doc_ma_nguon_ham");
   });
 
-  it("Khóa lỗi #2 (Deep-Dive external reference) & #4 (tắt toolContext ở Self-Check Retry attempt > 0)", async () => {
+  it("Khóa lỗi #2 (Deep-Dive external reference + import đầu file khi sourceContentPrewrapped=true) & #4 (tắt toolContext ở Self-Check Retry attempt > 0)", async () => {
     const repoDir = path.join(tmpRoot, "repo-deep-ref");
     await fs.mkdir(path.join(repoDir, "src"), { recursive: true });
     await fs.writeFile(
       path.join(repoDir, "src", "order.ts"),
-      "export function createOrder(req) { return chargeCard(req); }\n"
+      [
+        'import { OrderAuditBroker } from "./broker.js";',
+        "OrderAuditBroker.register();",
+        "export function createOrder(req) { return chargeCard(req); }",
+      ].join("\n") + "\n"
     );
     await fs.writeFile(
       path.join(repoDir, "src", "payment.ts"),
@@ -615,8 +620,8 @@ describe("HLD Bước 2: Hybrid Pre-pack, AST [CORE]/[SIMPLE] Pre-filter, Tool G
       node_id: "fn_order",
       name: "createOrder",
       file_path: "src/order.ts",
-      start_line: 1,
-      end_line: 1,
+      start_line: 3,
+      end_line: 3,
       calls: ["fn_pay"],
     };
     const payNode: CodeMapNode = {
@@ -627,6 +632,14 @@ describe("HLD Bước 2: Hybrid Pre-pack, AST [CORE]/[SIMPLE] Pre-filter, Tool G
       end_line: 2,
       calls: [],
     };
+
+    // Dùng đúng output có thẻ `<untrusted_source_code>` từ `doc_nhieu_ma_nguon_ham()` kèm `sourceContentPrewrapped: true`
+    // để khóa lỗi tương tác với `sourceBlocks()` trong verifier.ts (không bỏ qua import đầu file nội bộ & file ngoài extraChunks).
+    const prepackedRead = await doc_nhieu_ma_nguon_ham(["fn_order"], [orderNode, payNode], repoDir);
+    expect(prepackedRead.found).toBe(true);
+    expect(prepackedRead.content.startsWith("// File: ")).toBe(true);
+    expect(prepackedRead.content).toContain("<untrusted_source_code");
+    expect(prepackedRead.content).not.toContain("OrderAuditBroker");
 
     const capturedReqs: LLMGenerateRequest[] = [];
     let attemptCall = 0;
@@ -645,15 +658,15 @@ describe("HLD Bước 2: Hybrid Pre-pack, AST [CORE]/[SIMPLE] Pre-filter, Tool G
           toolCallsLog: [{ name: "doc_ma_nguon_ham", args: { node_ids: ["fn_pay"] } }],
         };
       }
-      // Lượt 1: Trích dẫn `PaymentDeclinedError` từ file NGOÀI src/payment.ts -> KHÔNG được báo hallucination!
+      // Lượt 1: Trích dẫn cả `OrderAuditBroker` (chỉ có ở import đầu file nội bộ, ngoài thân fn_order) lẫn `PaymentDeclinedError` (file ngoài src/payment.ts)
       return {
         rawText: JSON.stringify({
           title: "Module Order",
           specs: [
-            { key: "Mục đích", value: "Tạo đơn hàng qua `createOrder`." },
+            { key: "Mục đích", value: "Tạo đơn hàng qua `createOrder` (module đăng ký `OrderAuditBroker`)." },
             { key: "Xử lý lỗi", value: "Bắt lỗi `PaymentDeclinedError` từ `chargeCard`." },
           ],
-          markdown: "## Luồng thanh toán\nHàm `createOrder` gọi sang `chargeCard` ở module thanh toán; nếu thẻ bị từ chối sẽ ném ngoại lệ `PaymentDeclinedError` để báo về giao diện người dùng.",
+          markdown: "## Luồng thanh toán\nModule nạp `OrderAuditBroker` ở đầu file và hàm `createOrder` gọi sang `chargeCard` ở module thanh toán; nếu thẻ bị từ chối sẽ ném ngoại lệ `PaymentDeclinedError` để báo về giao diện người dùng.",
           mermaid_diagram: 'flowchart TD\n  A["createOrder"] --> B["chargeCard"]',
           source_node_ids: ["fn_order"],
         }),
@@ -671,7 +684,8 @@ describe("HLD Bước 2: Hybrid Pre-pack, AST [CORE]/[SIMPLE] Pre-filter, Tool G
       docId: "doc_order_ext",
       docPath: "modules/order.md",
       targetFilePath: "src/order.ts",
-      sourceContent: "export function createOrder(req) { return chargeCard(req); }",
+      sourceContent: prepackedRead.content,
+      sourceContentPrewrapped: true,
       codeMap: [orderNode],
       scopedNodes: [orderNode],
       fullRepoCodeMap: [orderNode, payNode],
@@ -686,7 +700,7 @@ describe("HLD Bước 2: Hybrid Pre-pack, AST [CORE]/[SIMPLE] Pre-filter, Tool G
     // Lỗi #4: Lượt 0 có toolContext (hybrid), lượt 1 (Retry) tắt toolContext để chạy Structured Output 1 lượt!
     expect(capturedReqs[0]?.toolContext?.allowedTools).toEqual(["doc_ma_nguon_ham"]);
     expect(capturedReqs[1]?.toolContext).toBeUndefined();
-    // Lỗi #2: `PaymentDeclinedError` nằm trong src/payment.ts (file ngoài vừa đọc qua tool) -> PASS 0 hallucination!
+    // Lỗi #2 + sourceBlocks(): cả `OrderGateway` (import đầu file nội bộ) và `PaymentDeclinedError` (file ngoài) đều PASS 0 hallucination!
     expect(res.finalVerification.passed).toBe(true);
     expect(res.finalVerification.hallucinatedSymbols).toEqual([]);
   });

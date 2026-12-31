@@ -731,7 +731,7 @@ export async function generateDocumentWithSelfCheck(params: {
   let effectiveReferenceSourceText = await loadReferenceSourceForNodes(
     nodesForPrompt,
     params.repoDir,
-    params.sourceContent
+    params.repoDir && params.sourceContentPrewrapped ? undefined : params.sourceContent
   );
 
   const crossModuleSection =
@@ -906,12 +906,10 @@ export async function generateDocumentWithSelfCheck(params: {
       continue;
     }
 
-    // Giữ bản thô ở lượt đầu cho `rawCheck` để đo `initialMermaidValid` trung thực;
-    // sau đó chạy `autoFixMermaidSyntax()` ngay từ lượt 0 trên mọi chế độ để tránh tốn retry cho lỗi cú pháp đơn giản.
+    // Đo `rawCheck` trên bản thô ở lượt 0 để giữ trung thực `initialMermaidValid`,
+    // đồng thời luôn chạy `autoFixMermaidSyntax()` cục bộ để tránh tốn retry cho lỗi cú pháp đơn giản.
     const cleanedMermaid = parsed.mermaid_diagram
-      ? attempt === maxRetries
-        ? autoFixMermaidSyntax(parsed.mermaid_diagram)
-        : stripMarkdownFence(parsed.mermaid_diagram)
+      ? autoFixMermaidSyntax(parsed.mermaid_diagram)
       : null;
 
     const fullKnownSymbols = buildKnownSymbolSet(fullMap);
@@ -935,8 +933,7 @@ export async function generateDocumentWithSelfCheck(params: {
       path: params.docPath,
       ...(specs.length > 0 ? { specs } : {}),
       markdown: enrichedMarkdown,
-      // Lượt cuối đã được sửa ở trên. Các lượt trước cũng sửa cục bộ để tránh gọi lại LLM.
-      mermaid_diagram: cleanedMermaid && attempt < maxRetries ? autoFixMermaidSyntax(cleanedMermaid) : cleanedMermaid,
+      mermaid_diagram: cleanedMermaid,
       source_node_ids: parsed.source_node_ids,
     });
 

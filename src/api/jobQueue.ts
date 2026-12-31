@@ -1845,6 +1845,7 @@ export class TreeSitterJobQueue implements JobQueue {
         jobDeadlineAt
       );
       const cloneMs = Math.max(0, Date.now() - cloneStart);
+      if (this.forceAbortedJobIds.has(jobId)) return;
 
       // === CHẶNG 2: Quét & phân tích AST bằng Tree-sitter ===
       // - codeMap: đã lọc theo payload.changed_files (nếu client chỉ định file cần phân tích)

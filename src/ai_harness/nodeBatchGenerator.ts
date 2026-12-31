@@ -10,7 +10,9 @@ import {
   DEFAULT_MAX_AUTO_SPLIT_DEPTH,
   detectBatchOverflowOrTruncation,
   estimateNodeTokenCost,
+  estimateTextTokens,
   isReasoningOrThinkingModel,
+  NODE_PROMPT_OVERHEAD_TOKENS,
   orderNodesForUCurve,
   packNodesByTripleCapBudget,
   resolveNodeBatchBudgetConfig,
@@ -122,6 +124,8 @@ export interface NodeBatchGenerationParams {
   aimdCooldownMs?: number;
   /** Bản đồ summary có sẵn của các node không thay đổi (từ Auto-Incremental Doc Reuse) để nuôi Graph-Lookup */
   initialSummaryCache?: Map<string, string>;
+  /** Job changed_files cần cả hàm gọi vào từ file khác, kể cả khi chưa có cache. */
+  includeCallers?: boolean;
   /** Callback báo tiến độ theo thời gian thực ngay sau khi lập kế hoạch và sau mỗi lô hoàn thành */
   onProgress?: (update: NodeBatchProgressUpdate) => void;
   /** Ghi đè ngân sách 4 khóa (Triple-Cap Token Budget) cho phiên sinh tài liệu này */
@@ -739,6 +743,48 @@ async function readFunctionSignatureSnippet(node: CodeMapNode, repoDir: string):
   }
 }
 
+type DeltaRelation = { peer: CodeMapNode; label: string };
+
+/** Giữ tên ở cả hai chiều trước, rồi mới dùng phần còn lại cho tóm tắt, đường dẫn và chữ ký. */
+async function formatDeltaContext(
+  rounds: DeltaRelation[][], summaries: Map<string, string>, budget: number, repoDir: string
+): Promise<string> {
+  const wrap = (body: string) => wrapUntrustedSourceCode(body, { filePath: "cross_batch_context" }).sanitizedContent;
+  let remaining = budget - estimateTextTokens(wrap(""));
+  function reserve(text: string): boolean {
+    const cost = estimateTextTokens(text);
+    if (cost > remaining) return false;
+    remaining -= cost;
+    return true;
+  }
+
+  const rows: { peer: CodeMapNode; text: string; summary: string }[] = [];
+  for (const round of rounds) {
+    for (const { peer, label } of round) {
+      const text = `- ${label} ${peer.name}`;
+      if (reserve(text + "\n")) rows.push({ peer, text, summary: "" });
+    }
+  }
+  // Nhiều node trong lô có thể cùng gọi một hàm. Chỉ gửi chi tiết hàm đó một lần.
+  const detailed = new Map<string, (typeof rows)[number]>();
+  for (const row of rows) {
+    const id = row.peer.node_id;
+    if (detailed.has(id)) continue;
+    detailed.set(id, row);
+    const summary = summaries.get(id);
+    if (summary && reserve(" | " + summary)) row.summary = " | " + summary;
+  }
+  for (const row of detailed.values()) {
+    const file = ` (${row.peer.file_path})`;
+    if (!reserve(file)) continue;
+    row.text += file;
+    if (!remaining) break;
+    const signature = ": " + (await readFunctionSignatureSnippet(row.peer, repoDir));
+    if (reserve(signature)) row.text += signature;
+  }
+  return rows.length ? wrap(rows.map(r => r.text + r.summary).join("\n")) : "";
+}
+
 /**
  * Graph-Lookup (thay cho Vector RAG): tái sử dụng `xem_ham_lien_quan` để rút đúng
  * chữ ký & tóm tắt của các hàm nằm ngoài lô được gọi tới bởi các hàm trong lô hiện tại.
@@ -747,13 +793,26 @@ async function buildCrossBatchContext(
   batchNodes: CodeMapNode[],
   fullRepoCodeMap: CodeMapNode[],
   summaryCache: Map<string, string>,
+  deltaBudget: number | undefined,
   repoDir: string
 ): Promise<string> {
   const batchIdSet = new Set(batchNodes.map((n) => n.node_id));
   const externalCallees = new Map<string, CodeMapNode>();
+  const rounds: DeltaRelation[][] = [];
 
   for (const node of batchNodes) {
     const rel = xem_ham_lien_quan(node.node_id, fullRepoCodeMap);
+    if (deltaBudget !== undefined) {
+      // Vòng 0 lấy một caller và một callee của từng hàm trước khi lấy hàng xóm thứ hai.
+      for (const direction of ["calledBy", "callsTo"] as const) {
+        let rank = 0;
+        for (const peer of rel[direction]) {
+          if (batchIdSet.has(peer.node_id) || (direction === "calledBy" && peer.file_path === node.file_path)) continue;
+          (rounds[rank++] ??= []).push({ peer, label: `${node.name} ${direction}` });
+        }
+      }
+      continue;
+    }
     for (const callee of rel.callsTo) {
       if (!batchIdSet.has(callee.node_id) && !externalCallees.has(callee.node_id)) {
         externalCallees.set(callee.node_id, callee);
@@ -761,6 +820,9 @@ async function buildCrossBatchContext(
     }
   }
 
+  if (deltaBudget !== undefined && rounds.length) {
+    return formatDeltaContext(rounds, summaryCache, deltaBudget, repoDir);
+  }
   if (externalCallees.size === 0) {
     return "(Không có lời gọi sang hàm ngoài lô)";
   }
@@ -1145,10 +1207,20 @@ export async function generateNodeDocsInBatches(
     );
 
     // Bước 2: Graph-Lookup rút chữ ký + tóm tắt các hàm gọi chéo nằm ngoài lô (chỉ đọc từ các làn sóng trước)
+    // Lô con sau Auto-Split và Partial Retry không có ước lượng riêng của planner.
+    const deltaBudget = (nodes: CodeMapNode[], estimated?: number) => {
+      if (!params.includeCallers) return undefined;
+      const used = estimated ?? nodes.reduce((sum, node) => sum + estimateNodeTokenCost(node, {
+        sourceText: nodeSourceTextById.get(node.node_id), tier: batch.tier, requireMermaid: false,
+      }).inputTokens, 0);
+      return Math.max(NODE_PROMPT_OVERHEAD_TOKENS * nodes.length,
+        resolveNodeBatchBudgetConfig(params.batchBudget).maxInputTokens - used);
+    };
     const initialCrossContext = await buildCrossBatchContext(
       batch.nodes,
       params.fullRepoCodeMap,
       summaryCache,
+      deltaBudget(batch.nodes, batch.estimatedInputTokens),
       params.repoDir
     );
 
@@ -1301,6 +1373,7 @@ export async function generateNodeDocsInBatches(
             pendingNodes,
             params.fullRepoCodeMap,
             summaryCache,
+            deltaBudget(pendingNodes),
             params.repoDir
           )
         : initialCrossContext;
@@ -1566,6 +1639,11 @@ export async function generateNodeDocsInBatches(
               mermaidLiveUrl: "",
             };
 
+        if (requireMermaid && rawItem.mermaid_diagram && rawItem.mermaid_diagram !== cleanedMermaid
+            && !initialMermaidByNode.has(node.node_id)) {
+          const rawCheck = await kiem_tra_cu_phap_so_do_chuan(rawItem.mermaid_diagram);
+          initialMermaidByNode.set(node.node_id, rawCheck.valid);
+        }
         if (requireMermaid && !initialMermaidByNode.has(node.node_id)) {
           initialMermaidByNode.set(node.node_id, mermaidCheck.valid);
         }

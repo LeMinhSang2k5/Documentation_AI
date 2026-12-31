@@ -5,6 +5,10 @@ export type JobDocument = LocalJobResult["documents"][number];
 
 /** Số liệu thực nghiệm pipeline ghi ra metrics.json (field nào thiếu thì trang hiện "—"). */
 export interface JobMetrics {
+  doc_granularity?: import("../../types/index.js").DocGranularity;
+  fallback_docs_count?: number;
+  dropped_mermaid_count?: number;
+  reused_docs_count?: number;
   repo_url?: string;
   resolved_branch?: string;
   llm_provider?: string;

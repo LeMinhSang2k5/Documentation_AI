@@ -97,6 +97,7 @@ export function renderExperiment(m: JobMetrics | null): string {
   if (!m) return HTML.stats("Thực nghiệm", "", "Chưa có số liệu. Chạy lại job để pipeline ghi metrics.json.");
 
   const items = [
+    HTML.stat("Chế độ tài liệu", m.doc_granularity === "node" ? "Node" : m.doc_granularity === "module" ? "Module" : "—"),
     HTML.stat("Hallucination Rate", pct(m.hallucination_rate_percent), (m.hallucination_rate_percent ?? 0) > 0),
     HTML.stat("Sơ đồ trước sửa", pct(m.mermaid_valid_before_percent)),
     HTML.stat(
@@ -104,6 +105,9 @@ export function renderExperiment(m: JobMetrics | null): string {
       pct(m.mermaid_valid_percent),
       m.mermaid_valid_percent !== undefined && m.mermaid_valid_percent < 100,
     ),
+    HTML.stat("Tài liệu dự phòng", num(m.fallback_docs_count), (m.fallback_docs_count ?? 0) > 0),
+    HTML.stat("Sơ đồ bị loại", num(m.dropped_mermaid_count), (m.dropped_mermaid_count ?? 0) > 0),
+    ...(m.reused_docs_count != null ? [HTML.stat("Tài liệu tái sử dụng", num(m.reused_docs_count))] : []),
     HTML.stat("Token", num(m.total_tokens)),
     HTML.stat("Gọi AI", num(m.llm_calls_count)),
     HTML.stat("changed_files", num(m.changed_files_count)),

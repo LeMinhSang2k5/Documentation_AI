@@ -41,6 +41,10 @@ const FLOWCHART_HEADER_RE = /^(?:flowchart|graph)\s+(?:TD|TB|BT|RL|LR)\b/;
 const FLOWCHART_STRUCTURAL_LINE_RE =
   /^(?:subgraph\b|end$|classDef\b|class\b|style\b|linkStyle\b|click\b|direction\b|%%)/;
 const MERMAID_SPECIAL_LABEL_CHAR_RE = /[():/,<>&;{}\[\]"]/;
+// Sau ID mới có thể là hình nút hoặc đầu cạnh, kể cả cạnh có nhãn như C -- yes --> D.
+const FLOWCHART_NEXT_NODE_RE = /^[\w-]+\s*(?:[\[({]|<?(?:--|==|-\.)|~~~)/;
+// Đọc trọn cạnh có nhãn chữ, gồm cả cạnh không mũi tên và cạnh kết thúc bằng o hoặc x.
+const LABELED_EDGE_RE = /^(?:--(?![-ox>])[^;]*?-{2,}[-ox>]|==(?![=ox>])[^;]*?={2,}[=ox>]|-\.(?![.-])[^;]*?\.+-[ox>]?)/;
 
 function quoteFlowchartLabelIfNeeded(rawLabel: string): string {
   const trimmed = rawLabel.trim();
@@ -55,8 +59,30 @@ function quoteFlowchartLabelIfNeeded(rawLabel: string): string {
   return `"${safeInner}"`;
 }
 
+const shapes = new Map([
+  ["([", "])"], ["[(", ")]"], ["[[", "]]"], ["{{", "}}"],
+  ["[", "]"], ["{", "}"], ["(", ")"],
+]);
+
+// Tìm dấu đóng ngoài chuỗi và ngoài cặp ngoặc lồng như fetch<T[]> hoặc save(x).
+function labelEnd(line: string, start: number, close: string): number {
+  let quoted = false;
+  let depth = 0;
+  for (let i = start; i < line.length; i++) {
+    if (quoted && line[i] === "\\") i++;
+    else if (line[i] === '"') quoted = !quoted;
+    else if (!quoted && line[i] === line[start - 1]) depth++;
+    else if (!quoted && line[i] === close[0]) {
+      if (depth === 0 && line.startsWith(close, i)) return i;
+      if (depth) depth--;
+    }
+  }
+  return -1;
+}
+
 function repairFlowchartLine(line: string): string {
   const trimmed = line.trim();
+  if (/^end\s*;/.test(trimmed)) return line;
   if (!trimmed || FLOWCHART_STRUCTURAL_LINE_RE.test(trimmed)) {
     return line;
   }
@@ -67,6 +93,34 @@ function repairFlowchartLine(line: string): string {
 
   while (i < len) {
     const ch = line[i]!;
+
+    // "end" trong nhãn không phải ID. Không bắt đầu một cạnh mới ở giữa "---" hay "===".
+    if ((ch === "-" || ch === "=") && ch !== line[i - 1]) {
+      const edge = LABELED_EDGE_RE.exec(line.slice(i))?.[0];
+      if (edge) {
+        out += edge;
+        i += edge.length;
+        continue;
+      }
+    }
+
+    // Đọc nhãn kép và các nhãn sau ID số mà bộ quét định danh bên dưới bỏ qua.
+    const pair = line.slice(i, i + 2);
+    const open = shapes.has(pair) ? pair : ch;
+    const close = shapes.get(open);
+    if (close && i && /\w/.test(line[i - 1]!) && !["[/", "[\\", "(("].includes(pair)) {
+      const start = i + open.length;
+      const end = labelEnd(line, start, close);
+      if (end < 0) return out + line.slice(i);
+      out += open + quoteFlowchartLabelIfNeeded(line.slice(start, end)) + close;
+      i = end + close.length;
+      continue;
+    }
+    if (i && /[\])}]/.test(line[i - 1]!) && /\w/.test(ch)) {
+      const rest = line.slice(i);
+      // o--o và x--x là ký hiệu cạnh hợp lệ, không tách o/x thành nút riêng.
+      if (!/^[ox](?:--|==|-\.)/.test(rest) && FLOWCHART_NEXT_NODE_RE.test(rest)) out += "\n  ";
+    }
 
     // Giữ nguyên chuỗi trong ngoặc kép "..."
     if (ch === '"') {
@@ -96,9 +150,14 @@ function repairFlowchartLine(line: string): string {
     if (/[A-Za-z_]/.test(ch)) {
       const idStart = i;
       while (i < len && /[A-Za-z0-9_-]/.test(line[i]!)) {
+        if (line.startsWith("--", i)) break;
         i += 1;
       }
       let ident = line.slice(idStart, i);
+      if (ident === "end" && /[.:/]/.test(line[idStart - 1] ?? "")) {
+        out += ident;
+        continue;
+      }
 
       // Đổi từ khóa cấm `end` dùng làm node_id sang `endNode` (tránh mermaid.parse hiểu nhầm đóng subgraph)
       if (ident === "end") {
@@ -107,6 +166,10 @@ function repairFlowchartLine(line: string): string {
 
       const nextCh = i < len ? line[i] : "";
       const nextTwo = i + 1 < len ? line.slice(i, i + 2) : "";
+      if (nextCh === "[" && /^\[[^[\]]+\[/.test(line.slice(i))) {
+        out += ident; // Để labelEnd đọc trọn nhãn có ngoặc lồng ở vòng kế.
+        continue;
+      }
 
       // Nhãn hình chữ nhật đơn: id[...] (bỏ qua [[...]], [(...)], [/.../], [\...\])
       if (
@@ -200,6 +263,30 @@ export function autoFixMermaidSyntax(mermaidCode: string): string {
   if (!FLOWCHART_HEADER_RE.test(header)) {
     return cleaned;
   }
+
+  // Nếu endNode đã là một nút khác, dành riêng tên này trong lúc đổi ID end.
+  if (/\bendNode\b/.test(cleaned) && /\bend\b/.test(cleaned)) {
+    let n = 1;
+    while (cleaned.includes("endNode_" + n)) n++;
+    const spare = "endNode_" + n;
+    const fixed = autoFixMermaidSyntax(cleaned.replace(/\bendNode\b/g, spare));
+    return fixed.replace(new RegExp(`\\b(endNode|${spare})\\b`, "g"), id => id === spare ? "endNode" : spare);
+  }
+
+  const used = new Set(cleaned.match(/\bsub_\d+\b/g));
+  const implicit = /\bsubGraph\d+\b/.test(cleaned);
+  let next = 1;
+  lines.forEach((line, i) => {
+    const group = /^(\s*subgraph\s+)(?:([^\s[]+)\s*\[([^\n]*)\]|([^\n;]+?))\s*(;?)$/.exec(line);
+    if (!group) return;
+    const title = (group[3] ?? group[4]!).trim();
+    if (!/[():]/.test(title) || title.includes('"')) return;
+    // Giữ ID tường minh hoặc ID ngầm mà các cạnh khác đang tham chiếu.
+    while (used.has("sub_" + next)) next++;
+    const id = group[2] ?? (!/[\s()]/.test(title) ? title : implicit ? "" : "sub_" + next++);
+    const label = quoteFlowchartLabelIfNeeded(title);
+    lines[i] = group[1] + (id ? id + " [" + label + "]" : label) + group[5];
+  });
 
   return lines
     .map((line, idx) => (idx <= firstNonEmptyIdx ? line : repairFlowchartLine(line)))
@@ -378,7 +465,7 @@ function validateFlowchartLines(
       continue;
     }
 
-    if (text === "end") {
+    if (/^end\s*;?$/.test(text)) {
       if (subgraphDepth === 0) {
         errors.push(`Dòng ${lineNo}: Từ khóa "end" dư thừa (không có subgraph mở tương ứng).`);
       } else {
@@ -410,9 +497,9 @@ function validateFlowchartLines(
       );
     }
 
-    const squareBracketMatches = text.matchAll(/\[([^\]]*)\]/g);
+    const squareBracketMatches = strippedQuotes.matchAll(/\[\[([^\]]*)\]\]|\[\((.*?)\)\]|\[([^\]]*)\]/g);
     for (const match of squareBracketMatches) {
-      const inner = (match[1] ?? "").trim();
+      const inner = (match[1] ?? match[2] ?? match[3] ?? "").trim();
       if (inner.startsWith('"') && inner.endsWith('"')) continue;
       if (/[(){}[\]]/.test(inner)) {
         errors.push(

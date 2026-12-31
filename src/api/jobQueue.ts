@@ -1625,6 +1625,37 @@ export class TreeSitterJobQueue implements JobQueue {
         let reusedDocs: DocItem[] = [];
         let initialSummaryCache: Map<string, string> | undefined;
 
+        // Delta chỉ mượn tóm tắt 1-hop. Không đưa tài liệu ngoài changed_files vào kết quả.
+        if (payload.changed_files.length && enableAutoIncrementalReuse && this.jobStore.findLatestDoneJob) {
+          const scope = new Set(codeMap.map(n => n.node_id));
+          const callees = new Set(codeMap.flatMap(n => n.calls));
+          const peers = fullCodeMap.filter(n => !scope.has(n.node_id) &&
+            (callees.has(n.node_id) || n.calls.some(id => scope.has(id))));
+          if (peers.length) {
+            const [base, current] = await Promise.all([
+              this.jobStore.findLatestDoneJob(payload.repo_url, "node", cloned.branch).catch(() => null),
+              this.jobStore.get(jobId).catch(() => null),
+            ]);
+            const sameOwner = base && current && (["owner_user_id", "api_key_id"] as const).every(
+              key => (base[key] ?? base.metadata[key] ?? null) === (current[key] ?? current.metadata[key] ?? null)
+            );
+            if (sameOwner && base?.commit_sha && base.code_map && base.documents) {
+              // Header hash loại trừ thân của mọi hàm trong file, kể cả hàm không thuộc 1-hop.
+              const peerFiles = new Set(peers.map(n => n.file_path));
+              const sameCommit = base.commit_sha.toLowerCase() === resolvedCommitSha.toLowerCase();
+              const prevNodeHashes = sameCommit ? null :
+                (await this.fileStorage.readJobNodeHashes(base.job_id)) ?? extractNodeHashesFromMetadata(base.metadata);
+              const currNodeHashes = prevNodeHashes
+                ? await computeRepoNodeHashes(cloned.repoDir, fullCodeMap.filter(n => peerFiles.has(n.file_path)))
+                : null;
+              initialSummaryCache = planIncrementalNodeReuse(
+                peers, base.code_map, base.documents, sameCommit ? [] : [...peerFiles], { prevNodeHashes, currNodeHashes }
+              ).reusedSummaryCache;
+            }
+            if (this.forceAbortedJobIds.has(jobId)) return;
+          }
+        }
+
         // Auto-Incremental Doc Reuse: chỉ kích hoạt khi DISABLE_JOB_CACHE=false, changed_files=[] và có job `done` trước đó trên cùng nhánh
         if (
           enableAutoIncrementalReuse &&
@@ -1735,6 +1766,7 @@ export class TreeSitterJobQueue implements JobQueue {
                 ...(jobRpmPacer ? { rpmPacer: jobRpmPacer } : {}),
                 enableTools: enableNodeTools,
                 maxRetries: 2,
+                includeCallers: payload.changed_files.length > 0,
                 ...(initialSummaryCache ? { initialSummaryCache } : {}),
                 onProgress: ({ completedBatches, totalBatches }) => {
                   this.setProgress(

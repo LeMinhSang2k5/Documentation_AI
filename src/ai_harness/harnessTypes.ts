@@ -2,6 +2,7 @@ import type { CodeMapNode, DocItem } from "../types/index.js";
 
 export type LLMProviderName = "gemini" | "openai" | "openrouter" | "groq" | "mock";
 export type PromptVersion = "v1" | "v2" | "v3";
+export type ModulePrepackMode = "off" | "prepack" | "hybrid";
 
 export interface TokenUsage {
   promptTokens: number;
@@ -18,6 +19,12 @@ export interface ToolExecutionContext {
   codeMap: CodeMapNode[];
   repoDir?: string;
   maxToolRounds?: number;
+  /** Giới hạn danh sách tên công cụ được phép khai báo và thực thi (VD: ["doc_ma_nguon_ham"] cho chế độ hybrid). */
+  allowedTools?: readonly string[];
+  /** Tập node_id đã được bơm sẵn mã nguồn vào prompt (Internal-Node Tool Guard chặn gửi lặp mã nguồn nội bộ). */
+  prepackedNodeIds?: ReadonlySet<string>;
+  /** Số lượng node ngoài tối đa được phép đọc trong 1 lần gọi `doc_ma_nguon_ham` (mặc định 25; hybrid đặt 5). */
+  maxExternalNodesPerCall?: number;
 }
 
 export interface LLMGenerateRequest {

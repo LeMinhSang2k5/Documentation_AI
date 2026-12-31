@@ -9,9 +9,15 @@ export {
   parseOpenAISseStream,
   type LLMClientConfig,
   type LLMFallbackProviderConfig,
+  type LLMRateLimitEvent,
   type ParsedOpenAICompletion,
 } from "./llmClient.js";
-export { MetricsTracker, type RunSummaryMetrics } from "./metrics.js";
+export {
+  JobBudgetExceededError,
+  MetricsTracker,
+  type JobBudgetExceededReason,
+  type RunSummaryMetrics,
+} from "./metrics.js";
 export {
   AI_DOCUMENT_JSON_SCHEMA,
   AI_NODE_BATCH_JSON_SCHEMA,
@@ -39,16 +45,23 @@ export {
 } from "./tools/relatedFunctions.js";
 export {
   executeHarnessTool,
+  getHarnessGeminiTools,
+  getHarnessOpenAITools,
   HARNESS_GEMINI_TOOL_DECLARATIONS,
   HARNESS_OPENAI_TOOLS,
   HARNESS_TOOL_SCHEMAS,
 } from "./tools/toolRegistry.js";
 export {
+  buildCrossModuleOneHopIndex,
+  DEFAULT_MODULE_HYBRID_PROMPT,
+  DEFAULT_MODULE_PREPACK_PROMPT,
   DEFAULT_STRUCTURED_JSON_PROMPT,
   extractReferencedCodeSymbols,
   formatSpecsToMarkdownSection,
   generateDocumentWithSelfCheck,
   verifyDocument,
+  type CrossModuleExternalEntry,
+  type CrossModuleOneHopIndexResult,
 } from "./verifier.js";
 export {
   buildModuleDependencyEdges,

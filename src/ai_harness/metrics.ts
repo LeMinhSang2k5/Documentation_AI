@@ -1,5 +1,21 @@
 import type { TokenUsage } from "./harnessTypes.js";
 
+export type JobBudgetExceededReason = "JOB_EXECUTION_TIMEOUT" | "JOB_TOKEN_BUDGET_EXCEEDED";
+
+/**
+ * Lỗi Fail-Fast khi một job phân tích vượt trần thời gian (`JOB_TIMEOUT_MS`)
+ * hoặc vượt ngân sách token (`MAX_TOKENS_PER_JOB`). Không được retry hay fallback sang static.
+ */
+export class JobBudgetExceededError extends Error {
+  constructor(
+    public readonly code: JobBudgetExceededReason,
+    message: string
+  ) {
+    super(message);
+    this.name = "JobBudgetExceededError";
+  }
+}
+
 export interface RunSummaryMetrics {
   totalCalls: number;
   promptTokens: number;
@@ -34,6 +50,11 @@ export class MetricsTracker {
     this.calls += 1;
     this.promptTokens += usage.promptTokens;
     this.completionTokens += usage.completionTokens;
+  }
+
+  /** Tổng số token (prompt + completion) đã tiêu thụ trong job hiện tại. */
+  getTotalTokens(): number {
+    return this.promptTokens + this.completionTokens;
   }
 
   recordDocumentCheck(params: {

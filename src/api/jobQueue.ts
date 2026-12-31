@@ -2,21 +2,29 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  AimdConcurrencyController,
+  buildCrossModuleOneHopIndex,
   buildFeatureRollupDocs,
   buildUniqueNodeDocPaths,
   computeIncrementalOverviewDiffSummary,
+  DEFAULT_MODULE_HYBRID_PROMPT,
+  DEFAULT_MODULE_PREPACK_PROMPT,
   DEFAULT_STRUCTURED_JSON_PROMPT,
+  doc_nhieu_ma_nguon_ham,
   generateDocumentWithSelfCheck,
   generateNodeDocsInBatches,
   generateOverviewDocumentWithSelfCheck,
+  JobBudgetExceededError,
   LLMClient,
   MetricsTracker,
   patchOverviewDocumentWithSelfCheck,
+  resolveAimdRecoveryStreak,
   resolveLlmMinStartGapMs,
   resolveLlmTargetRpm,
   RpmTokenBucket,
   validateFinalJobOutput,
   type LLMProviderName,
+  type ModulePrepackMode,
 } from "../ai_harness/index.js";
 import {
   analyzeRepositoryToCodeMap,
@@ -478,6 +486,77 @@ export class MockJobQueue implements JobQueue {
 }
 
 /** Cấu hình tùy chọn cho pipeline chạy thật TreeSitterJobQueue. */
+/** Ngân sách token tối đa cho 1 job phân tích (mặc định 0 = tắt; chỉ bật khi admin đặt MAX_TOKENS_PER_JOB trong .env). */
+export const DEFAULT_MAX_TOKENS_PER_JOB = 0;
+/** Chu kỳ tối thiểu giữa 2 lần dọn rác ổ đĩa tự động sau khi ghi result.json (mặc định 1 giờ; 0 = tắt). */
+export const DEFAULT_DISK_CLEANUP_INTERVAL_MS = 3_600_000;
+export const DEFAULT_MAX_AI_MODULES = 40;
+export const DEFAULT_MAX_AI_NODE_BATCHES = 60;
+
+/**
+ * Kiểm soát cờ `ALLOW_MOCK_FALLBACK`:
+ * - Mặc định là `false` để chặn server production tụt ngầm về AI giả lập `mock` khi thiếu/sai API key.
+ * - Chỉ trả về `true` khi biến môi trường `ALLOW_MOCK_FALLBACK` được bật tường minh (`true`/`1`/`yes`/`on`).
+ */
+export function isAllowMockFallbackEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.ALLOW_MOCK_FALLBACK ?? "").trim().toLowerCase();
+  if (["true", "1", "yes", "on"].includes(raw)) return true;
+  if (["false", "0", "no", "off"].includes(raw)) return false;
+  return false;
+}
+
+export interface JobStageTimings {
+  queue_wait_ms: number;
+  clone_ms: number;
+  parse_ms: number;
+  ai_docs_ms: number;
+  overview_ms: number;
+  save_ms: number;
+  total_ms: number;
+}
+
+function assertJobWithinDeadline(deadlineAt?: number): void {
+  if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+    throw new JobBudgetExceededError(
+      "JOB_EXECUTION_TIMEOUT",
+      "Analysis job exceeded its maximum allowed execution time (JOB_TIMEOUT_MS)."
+    );
+  }
+}
+
+async function raceWithJobDeadline<T>(
+  promise: Promise<T>,
+  deadlineAt?: number
+): Promise<T> {
+  if (deadlineAt === undefined) {
+    return promise;
+  }
+  const remainingMs = deadlineAt - Date.now();
+  if (remainingMs <= 0) {
+    throw new JobBudgetExceededError(
+      "JOB_EXECUTION_TIMEOUT",
+      "Analysis job exceeded its maximum allowed execution time (JOB_TIMEOUT_MS)."
+    );
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        new JobBudgetExceededError(
+          "JOB_EXECUTION_TIMEOUT",
+          "Analysis job exceeded its maximum allowed execution time (JOB_TIMEOUT_MS)."
+        )
+      );
+    }, remainingMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export interface TreeSitterJobQueueOptions {
   /** Thư mục gốc chứa các bản clone tạm (mặc định: data/repos). */
   reposBaseDir?: string;
@@ -505,25 +584,98 @@ export interface TreeSitterJobQueueOptions {
   docGranularity?: "module" | "node";
   /** Số lượng lô gọi LLM tối đa khi chạy chế độ `docGranularity = "node"` (mặc định: 60 hoặc MAX_AI_NODE_BATCHES). */
   maxNodeBatches?: number;
-  /** Timeout tổng (ms) cho một job phân tích (mặc định: 900000ms = 15 phút hoặc JOB_TIMEOUT_MS; 0 để tắt). */
+  /** Thời gian tối đa (ms) cho mỗi job phân tích (mặc định: 15 phút hoặc JOB_TIMEOUT_MS; 0 = tắt). */
   jobTimeoutMs?: number;
   /** Bỏ qua sinh lại `overview.md` khi request là cập nhật cục bộ (`changed_files.length > 0`). Mặc định: false (hoặc `SKIP_OVERVIEW_ON_DELTA=true`). */
   skipOverviewOnDelta?: boolean;
+  /** Tổng ngân sách token tối đa cho mỗi job (mặc định: 0 = tắt, hoặc đặt MAX_TOKENS_PER_JOB trong .env). */
+  maxTokensPerJob?: number;
+  /** Chu kỳ tối thiểu (ms) giữa các lần tự động dọn rác thư mục data/jobs (mặc định: 3_600_000ms; 0 = tắt). */
+  diskCleanupIntervalMs?: number;
+  /**
+   * Chế độ tối ưu hóa cho nhánh `DOC_GRANULARITY=module` (HLD Bước 2):
+   * - "off" (mặc định): giữ nguyên luồng v3 gốc (3 tools, phục vụ Benchmark #9 Phương án B1).
+   * - "prepack": bơm sẵn mã nguồn nội bộ + kiểm Mermaid cục bộ từ lượt 0 + tắt hoàn toàn tool.
+   * - "hybrid": bơm sẵn mã nguồn nội bộ + Cross-Module 1-Hop Index ([CORE]/[SIMPLE]) + giữ duy nhất `doc_ma_nguon_ham` (maxToolRounds=1, Tool Guard).
+   */
+  modulePrepackMode?: ModulePrepackMode;
+  /** Số lượng `ModuleGroup` xử lý song song trong Sliding Worker Pool (1..5; mặc định 1 khi `off`, 2 khi `hybrid`/`prepack`). */
+  moduleConcurrency?: number;
+  /** Trần ký tự mã nguồn nội bộ cho phép bật Pre-pack (mặc định 24_000 hoặc MODULE_PREPACK_MAX_CHARS); vượt trần tự fallback sang `codeMapOnly`. */
+  modulePrepackMaxChars?: number;
+  /** Số hàm ngoài module tối đa được phép đọc trong 1 lượt gọi tool ở chế độ `hybrid` (mặc định 5 hoặc MODULE_HYBRID_MAX_EXTERNAL_NODES). */
+  moduleHybridMaxExternalNodes?: number;
 }
 
-export const DEFAULT_MAX_AI_MODULES = 40;
-export const DEFAULT_MAX_AI_NODE_BATCHES = 60;
+export const DEFAULT_MODULE_PREPACK_MODE: ModulePrepackMode = "off";
+export const DEFAULT_MODULE_PREPACK_MAX_CHARS = 24_000;
+export const DEFAULT_MODULE_HYBRID_MAX_EXTERNAL_NODES = 5;
 
-/**
- * Kiểm soát cờ `ALLOW_MOCK_FALLBACK`:
- * - Mặc định là `false` để chặn server production tụt ngầm về AI giả lập `mock` khi thiếu/sai API key.
- * - Chỉ trả về `true` khi biến môi trường `ALLOW_MOCK_FALLBACK` được bật tường minh (`true`/`1`/`yes`/`on`).
- */
-export function isAllowMockFallbackEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = (env.ALLOW_MOCK_FALLBACK ?? "").trim().toLowerCase();
-  if (["true", "1", "yes", "on"].includes(raw)) return true;
-  if (["false", "0", "no", "off"].includes(raw)) return false;
-  return false;
+export function resolveModulePrepackMode(
+  explicit?: ModulePrepackMode,
+  env: NodeJS.ProcessEnv = process.env
+): ModulePrepackMode {
+  if (explicit === "off" || explicit === "prepack" || explicit === "hybrid") {
+    return explicit;
+  }
+  const raw = (env.MODULE_PREPACK_MODE ?? "").trim().toLowerCase();
+  if (raw === "hybrid" || raw === "prepack" || raw === "off") {
+    return raw;
+  }
+  return DEFAULT_MODULE_PREPACK_MODE;
+}
+
+export function resolveModuleConcurrency(
+  mode: ModulePrepackMode,
+  explicit?: number,
+  env: NodeJS.ProcessEnv = process.env
+): number {
+  const defaultLimit = mode === "off" ? 1 : 2;
+  if (explicit !== undefined && Number.isInteger(explicit) && explicit >= 1) {
+    return Math.min(5, explicit);
+  }
+  const raw = (env.MODULE_CONCURRENCY ?? "").trim();
+  if (raw !== "") {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 1) {
+      return Math.min(5, n);
+    }
+  }
+  return defaultLimit;
+}
+
+export function resolveModulePrepackMaxChars(
+  explicit?: number,
+  env: NodeJS.ProcessEnv = process.env
+): number {
+  if (explicit !== undefined && Number.isInteger(explicit) && explicit >= 4_000) {
+    return Math.min(60_000, explicit);
+  }
+  const raw = (env.MODULE_PREPACK_MAX_CHARS ?? "").trim();
+  if (raw !== "") {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 4_000) {
+      return Math.min(60_000, n);
+    }
+  }
+  return DEFAULT_MODULE_PREPACK_MAX_CHARS;
+}
+
+export function resolveModuleHybridMaxExternalNodes(
+  explicit?: number,
+  env: NodeJS.ProcessEnv = process.env
+): number {
+  if (explicit !== undefined && Number.isInteger(explicit) && explicit >= 1) {
+    return Math.min(15, explicit);
+  }
+  const raw = (env.MODULE_HYBRID_MAX_EXTERNAL_NODES ?? "").trim();
+  if (raw !== "") {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 1) {
+      return Math.min(15, n);
+    }
+  }
+  return DEFAULT_MODULE_HYBRID_MAX_EXTERNAL_NODES;
 }
 
 /**
@@ -1120,6 +1272,70 @@ async function loadSystemPromptV3(): Promise<string> {
   return DEFAULT_STRUCTURED_JSON_PROMPT;
 }
 
+async function loadSystemPromptModuleHybrid(): Promise<string> {
+  const candidates = [
+    path.resolve(
+      JOB_QUEUE_CURRENT_DIR,
+      "..",
+      "ai_harness",
+      "prompts",
+      "system_prompt_module_hybrid.txt"
+    ),
+    path.resolve(process.cwd(), "src", "ai_harness", "prompts", "system_prompt_module_hybrid.txt"),
+  ];
+  for (const promptPath of candidates) {
+    if (await fileExists(promptPath)) {
+      return fs.readFile(promptPath, "utf-8");
+    }
+  }
+  return DEFAULT_MODULE_HYBRID_PROMPT;
+}
+
+async function loadSystemPromptModulePrepack(): Promise<string> {
+  const candidates = [
+    path.resolve(
+      JOB_QUEUE_CURRENT_DIR,
+      "..",
+      "ai_harness",
+      "prompts",
+      "system_prompt_module_prepack.txt"
+    ),
+    path.resolve(process.cwd(), "src", "ai_harness", "prompts", "system_prompt_module_prepack.txt"),
+  ];
+  for (const promptPath of candidates) {
+    if (await fileExists(promptPath)) {
+      return fs.readFile(promptPath, "utf-8");
+    }
+  }
+  return DEFAULT_MODULE_PREPACK_PROMPT;
+}
+
+/**
+ * Đọc gom thân mã nguồn nội bộ của tất cả `nodes` trong một `ModuleGroup` (theo lát 25 node/lượt)
+ * phục vụ **Deterministic Context Packer** ở chế độ `prepack` / `hybrid`.
+ */
+async function readPrepackedModuleSource(
+  repoDir: string,
+  nodes: CodeMapNode[],
+  fullCodeMap: CodeMapNode[]
+): Promise<string> {
+  const ids = Array.from(new Set(nodes.map((n) => n.node_id)));
+  const parts: string[] = [];
+  for (let offset = 0; offset < ids.length; offset += 25) {
+    const slice = ids.slice(offset, offset + 25);
+    const res = await doc_nhieu_ma_nguon_ham(slice, fullCodeMap, repoDir);
+    if (res.found && res.content.trim()) {
+      parts.push(res.content.trim());
+    }
+  }
+  return parts.join("\n\n---\n\n");
+}
+
+function isModuleRateLimitError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /\b429\b|rate[_ -]?limit|resource[_ -]?exhausted|too many requests|quota/i.test(msg);
+}
+
 /**
  * Pipeline sản xuất hoàn chỉnh chạy ngầm sau khi API trả 202 Accepted:
  * 0) Hàng đợi FIFO giới hạn số job chạy đồng thời (`maxConcurrency`, mặc định 2) để chống tràn RAM & 429
@@ -1147,8 +1363,21 @@ export class TreeSitterJobQueue implements JobQueue {
   private readonly docGranularity: "module" | "node";
   /** Giới hạn số lô gọi LLM tối đa cho chế độ sinh theo từng node_id */
   private readonly maxNodeBatches: number;
-  /** Timeout tổng (ms) cho mỗi job phân tích để tránh 1 job treo chiếm vĩnh viễn slot chạy song song (0 = tắt). */
+  /** Thời gian tối đa cho 1 job (ms, 0 = tắt). */
   private readonly jobTimeoutMs: number;
+  /** Ngân sách tổng token tối đa cho 1 job (0 = tắt). */
+  private readonly maxTokensPerJob: number;
+  /** Chu kỳ tối thiểu giữa 2 lần dọn rác ổ đĩa sau khi lưu job (ms, 0 = tắt). */
+  private readonly diskCleanupIntervalMs: number;
+  /** Chế độ tối ưu nhánh `module` (`off` | `prepack` | `hybrid`). */
+  private readonly modulePrepackMode: ModulePrepackMode;
+  /** Số lượng `ModuleGroup` chạy song song trong Sliding Worker Pool (1..5). */
+  private readonly moduleConcurrency: number;
+  /** Trần ký tự mã nguồn nội bộ cho Pre-pack; vượt trần tự fallback về `codeMapOnly`. */
+  private readonly modulePrepackMaxChars: number;
+  /** Số hàm ngoài tối đa cho 1 lần gọi `doc_ma_nguon_ham` trong chế độ `hybrid`. */
+  private readonly moduleHybridMaxExternalNodes: number;
+  private lastDiskCleanupAt = 0;
   /** Hàng đợi FIFO chứa các job đang chờ đến lượt chạy khi `activeJobs === maxConcurrency`. */
   private readonly pendingQueue: Array<{
     jobId: string;
@@ -1224,6 +1453,30 @@ export class TreeSitterJobQueue implements JobQueue {
       options.jobTimeoutMs >= 0
         ? options.jobTimeoutMs
         : parseNonNegativeInt(process.env.JOB_TIMEOUT_MS, DEFAULT_JOB_TIMEOUT_MS);
+    this.maxTokensPerJob =
+      options.maxTokensPerJob !== undefined &&
+      Number.isInteger(options.maxTokensPerJob) &&
+      options.maxTokensPerJob >= 0
+        ? options.maxTokensPerJob
+        : parseNonNegativeInt(process.env.MAX_TOKENS_PER_JOB, DEFAULT_MAX_TOKENS_PER_JOB);
+    this.diskCleanupIntervalMs =
+      options.diskCleanupIntervalMs !== undefined &&
+      Number.isInteger(options.diskCleanupIntervalMs) &&
+      options.diskCleanupIntervalMs >= 0
+        ? options.diskCleanupIntervalMs
+        : parseNonNegativeInt(
+            process.env.LOCAL_JOBS_CLEANUP_INTERVAL_MS,
+            DEFAULT_DISK_CLEANUP_INTERVAL_MS
+          );
+    this.modulePrepackMode = resolveModulePrepackMode(options.modulePrepackMode);
+    this.moduleConcurrency = resolveModuleConcurrency(
+      this.modulePrepackMode,
+      options.moduleConcurrency
+    );
+    this.modulePrepackMaxChars = resolveModulePrepackMaxChars(options.modulePrepackMaxChars);
+    this.moduleHybridMaxExternalNodes = resolveModuleHybridMaxExternalNodes(
+      options.moduleHybridMaxExternalNodes
+    );
   }
 
   /** Kiểm tra `pendingQueue` đã đạt trần `maxQueueSize` hay chưa. */
@@ -1457,7 +1710,9 @@ export class TreeSitterJobQueue implements JobQueue {
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<"timeout">((resolve) => {
-      timer = setTimeout(() => resolve("timeout"), this.jobTimeoutMs);
+      // Cho phép `raceWithJobDeadline` bên trong `processRealJob` xử lý sạch và dọn `cloneDir` trước;
+      // bộ hẹn giờ ngoài chỉ đóng vai trò lưới an toàn nếu tác vụ bị treo vượt hạn.
+      timer = setTimeout(() => resolve("timeout"), this.jobTimeoutMs + 50);
       timer.unref?.();
     });
 
@@ -1503,13 +1758,18 @@ export class TreeSitterJobQueue implements JobQueue {
    * - Nếu thiếu/sai API key (hoặc `LLM_PROVIDER` trống/mock khi không bật `ALLOW_MOCK_FALLBACK=true`),
    *   ném ngay lỗi `LLM_API_KEY_NOT_CONFIGURED` để job chuyển sang `failed` thay vì trả tài liệu giả.
    */
-  private createJobLLMClient(metrics: MetricsTracker): LLMClient {
+  private createJobLLMClient(metrics: MetricsTracker, jobDeadlineAt?: number): LLMClient {
+    const budgetConfig = {
+      ...(jobDeadlineAt !== undefined ? { jobDeadlineAt } : {}),
+      ...(this.maxTokensPerJob > 0 ? { maxTotalTokens: this.maxTokensPerJob } : {}),
+    };
     if (this.llmProviderOverride === "mock") {
-      return new LLMClient({ provider: "mock", metrics });
+      return new LLMClient({ provider: "mock", ...budgetConfig, metrics });
     }
 
     const candidate = new LLMClient({
       ...(this.llmProviderOverride ? { provider: this.llmProviderOverride } : {}),
+      ...budgetConfig,
       metrics,
     });
     const allowMockFallback = this.allowMockFallbackOverride ?? isAllowMockFallbackEnabled();
@@ -1524,9 +1784,23 @@ export class TreeSitterJobQueue implements JobQueue {
       logger.warn(
         "LLM_API_KEY chưa được cấu hình hợp lệ trong .env; tự động chuyển AI Harness sang chế độ 'mock' do ALLOW_MOCK_FALLBACK=true."
       );
-      return new LLMClient({ provider: "mock", metrics });
+      return new LLMClient({ provider: "mock", ...budgetConfig, metrics });
     }
     return candidate;
+  }
+
+  private maybeTriggerDiskCleanup(currentJobId: string): void {
+    if (this.diskCleanupIntervalMs <= 0) return;
+    if (typeof this.fileStorage.pruneOldJobDirs !== "function") return;
+    const now = Date.now();
+    if (now - this.lastDiskCleanupAt < this.diskCleanupIntervalMs) return;
+    this.lastDiskCleanupAt = now;
+    const protectedIds = new Set<string>([currentJobId, ...this.activeJobIds]);
+    void this.fileStorage.pruneOldJobDirs({ excludeJobIds: protectedIds }).catch((err) => {
+      logger.warn("Periodic local disk cleanup failed", {
+        reason: err instanceof Error ? err.message : String(err),
+      });
+    });
   }
 
   /**
@@ -1539,6 +1813,10 @@ export class TreeSitterJobQueue implements JobQueue {
   ): Promise<void> {
     // Đường dẫn thư mục tạm chứa mã nguồn vừa clone cho riêng job này
     const cloneDir = path.join(this.reposBaseDir, jobId);
+    const processingStartedAt = Date.now();
+    const queueWaitMs = Math.max(0, processingStartedAt - startedAt);
+    const jobDeadlineAt =
+      this.jobTimeoutMs > 0 ? processingStartedAt + this.jobTimeoutMs : undefined;
 
     try {
       // Ưu tiên độ mịn truyền theo từng request (`payload.granularity`), nếu trống mới dùng mặc định của server
@@ -1546,6 +1824,8 @@ export class TreeSitterJobQueue implements JobQueue {
         payload.granularity ?? this.docGranularity;
 
       // === CHẶNG 1: Clone nông (shallow clone) GitHub repository ===
+      assertJobWithinDeadline(jobDeadlineAt);
+      const cloneStart = Date.now();
       this.setProgress(jobId, startedAt, "cloning", 8, "Đang tải mã nguồn từ GitHub");
       logger.info("Cloning repository for Tree-sitter + AI Harness analysis", {
         job_id: jobId,
@@ -1555,20 +1835,30 @@ export class TreeSitterJobQueue implements JobQueue {
         doc_granularity: effectiveGranularity,
       });
 
-      const cloned = await cloneGithubRepository(
-        payload.repo_url,
-        cloneDir,
-        payload.branch,
-        payload.commit_sha
+      const cloned = await raceWithJobDeadline(
+        cloneGithubRepository(
+          payload.repo_url,
+          cloneDir,
+          payload.branch,
+          payload.commit_sha
+        ),
+        jobDeadlineAt
       );
+      const cloneMs = Math.max(0, Date.now() - cloneStart);
       if (this.forceAbortedJobIds.has(jobId)) return;
 
       // === CHẶNG 2: Quét & phân tích AST bằng Tree-sitter ===
       // - codeMap: đã lọc theo payload.changed_files (nếu client chỉ định file cần phân tích)
       // - fullCodeMap: bản đồ toàn bộ repo giúp AI vẫn tra cứu được hàm nằm ở file khác qua Tool Calling
+      assertJobWithinDeadline(jobDeadlineAt);
+      const parseStart = Date.now();
       this.setProgress(jobId, startedAt, "parsing", 18, "Đang phân tích AST và đồ thị gọi hàm");
       const { projectInfo, parsedFiles, codeMap, fullCodeMap, skippedChangedFiles } =
-        await analyzeRepositoryToCodeMap(cloned.repoDir, payload.changed_files);
+        await raceWithJobDeadline(
+          analyzeRepositoryToCodeMap(cloned.repoDir, payload.changed_files),
+          jobDeadlineAt
+        );
+      const parseMs = Math.max(0, Date.now() - parseStart);
       if (skippedChangedFiles.length > 0) {
         logger.info("Filtered out non-scannable or missing changed_files entries", {
           job_id: jobId,
@@ -1580,16 +1870,17 @@ export class TreeSitterJobQueue implements JobQueue {
       // Luôn ghi nhận đúng commit SHA thật đã checkout từ git rev-parse HEAD thay vì tin chuỗi client gửi lên
       const resolvedCommitSha = cloned.commitSha;
       const metrics = new MetricsTracker();
-      const llm = this.createJobLLMClient(metrics);
+      const llm = this.createJobLLMClient(metrics, jobDeadlineAt);
       const isRealLlm = llm.getProviderInfo().provider !== "mock";
       const targetRpm = resolveLlmTargetRpm();
       const jobRpmPacer =
-        isRealLlm && this.interDocDelayMs > 0 && targetRpm > 0
+        isRealLlm && targetRpm > 0
           ? new RpmTokenBucket({
               rpm: targetRpm,
               minStartGapMs: resolveLlmMinStartGapMs(),
             })
           : undefined;
+      const aiDocsStart = Date.now();
 
       let totalToolCalls = 0;
       let totalAttemptsUsed = 0;
@@ -1849,8 +2140,16 @@ export class TreeSitterJobQueue implements JobQueue {
           overviewInputDocs = nodeRes.featureRollupDocs;
         }
       } else {
-        // === CHẶNG 3-4 (CHẾ ĐỘ MẶC ĐỊNH DOC_GRANULARITY=module): Gom Feature/Folder + AI Harness v3 ===
-        const systemPrompt = await loadSystemPromptV3();
+        // === CHẶNG 3-4 (CHẾ ĐỘ DOC_GRANULARITY=module): Gom Feature/Folder + AI Harness v3 / Hybrid Pre-pack + Sliding Worker Pool ===
+        const legacySystemPrompt = await loadSystemPromptV3();
+        const hybridSystemPrompt =
+          this.modulePrepackMode === "hybrid"
+            ? await loadSystemPromptModuleHybrid()
+            : legacySystemPrompt;
+        const prepackSystemPrompt =
+          this.modulePrepackMode !== "off"
+            ? await loadSystemPromptModulePrepack()
+            : legacySystemPrompt;
         const moduleGroups = groupFilesForDocumentation(
           parsedFiles,
           codeMap,
@@ -1858,7 +2157,8 @@ export class TreeSitterJobQueue implements JobQueue {
           this.maxNodesPerDoc
         );
 
-        const generatedModuleEntries: Array<{ group: ModuleGroup; doc: DocItem }> = [];
+        const orderedModuleEntries: Array<{ group: ModuleGroup; doc: DocItem } | undefined> =
+          new Array(moduleGroups.length);
         hadGenerationCalls = moduleGroups.length > 0;
         if (moduleGroups.length > 0) {
           this.setProgress(
@@ -1872,102 +2172,293 @@ export class TreeSitterJobQueue implements JobQueue {
           );
         }
 
-        for (let i = 0; i < moduleGroups.length; i++) {
-          const group = moduleGroups[i];
-          if (!group) continue;
+        const moduleAimd = new AimdConcurrencyController({
+          maxConcurrency: this.moduleConcurrency,
+          recoverySuccessThreshold: resolveAimdRecoveryStreak(),
+        });
 
-          // Điều tiết nhịp gọi LLM thật bằng Token-Bucket RPM (hoặc fallback ngủ cứng khi LLM_TARGET_RPM=0)
-          if (jobRpmPacer) {
-            await jobRpmPacer.acquire();
-          } else if (i > 0 && isRealLlm && this.interDocDelayMs > 0) {
-            await new Promise((resolve) => setTimeout(resolve, this.interDocDelayMs));
+        // Gắn hook nhận tín hiệu HTTP 429 tức thời từ LLMClient để AIMD hạ concurrency + cooldown ngay trước khi kiệt retry
+        llm.setOnRateLimit?.((info) => {
+          const { previous, next, changed } = moduleAimd.onRateLimit(jobRpmPacer);
+          if (changed) {
+            logger.warn("AIMD throttling: lowering module concurrency after HTTP 429", {
+              job_id: jobId,
+              provider: info.provider,
+              model: info.model,
+              previous_concurrency: previous,
+              next_concurrency: next,
+            });
           }
+        });
 
-          // Chỉ đọc fallback nội dung file trong trường hợp hiếm khi file không có bất kỳ hàm/route nào trong code_map
-          // Còn mặc định (group.nodes.length > 0): CHỈ gửi code_map vào prompt, để AI tự gọi doc_ma_nguon_ham(node_id)!
-          const useCodeMapOnly = group.nodes.length > 0;
-          const fallbackSourceContent = useCodeMapOnly
-            ? undefined
-            : await readBundledSourceContent(cloned.repoDir, group.files);
+        const workQueue: Array<{ localIdx: number; group: ModuleGroup; rateLimitRetries: number }> =
+          moduleGroups.map((group, localIdx) => ({
+            localIdx,
+            group,
+            rateLimitRetries: 0,
+          }));
+        let inFlightModules = 0;
+        let completedModules = 0;
+        let dispatchedModules = 0;
+        let abortedModules = false;
+        let moduleAbortError: unknown = null;
 
-          if (!useCodeMapOnly && !fallbackSourceContent?.trim()) continue;
+        try {
+          if (workQueue.length > 0) {
+            await new Promise<void>((resolvePool) => {
+              const scheduleNext = () => {
+                while (
+                  !abortedModules &&
+                  workQueue.length > 0 &&
+                  inFlightModules < moduleAimd.getLimit()
+                ) {
+                  const task = workQueue.shift();
+                  if (!task) break;
+                  const { localIdx, group, rateLimitRetries } = task;
 
-          logger.info("AI Harness generating module documentation from code_map", {
-            job_id: jobId,
-            step: `${i + 1}/${moduleGroups.length}`,
-            target: group.targetLabel,
-            nodes_count: group.nodes.length,
-            code_map_only_prompt: useCodeMapOnly,
-          });
+                  inFlightModules += 1;
+                  dispatchedModules += 1;
+                  const stepNum = dispatchedModules;
 
-          // Gọi vòng lặp sinh tài liệu + tự kiểm tra hallucination & cú pháp Mermaid (tối đa 3 lần thử)
-          const genResult = await generateDocumentWithSelfCheck({
-            llm,
-            docId: group.docId,
-            docPath: group.docPath,
-            targetFilePath: group.targetLabel,
-            codeMapOnly: useCodeMapOnly,
-            ...(fallbackSourceContent ? { sourceContent: fallbackSourceContent } : {}),
-            codeMap,
-            scopedNodes: group.nodes,
-            fullRepoCodeMap: fullCodeMap,
-            repoDir: cloned.repoDir,
-            enableTools: true,
-            maxRetries: 3,
-            systemPrompt,
-          });
+                  void (async () => {
+                    if (this.forceAbortedJobIds.has(jobId)) {
+                      abortedModules = true;
+                      return;
+                    }
+                    assertJobWithinDeadline(jobDeadlineAt);
 
-          // Ghi nhận số liệu thực nghiệm (tỷ lệ bịa tên hàm, tỷ lệ sơ đồ hợp lệ trước/sau sửa lỗi)
-          metrics.recordDocumentCheck({
-            hallucinatedCount: genResult.finalVerification.hallucinatedSymbols.length,
-            referencedCount: genResult.finalVerification.referencedSymbolCount,
-            validBeforeRetry: genResult.initialMermaidValid,
-            validAfterRetry: genResult.finalVerification.mermaidCheck.valid,
-          });
+                    // Điều tiết nhịp gọi LLM thật bằng Token-Bucket RPM (hoặc fallback ngủ cứng khi LLM_TARGET_RPM=0)
+                    if (jobRpmPacer) {
+                      await jobRpmPacer.acquire();
+                    } else if (stepNum > 1 && isRealLlm && this.interDocDelayMs > 0) {
+                      await new Promise((resolve) => setTimeout(resolve, this.interDocDelayMs));
+                    }
+                    if (abortedModules || this.forceAbortedJobIds.has(jobId)) return;
+                    assertJobWithinDeadline(jobDeadlineAt);
 
-          totalToolCalls += genResult.toolCallsCount;
-          totalAttemptsUsed += genResult.attemptsUsed;
-          if (!genResult.finalVerification.passed) {
-            const fv = genResult.finalVerification;
-            const onlyMermaidInvalid =
-              !fv.mermaidCheck.valid &&
-              fv.invalidSourceNodeIds.length === 0 &&
-              fv.hallucinatedSymbols.length === 0 &&
-              (fv.promptLeakageFindings?.length ?? 0) === 0;
-            if (onlyMermaidInvalid) {
-              genResult.document.mermaid_diagram = null;
-              droppedMermaidCount += 1;
-              logger.warn(
-                "Module Mermaid syntax remained invalid after retries; dropped diagram and kept verified text",
-                {
-                  job_id: jobId,
-                  doc_id: group.docId,
-                  attempts_used: genResult.attemptsUsed,
+                    // Mảnh 1: Deterministic Context Packer (khi bật MODULE_PREPACK_MODE=hybrid|prepack)
+                    let effectivePromptMode: "legacy" | "prepack" | "hybrid" = "legacy";
+                    let useCodeMapOnly = group.nodes.length > 0;
+                    let sourceContentForPrompt: string | undefined;
+                    let sourceContentPrewrapped = false;
+                    let crossModuleIndexText: string | undefined;
+                    let prepackedNodeIds: ReadonlySet<string> | undefined;
+                    let hasCoreExternalCalls = false;
+                    let activeSystemPrompt = legacySystemPrompt;
+
+                    if (this.modulePrepackMode !== "off" && group.nodes.length > 0) {
+                      const prepackedSource = await readPrepackedModuleSource(
+                        cloned.repoDir,
+                        group.nodes,
+                        fullCodeMap
+                      );
+                      if (
+                        prepackedSource.trim().length > 0 &&
+                        prepackedSource.length <= this.modulePrepackMaxChars
+                      ) {
+                        const oneHop = buildCrossModuleOneHopIndex({
+                          scopedNodes: group.nodes,
+                          fullRepoCodeMap: fullCodeMap,
+                          parsedFiles,
+                        });
+                        effectivePromptMode = this.modulePrepackMode;
+                        useCodeMapOnly = false;
+                        sourceContentForPrompt = prepackedSource;
+                        sourceContentPrewrapped = true;
+                        crossModuleIndexText = oneHop.indexText || undefined;
+                        prepackedNodeIds = new Set(group.nodes.map((n) => n.node_id));
+                        hasCoreExternalCalls = oneHop.hasCoreExternalCalls;
+                        // Tách System Prompt không mâu thuẫn: chỉ dùng hybridSystemPrompt khi thật sự mở tool (có [CORE])
+                        activeSystemPrompt =
+                          effectivePromptMode === "hybrid" && hasCoreExternalCalls
+                            ? hybridSystemPrompt
+                            : prepackSystemPrompt;
+                      } else if (prepackedSource.length > this.modulePrepackMaxChars) {
+                        logger.info(
+                          "Module prepacked source exceeded MODULE_PREPACK_MAX_CHARS; falling back to legacy codeMapOnly mode",
+                          {
+                            job_id: jobId,
+                            target: group.targetLabel,
+                            source_chars: prepackedSource.length,
+                            max_chars: this.modulePrepackMaxChars,
+                          }
+                        );
+                      }
+                    }
+
+                    if (!sourceContentForPrompt && !useCodeMapOnly) {
+                      sourceContentForPrompt = await readBundledSourceContent(
+                        cloned.repoDir,
+                        group.files
+                      );
+                      sourceContentPrewrapped = false;
+                      if (!sourceContentForPrompt.trim()) return;
+                    }
+
+                    logger.info("AI Harness generating module documentation from code_map", {
+                      job_id: jobId,
+                      step: `${stepNum}/${moduleGroups.length}`,
+                      target: group.targetLabel,
+                      nodes_count: group.nodes.length,
+                      code_map_only_prompt: useCodeMapOnly,
+                      module_prompt_mode: effectivePromptMode,
+                      has_core_external_calls: hasCoreExternalCalls,
+                    });
+
+                    // Gọi vòng lặp sinh tài liệu + tự kiểm tra hallucination & cú pháp Mermaid (tối đa 3 lần thử)
+                    const genResult = await generateDocumentWithSelfCheck({
+                      llm,
+                      docId: group.docId,
+                      docPath: group.docPath,
+                      targetFilePath: group.targetLabel,
+                      codeMapOnly: useCodeMapOnly,
+                      ...(sourceContentForPrompt ? { sourceContent: sourceContentForPrompt } : {}),
+                      sourceContentPrewrapped,
+                      codeMap,
+                      scopedNodes: group.nodes,
+                      fullRepoCodeMap: fullCodeMap,
+                      repoDir: cloned.repoDir,
+                      enableTools: effectivePromptMode !== "prepack",
+                      modulePromptMode: effectivePromptMode,
+                      ...(crossModuleIndexText ? { crossModuleIndexText } : {}),
+                      ...(prepackedNodeIds ? { prepackedNodeIds } : {}),
+                      hasCoreExternalCalls,
+                      maxExternalNodesPerCall: this.moduleHybridMaxExternalNodes,
+                      ...(jobRpmPacer ? { rpmPacer: jobRpmPacer } : {}),
+                      maxRetries: 3,
+                      systemPrompt: activeSystemPrompt,
+                    });
+
+                    // Ghi nhận số liệu thực nghiệm (tỷ lệ bịa tên hàm, tỷ lệ sơ đồ hợp lệ trước/sau sửa lỗi)
+                    metrics.recordDocumentCheck({
+                      hallucinatedCount: genResult.finalVerification.hallucinatedSymbols.length,
+                      referencedCount: genResult.finalVerification.referencedSymbolCount,
+                      validBeforeRetry: genResult.initialMermaidValid,
+                      validAfterRetry: genResult.finalVerification.mermaidCheck.valid,
+                    });
+
+                    totalToolCalls += genResult.toolCallsCount;
+                    totalAttemptsUsed += genResult.attemptsUsed;
+                    if (!genResult.finalVerification.passed) {
+                      const fv = genResult.finalVerification;
+                      const onlyMermaidInvalid =
+                        !fv.mermaidCheck.valid &&
+                        fv.invalidSourceNodeIds.length === 0 &&
+                        fv.hallucinatedSymbols.length === 0 &&
+                        (fv.promptLeakageFindings?.length ?? 0) === 0;
+                      if (onlyMermaidInvalid) {
+                        genResult.document.mermaid_diagram = null;
+                        droppedMermaidCount += 1;
+                        logger.warn(
+                          "Module Mermaid syntax remained invalid after retries; dropped diagram and kept verified text",
+                          {
+                            job_id: jobId,
+                            doc_id: group.docId,
+                            attempts_used: genResult.attemptsUsed,
+                          }
+                        );
+                      } else {
+                        throw new Error(
+                          `INVALID_MODULE_OUTPUT: ${group.docId} không vượt qua kiểm tra sau ${genResult.attemptsUsed} lượt.`
+                        );
+                      }
+                    }
+
+                    orderedModuleEntries[localIdx] = { group, doc: genResult.document };
+                    const recovery = moduleAimd.onSuccess();
+                    if (recovery.increased) {
+                      logger.info(
+                        "AIMD recovery: increasing module concurrency after clean streak",
+                        {
+                          job_id: jobId,
+                          previous_concurrency: recovery.previous,
+                          next_concurrency: recovery.next,
+                        }
+                      );
+                    }
+                    completedModules += 1;
+                    this.setProgress(
+                      jobId,
+                      startedAt,
+                      "generating_docs",
+                      computeDocGenPercent(completedModules, moduleGroups.length),
+                      `Đang sinh tài liệu AI (${completedModules}/${moduleGroups.length} module)`,
+                      completedModules,
+                      moduleGroups.length
+                    );
+                  })()
+                    .catch((err) => {
+                      // Khi gặp lỗi 429 cục bộ lần đầu ở tầng pool: hạ concurrency bằng AIMD + đẩy lại 1 nhịp thử lại thay vì hủy cả job
+                      if (
+                        isModuleRateLimitError(err) &&
+                        !(err instanceof JobBudgetExceededError) &&
+                        rateLimitRetries < 1 &&
+                        !abortedModules
+                      ) {
+                        const { previous, next, changed } = moduleAimd.onRateLimit(jobRpmPacer);
+                        logger.warn(
+                          "Module hit HTTP 429; lowered concurrency via AIMD and requeued module once",
+                          {
+                            job_id: jobId,
+                            doc_id: group.docId,
+                            previous_concurrency: previous,
+                            next_concurrency: next,
+                            changed,
+                          }
+                        );
+                        workQueue.push({
+                          localIdx,
+                          group,
+                          rateLimitRetries: rateLimitRetries + 1,
+                        });
+                        return;
+                      }
+                      if (!abortedModules) {
+                        abortedModules = true;
+                        moduleAbortError = err;
+                      }
+                    })
+                    .finally(() => {
+                      inFlightModules -= 1;
+                      if (!abortedModules && workQueue.length > 0) {
+                        scheduleNext();
+                      }
+                      if (
+                        inFlightModules === 0 &&
+                        (abortedModules || workQueue.length === 0)
+                      ) {
+                        resolvePool();
+                      }
+                    });
                 }
-              );
-            } else {
-              throw new Error(
-                `INVALID_MODULE_OUTPUT: ${group.docId} không vượt qua kiểm tra sau ${genResult.attemptsUsed} lượt.`
-              );
-            }
+              };
+
+              scheduleNext();
+            });
           }
-          generatedModuleEntries.push({ group, doc: genResult.document });
-          this.setProgress(
-            jobId,
-            startedAt,
-            "generating_docs",
-            computeDocGenPercent(i + 1, moduleGroups.length),
-            `Đang sinh tài liệu AI (${i + 1}/${moduleGroups.length} module)`,
-            i + 1,
-            moduleGroups.length
-          );
+        } finally {
+          llm.setOnRateLimit?.(undefined);
         }
 
-        // Gộp Map-Reduce các phần cùng module thành 1 DocItem duy nhất
+        if (moduleAbortError) {
+          throw moduleAbortError;
+        }
+
+        if (this.forceAbortedJobIds.has(jobId)) {
+          return;
+        }
+
+        const generatedModuleEntries = orderedModuleEntries.filter(
+          (entry): entry is { group: ModuleGroup; doc: DocItem } => Boolean(entry)
+        );
+
+        // Gộp Map-Reduce các phần cùng module thành 1 DocItem duy nhất (giữ đúng thứ tự tất định)
         const moduleDocs = mergeMultiPartModuleDocs(generatedModuleEntries);
         contentDocs = moduleDocs;
         overviewInputDocs = moduleDocs;
       }
+
+      const aiDocsMs = Math.max(0, Date.now() - aiDocsStart);
 
       // === CHẶNG 5: Tổng hợp trang kiến trúc tổng quan `overview.md` bằng Bottom-Up LLM (KAN-6) hoặc Incremental Patch (#5b) ===
       // - Khi bật `SKIP_OVERVIEW_ON_DELTA=true` và đây là delta job (`changed_files.length > 0`), bỏ qua sinh lại `overview.md`.
@@ -1976,6 +2467,7 @@ export class TreeSitterJobQueue implements JobQueue {
       const skipOverviewOnDelta =
         payload.changed_files.length > 0 &&
         (this.skipOverviewOnDeltaOverride ?? isSkipOverviewOnDeltaEnabled());
+      const overviewStart = Date.now();
 
       let overviewMode:
         | "llm_bottom_up"
@@ -1995,6 +2487,7 @@ export class TreeSitterJobQueue implements JobQueue {
           documents_count: documents.length,
         });
       } else {
+        assertJobWithinDeadline(jobDeadlineAt);
         this.setProgress(
           jobId,
           startedAt,
@@ -2091,6 +2584,9 @@ export class TreeSitterJobQueue implements JobQueue {
                   }
                 );
               } catch (reuseErr) {
+                if (reuseErr instanceof JobBudgetExceededError) {
+                  throw reuseErr;
+                }
                 logger.warn(
                   "Unexpected error reusing same-commit overview.md; falling back to standalone overview generation",
                   {
@@ -2159,6 +2655,9 @@ export class TreeSitterJobQueue implements JobQueue {
                     attempts_used: patchRes.attemptsUsed,
                   });
                 } catch (patchErr) {
+                  if (patchErr instanceof JobBudgetExceededError) {
+                    throw patchErr;
+                  }
                   logger.warn(
                     "Unexpected error during incremental overview patch; falling back to standalone overview generation",
                     {
@@ -2207,6 +2706,9 @@ export class TreeSitterJobQueue implements JobQueue {
               mermaid_valid: overviewRes.mermaidValid,
             });
           } catch (overviewErr) {
+            if (overviewErr instanceof JobBudgetExceededError) {
+              throw overviewErr;
+            }
             overviewUsedFallback = true;
             logger.warn("Unexpected error during LLM overview generation, falling back to static overview", {
               job_id: jobId,
@@ -2231,7 +2733,10 @@ export class TreeSitterJobQueue implements JobQueue {
             : [...contentDocs, overviewDoc];
       }
 
+      const overviewMs = skipOverviewOnDelta ? 0 : Math.max(0, Date.now() - overviewStart);
       // === CHẶNG 6: Lưu trữ kép (Dual-Write: đĩa cứng Local + metrics.json + Backup Supabase) ===
+      assertJobWithinDeadline(jobDeadlineAt);
+      const saveStart = Date.now();
       this.setProgress(jobId, startedAt, "saving", 96, "Đang lưu kết quả tài liệu");
       const resultPayload: LocalJobResult = {
         job_id: jobId,
@@ -2244,6 +2749,17 @@ export class TreeSitterJobQueue implements JobQueue {
       // 6a. Lưu file kết quả vật lý ra data/jobs/<job_id>/result.json
       validateFinalJobOutput(resultPayload);
       const resultPath = await this.fileStorage.saveJobResult(jobId, resultPayload);
+      const saveMs = Math.max(0, Date.now() - saveStart);
+      const totalMs = Math.max(0, Date.now() - startedAt);
+      const timingMs: JobStageTimings = {
+        queue_wait_ms: queueWaitMs,
+        clone_ms: cloneMs,
+        parse_ms: parseMs,
+        ai_docs_ms: aiDocsMs,
+        overview_ms: overviewMs,
+        save_ms: saveMs,
+        total_ms: totalMs,
+      };
       const metricsSummary = metrics.summarize();
       const providerInfo = llm.getProviderInfo();
 
@@ -2263,13 +2779,17 @@ export class TreeSitterJobQueue implements JobQueue {
         self_check_attempts: totalAttemptsUsed,
         hallucination_rate_percent: metricsSummary.hallucinationRatePercent,
         mermaid_valid_percent: metricsSummary.mermaidSuccessAfterPercent,
-        duration_ms: Date.now() - startedAt,
+        duration_ms: totalMs,
+        timing_ms: timingMs,
         changed_files_count: payload.changed_files.length,
         ...(payload.changed_files.length > 0 ? { skipped_changed_files: skippedChangedFiles } : {}),
         overview_mode: overviewMode,
         ...(overviewBaseCommit ? { overview_base_commit: overviewBaseCommit } : {}),
         overview_module_edges_count: overviewModuleEdgesCount,
         doc_granularity: effectiveGranularity,
+        ...(effectiveGranularity === "module"
+          ? { module_prepack_mode: this.modulePrepackMode }
+          : {}),
         fallback_docs_count: fallbackDocsCount,
         dropped_mermaid_count: droppedMermaidCount,
         truncated_nodes_count: truncatedNodesCount,
@@ -2339,6 +2859,9 @@ export class TreeSitterJobQueue implements JobQueue {
       // để lần GET kế tiếp nhận kết quả `done` lập tức mà không phải chờ dọn đĩa.
       this.progressByJobId.delete(jobId);
 
+      // Kích hoạt dọn rác định kỳ thư mục data/jobs cũ theo TTL/maxJobs (không chặn response)
+      this.maybeTriggerDiskCleanup(jobId);
+
       logger.info("Tree-sitter + AI Harness job completed successfully", {
         job_id: jobId,
         llm_provider: providerInfo.provider,
@@ -2348,6 +2871,7 @@ export class TreeSitterJobQueue implements JobQueue {
         documents_count: documents.length,
         tool_calls_count: totalToolCalls,
         total_tokens: metricsSummary.totalTokens,
+        timing_ms: timingMs,
         result_path: resultPath,
       });
       finishJobLogs(jobId, "done");
@@ -2360,23 +2884,25 @@ export class TreeSitterJobQueue implements JobQueue {
       // === CHẶNG 7a: Bắt mọi lỗi trong quá trình chạy nền để không làm sập server Express ===
       const message =
         err instanceof Error ? err.message : "Unexpected Tree-sitter / AI Harness processing error";
-      logger.error("Background analysis job failed", {
-        job_id: jobId,
-        reason: message,
-      });
-
       const explicitErrCode =
         err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string"
           ? (err as { code: string }).code
           : null;
       const errorCode =
-        explicitErrCode === "BRANCH_NOT_FOUND" || message.startsWith("BRANCH_NOT_FOUND")
-          ? "BRANCH_NOT_FOUND"
-          : explicitErrCode === "COMMIT_NOT_FOUND" || message.startsWith("COMMIT_NOT_FOUND")
-            ? "COMMIT_NOT_FOUND"
-            : message.startsWith("LLM_API_KEY_NOT_CONFIGURED")
-              ? "LLM_API_KEY_NOT_CONFIGURED"
-              : "JOB_PROCESSING_FAILED";
+        err instanceof JobBudgetExceededError
+          ? err.code
+          : explicitErrCode === "BRANCH_NOT_FOUND" || message.startsWith("BRANCH_NOT_FOUND")
+            ? "BRANCH_NOT_FOUND"
+            : explicitErrCode === "COMMIT_NOT_FOUND" || message.startsWith("COMMIT_NOT_FOUND")
+              ? "COMMIT_NOT_FOUND"
+              : message.startsWith("LLM_API_KEY_NOT_CONFIGURED")
+                ? "LLM_API_KEY_NOT_CONFIGURED"
+                : "JOB_PROCESSING_FAILED";
+      logger.error("Background analysis job failed", {
+        job_id: jobId,
+        error_code: errorCode,
+        reason: message,
+      });
       try {
         await this.jobStore.update(jobId, {
           status: "failed",
